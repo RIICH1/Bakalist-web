@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Referencias locales / IDE (no van al repo)
+mihon-main/
+.idea/
+
+# Keystores / firmas (nunca al repo)
+*.keystore
+*.jks
+*.b64

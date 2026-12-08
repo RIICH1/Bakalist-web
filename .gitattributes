@@ -1,0 +1,4 @@
+# Mantener line endings estables entre Windows (dev) y Linux (CI)
+gradlew text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf
