@@ -53,6 +53,8 @@ export interface SeriesItem {
   completed: boolean;
   licensed: boolean;
   favorite?: boolean;
+  alternativeTitles?: string[];
+  description?: string | null;
 }
 
 export interface MyListItem {
@@ -93,9 +95,64 @@ export interface RankingItem {
   favorite?: boolean;
 }
 
+export interface SeriesPreview {
+  seriesId: number;
+  title: string;
+  coverUrl?: string | null;
+  origin?: MangaOrigin;
+  type?: string | null;
+  bayesianRating?: number | null;
+  genres?: string[];
+  latestChapter?: string | null;
+}
+
+export interface SeriesRecommendation {
+  id: number;
+  title: string;
+  coverUrl: string | null;
+  weight?: number | null;
+}
+
+export interface SeriesLatestRelease {
+  id?: number;
+  chapter: string | null;
+  volume?: string | null;
+  date: string;
+  group: string;
+}
+
+export interface SeriesCategoryVote {
+  name: string;
+  votes: number;
+  votesPlus?: number;
+  votesMinus?: number;
+}
+
+export interface SeriesActivityStats {
+  week: number | null;
+  weekOld: number | null;
+  month: number | null;
+  monthOld: number | null;
+  threeMonths: number | null;
+  threeMonthsOld: number | null;
+  sixMonths: number | null;
+  sixMonthsOld: number | null;
+  year: number | null;
+  yearOld: number | null;
+}
+
+export interface SeriesListStats {
+  reading: number | null;
+  wish: number | null;
+  complete: number | null;
+  unfinished: number | null;
+  custom: number | null;
+}
+
 export interface SeriesDetail {
   seriesId: number;
   title: string;
+  url?: string | null;
   coverUrl: string | null;
   origin: MangaOrigin;
   description: string | null;
@@ -108,15 +165,42 @@ export interface SeriesDetail {
   ratingVotes: number | null;
   rank: number | null;
   latestChapter: string | null;
+  readingUsers?: number | null;
+  anime?: string | null;
+  lastUpdated?: string | null;
+  forum?: { id: number; name?: string | null; url?: string | null } | null;
   genres: string[];
   tags: string[];
+  categoryDetails?: SeriesCategoryVote[];
   authors: string[];
+  authorsOnly?: string[];
+  artistsOnly?: string[];
   publishers: string[];
+  originalPublishers?: string[];
+  englishPublishers?: string[];
   publications: string[];
   alternativeTitles: string[];
   related: { id: number; title: string; relation: string }[];
   groups: string[];
-  comments: { subject: string; author: string; date: string; content: string }[];
+  latestReleases?: SeriesLatestRelease[];
+  recommendations?: SeriesRecommendation[];
+  categoryRecommendations?: SeriesRecommendation[];
+  activityStats?: SeriesActivityStats | null;
+  listStats?: SeriesListStats | null;
+  comments: {
+    subject: string;
+    author: string;
+    date: string;
+    content: string;
+    rating?: number | null;
+    useful?: number | null;
+  }[];
+}
+
+export interface SourceCustomHeaders {
+  referer?: string;
+  userAgent?: string;
+  cookie?: string;
 }
 
 export interface AccountSettings {
@@ -134,6 +218,35 @@ export interface AccountSettings {
   autoUpdateExtensions: boolean;
   wifiOnly: boolean;
   extensionLang: string;
+  preferredSourceId?: string;
+  sourceHeaders?: Record<string, SourceCustomHeaders>;
+}
+
+export interface CatalogSourceItem {
+  id: string;
+  name: string;
+  pkg: string;
+  lang: string;
+  baseUrl: string;
+  iconUrl?: string | null;
+  version?: string;
+  nsfw?: 'SFW' | 'MIXED' | '18+';
+  repoOrigin?: string;
+  installedAt?: number;
+  adapterSupported: boolean;
+  adapterKind: 'dedicated' | 'generic';
+  note?: string;
+}
+
+export interface SourceMangaResult {
+  id: string;
+  title: string;
+  url: string;
+  coverUrl: string | null;
+  sourceId: string;
+  sourceName: string;
+  lang: string;
+  baseUrl: string;
 }
 
 export interface RpgState {
@@ -158,11 +271,26 @@ export interface RpgState {
 }
 
 export interface ChapterInfo {
+  id?: string;
   number: number;
   title: string;
+  url?: string;
   date: string;
   group: string;
+  lang?: string;
   sourceId: string;
+  sourceName?: string;
+  baseUrl?: string;
+}
+
+export interface ReaderPagesResult {
+  pages: string[];
+  sourceId: string;
+  sourceName: string;
+  baseUrl?: string;
+  isFallback?: boolean;
+  requiresHeaders?: boolean;
+  error?: string;
 }
 
 export type TopDestination =
@@ -173,3 +301,4 @@ export type TopDestination =
   | 'ranking'
   | 'calendar'
   | 'account';
+

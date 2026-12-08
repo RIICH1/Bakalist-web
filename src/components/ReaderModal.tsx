@@ -1,28 +1,98 @@
-import React, { useEffect, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Columns2, Rows3, X } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  RefreshCw,
+  Rows3,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import { fetchReaderPages } from '../api';
+import type { SourceCustomHeaders } from '../types';
 
 export function ReaderModal({
   seriesId,
   title,
   chapter,
+  sourceId,
+  sourceName,
+  chapterUrl,
+  baseUrl,
+  customHeaders,
   onClose,
   onMarkRead,
 }: {
   seriesId: number;
   title: string;
   chapter: number;
+  sourceId: string;
+  sourceName?: string;
+  chapterUrl?: string;
+  baseUrl?: string;
+  customHeaders?: SourceCustomHeaders;
   onClose: () => void;
   onMarkRead: (seriesId: number, chapter: number) => void;
 }) {
   const [pages, setPages] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [requiresHeaders, setRequiresHeaders] = useState(false);
+  const [isFallback, setIsFallback] = useState(false);
+  const [resolvedSourceName, setResolvedSourceName] = useState(sourceName || sourceId);
   const [mode, setMode] = useState<'LONG_STRIP' | 'PAGED_RTL'>('LONG_STRIP');
   const [currentPage, setCurrentPage] = useState(0);
   const [marked, setMarked] = useState(false);
+  const [failedPages, setFailedPages] = useState<Record<number, boolean>>({});
+  const [pageRetries, setPageRetries] = useState<Record<number, number>>({});
+
+  const loadPages = useCallback(
+    async (allowOfflineFallback = false) => {
+      setLoading(true);
+      setError(undefined);
+      setRequiresHeaders(false);
+      setFailedPages({});
+      setPageRetries({});
+      setCurrentPage(0);
+      try {
+        const res = await fetchReaderPages({
+          seriesId,
+          chapter,
+          sourceId,
+          chapterUrl,
+          baseUrl,
+          customHeaders,
+          allowOfflineFallback,
+        });
+        setPages(res.pages);
+        setResolvedSourceName(res.sourceName || sourceName || sourceId);
+        setIsFallback(Boolean(res.isFallback));
+        setRequiresHeaders(Boolean(res.requiresHeaders));
+        setError(res.error);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [seriesId, chapter, sourceId, sourceName, chapterUrl, baseUrl, customHeaders],
+  );
 
   useEffect(() => {
-    fetchReaderPages(seriesId, chapter).then(setPages);
-  }, [seriesId, chapter]);
+    loadPages(false);
+  }, [loadPages]);
+
+  function getPageSrc(rawSrc: string, idx: number): string {
+    const attempt = pageRetries[idx] ?? 0;
+    if (attempt === 0) return rawSrc;
+    const sep = rawSrc.includes('?') ? '&' : '?';
+    return `${rawSrc}${sep}_r=${attempt}`;
+  }
+
+  function retrySinglePage(idx: number) {
+    setFailedPages((prev) => ({ ...prev, [idx]: false }));
+    setPageRetries((prev) => ({ ...prev, [idx]: (prev[idx] ?? 0) + 1 }));
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-[#0B0F1A]">
@@ -30,9 +100,15 @@ export function ReaderModal({
         <button type="button" onClick={onClose} className="rounded-lg p-1.5 text-white hover:bg-[#1A2233]">
           <X className="h-5 w-5" />
         </button>
-        <h2 className="truncate px-2 text-sm font-bold text-white">
-          {title} - Cap {chapter}
-        </h2>
+        <div className="min-w-0 flex-1 px-2 text-center">
+          <h2 className="truncate text-sm font-bold text-white">
+            {title} · Cap {chapter}
+          </h2>
+          <p className="truncate text-[10px] text-[#8A93A6]">
+            {resolvedSourceName}
+            {isFallback ? ' · Modo respaldo offline' : pages.length > 0 ? ` · ${pages.length} páginas` : ''}
+          </p>
+        </div>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -51,6 +127,7 @@ export function ReaderModal({
             type="button"
             onClick={() => setMode((m) => (m === 'LONG_STRIP' ? 'PAGED_RTL' : 'LONG_STRIP'))}
             aria-label="Cambiar modo"
+            title={mode === 'LONG_STRIP' ? 'Cambiar a Paginado RTL' : 'Cambiar a Tira larga'}
             className="rounded-lg bg-[#1A2233] p-1.5 text-white"
           >
             {mode === 'LONG_STRIP' ? <Columns2 className="h-4 w-4" /> : <Rows3 className="h-4 w-4" />}
@@ -58,22 +135,117 @@ export function ReaderModal({
         </div>
       </header>
 
+      {isFallback && (
+        <div className="flex items-center justify-between gap-2 border-b border-[#FFB800]/20 bg-[#FFB800]/10 px-4 py-2 text-[11px] text-[#FFB800]">
+          <span className="flex items-center gap-1.5">
+            <WifiOff className="h-3.5 w-3.5 shrink-0" />
+            Modo respaldo offline activo (no hay imágenes remotas cargadas).
+          </span>
+          <button
+            type="button"
+            onClick={() => loadPages(false)}
+            className="shrink-0 font-bold underline"
+          >
+            Reintentar fuente
+          </button>
+        </div>
+      )}
+
       <div className="flex-1 overflow-y-auto">
-        {pages.length === 0 ? (
-          <div className="py-16 text-center text-sm text-[#8A93A6]">Cargando páginas...</div>
+        {loading ? (
+          <div className="flex flex-col items-center justify-center gap-3 py-24 text-center">
+            <RefreshCw className="h-6 w-6 animate-spin text-[#6EA8FF]" />
+            <p className="text-sm text-[#8A93A6]">Cargando imágenes reales desde {resolvedSourceName}...</p>
+          </div>
+        ) : pages.length === 0 ? (
+          <div className="mx-auto max-w-md px-4 py-16 text-center">
+            <div className="rounded-2xl border border-[#FFB800]/30 bg-[#1A2233] p-5">
+              <AlertTriangle className="mx-auto h-8 w-8 text-[#FFB800]" />
+              <h3 className="mt-3 text-sm font-bold text-white">No se pudieron cargar las páginas</h3>
+              <p className="mt-1.5 text-xs text-[#8A93A6]">
+                {error || 'La fuente no devolvió imágenes para este capítulo.'}
+              </p>
+              {requiresHeaders && (
+                <p className="mt-2 rounded-lg bg-[#0B0F1A] p-2 text-[11px] text-[#6EA8FF]">
+                  Esta fuente requiere cabeceras personalizadas (Referer / User-Agent / Cookie). Puedes añadirlas en Cuenta → Configuración de Fuentes o cambiar a EternalMangas / AnzManga / MangaPill / WeebCentral.
+                </p>
+              )}
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => loadPages(false)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#2D5BFF] px-4 py-2 text-xs font-semibold text-white"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Reintentar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => loadPages(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B0F1A] px-4 py-2 text-xs font-semibold text-[#8A93A6] hover:text-white"
+                >
+                  <WifiOff className="h-3.5 w-3.5" />
+                  Respaldo local
+                </button>
+              </div>
+            </div>
+          </div>
         ) : mode === 'LONG_STRIP' ? (
           <div className="mx-auto max-w-2xl space-y-1 py-2">
-            {pages.map((src, idx) => (
-              <img key={src} src={src} alt={`Página ${idx + 1}`} className="w-full rounded-sm" />
+            {pages.map((rawSrc, idx) => (
+              <div key={`${idx}-${rawSrc}`} className="relative bg-[#111827]">
+                {failedPages[idx] ? (
+                  <div className="flex flex-col items-center justify-center gap-2 border border-white/10 py-14 text-center">
+                    <AlertTriangle className="h-5 w-5 text-[#FFB800]" />
+                    <p className="text-xs text-[#8A93A6]">
+                      Error al cargar la página {idx + 1} (la fuente no responde o bloqueó hotlink/Referer)
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => retrySinglePage(idx)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#2D5BFF] px-3 py-1.5 text-xs font-semibold text-white"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Reintentar página {idx + 1}
+                    </button>
+                  </div>
+                ) : (
+                  <img
+                    src={getPageSrc(rawSrc, idx)}
+                    alt={`Página ${idx + 1}`}
+                    loading={idx < 3 ? 'eager' : 'lazy'}
+                    onError={() => setFailedPages((prev) => ({ ...prev, [idx]: true }))}
+                    className="mx-auto block w-full"
+                  />
+                )}
+              </div>
             ))}
           </div>
         ) : (
           <div className="flex h-full flex-col items-center justify-center p-4">
-            <img
-              src={pages[currentPage]}
-              alt={`Página ${currentPage + 1}`}
-              className="max-h-[78vh] w-auto rounded-lg object-contain"
-            />
+            {failedPages[currentPage] ? (
+              <div className="flex max-w-sm flex-col items-center justify-center gap-3 rounded-2xl border border-white/10 bg-[#1A2233] p-6 text-center">
+                <AlertTriangle className="h-6 w-6 text-[#FFB800]" />
+                <p className="text-xs text-[#8A93A6]">
+                  No se pudo cargar la página {currentPage + 1}. Puede requerir cabeceras/Referer o reintento.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => retrySinglePage(currentPage)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#2D5BFF] px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Reintentar página
+                </button>
+              </div>
+            ) : (
+              <img
+                src={getPageSrc(pages[currentPage], currentPage)}
+                alt={`Página ${currentPage + 1}`}
+                onError={() => setFailedPages((prev) => ({ ...prev, [currentPage]: true }))}
+                className="max-h-[78vh] w-auto rounded-lg object-contain"
+              />
+            )}
             <div className="mt-4 flex items-center gap-4">
               <button
                 type="button"

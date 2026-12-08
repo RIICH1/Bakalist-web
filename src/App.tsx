@@ -1,30 +1,37 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  cacheExtensionIcon,
   clearSession,
   fetchExploreSeries,
   fetchRanking,
   fetchReleases,
   getStoredToken,
   getStoredUser,
+  loadInstalledSources,
   loadLocalMyList,
   loadRpgState,
   loadSettings,
+  saveInstalledSources,
   saveLocalMyList,
   saveRpgState,
   saveSettings,
   syncMyListFromServer,
   updateEntryRemote,
+  verifySession,
 } from './api';
 import { SEED_RANKING, SEED_RELEASES, SEED_SERIES } from './mockData';
 import { calculatePlayerDamage } from './rpg';
 import type {
   AccountSettings,
+  CatalogSourceItem,
   MyListItem,
   RankingItem,
   ReleaseItem,
   RpgState,
   SeriesDetail,
   SeriesItem,
+  SeriesPreview,
+  SourceMangaResult,
   TopDestination,
   UserProfile,
   ViewMode,
@@ -40,6 +47,7 @@ import { ReaderModal } from './components/ReaderModal';
 import { ReleasesScreen } from './components/ReleasesScreen';
 import { RpgScreen } from './components/RpgScreen';
 import { SeriesDetailModal } from './components/SeriesDetailModal';
+import { SourcesManagerModal } from './components/SourcesManagerModal';
 
 export function App() {
   const [user, setUser] = useState<UserProfile | null>(() => {
@@ -50,23 +58,45 @@ export function App() {
 
   const [dest, setDest] = useState<TopDestination>('releases');
   const [settings, setSettings] = useState<AccountSettings>(() => loadSettings());
+  const [installedSources, setInstalledSources] = useState<CatalogSourceItem[]>(() => loadInstalledSources());
+  const [sourcesManagerState, setSourcesManagerState] = useState<{
+    open: boolean;
+    tab: 'installed' | 'catalog';
+  }>({ open: false, tab: 'installed' });
   const [releases, setReleases] = useState<ReleaseItem[]>(SEED_RELEASES);
+  const [releasesPage, setReleasesPage] = useState(1);
+  const [releasesHasMore, setReleasesHasMore] = useState(false);
+  const [releasesOffline, setReleasesOffline] = useState(false);
+
   const [exploreSeries, setExploreSeries] = useState<SeriesItem[]>(SEED_SERIES);
+  const [exploreQuery, setExploreQuery] = useState('');
+  const [explorePage, setExplorePage] = useState(1);
+  const [exploreHasMore, setExploreHasMore] = useState(false);
+  const [exploreOffline, setExploreOffline] = useState(false);
+  const [loadingExplore, setLoadingExplore] = useState(false);
+
   const [ranking, setRanking] = useState<RankingItem[]>(SEED_RANKING);
   const [rankingMode, setRankingMode] = useState('weekly');
   const [myList, setMyList] = useState<MyListItem[]>(() => loadLocalMyList());
   const [rpg, setRpg] = useState<RpgState>(() => loadRpgState());
 
   const [loadingReleases, setLoadingReleases] = useState(false);
+  const [loadingMoreReleases, setLoadingMoreReleases] = useState(false);
   const [loadingRanking, setLoadingRanking] = useState(false);
   const [syncingList, setSyncingList] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
 
   const [detailSeriesId, setDetailSeriesId] = useState<number | null>(null);
+  const [clickedReleasePreview, setClickedReleasePreview] = useState<SeriesPreview | null>(null);
+  const [directSourceManga, setDirectSourceManga] = useState<SourceMangaResult | null>(null);
   const [readerState, setReaderState] = useState<{
     seriesId: number;
     title: string;
     chapter: number;
+    sourceId: string;
+    sourceName?: string;
+    chapterUrl?: string;
+    baseUrl?: string;
   } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -75,15 +105,66 @@ export function App() {
     setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 2600);
   }, []);
 
-  const refreshReleases = useCallback(async () => {
+  const refreshReleases = useCallback(async (force = false) => {
     setLoadingReleases(true);
     try {
-      const data = await fetchReleases(0);
-      setReleases(data);
+      const data = await fetchReleases(1, force);
+      setReleases(data.results);
+      setReleasesPage(data.page);
+      setReleasesHasMore(data.hasMore);
+      setReleasesOffline(Boolean(data.isOfflineFallback));
     } finally {
       setLoadingReleases(false);
     }
   }, []);
+
+  const loadMoreReleases = useCallback(async () => {
+    if (loadingMoreReleases || !releasesHasMore) return;
+    setLoadingMoreReleases(true);
+    try {
+      const nextPage = releasesPage + 1;
+      const data = await fetchReleases(nextPage);
+      setReleases((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...data.results.filter((x) => !seen.has(x.id))];
+      });
+      setReleasesPage(data.page);
+      setReleasesHasMore(data.hasMore);
+    } finally {
+      setLoadingMoreReleases(false);
+    }
+  }, [loadingMoreReleases, releasesHasMore, releasesPage]);
+
+  const searchExplore = useCallback(async (query: string) => {
+    setExploreQuery(query);
+    setLoadingExplore(true);
+    try {
+      const data = await fetchExploreSeries(query, 1);
+      setExploreSeries(data.results);
+      setExplorePage(data.page);
+      setExploreHasMore(data.hasMore);
+      setExploreOffline(Boolean(data.isOfflineFallback));
+    } finally {
+      setLoadingExplore(false);
+    }
+  }, []);
+
+  const loadMoreExplore = useCallback(async () => {
+    if (loadingExplore || !exploreHasMore) return;
+    setLoadingExplore(true);
+    try {
+      const nextPage = explorePage + 1;
+      const data = await fetchExploreSeries(exploreQuery, nextPage);
+      setExploreSeries((prev) => {
+        const seen = new Set(prev.map((x) => x.seriesId));
+        return [...prev, ...data.results.filter((x) => !seen.has(x.seriesId))];
+      });
+      setExplorePage(data.page);
+      setExploreHasMore(data.hasMore);
+    } finally {
+      setLoadingExplore(false);
+    }
+  }, [loadingExplore, exploreHasMore, explorePage, exploreQuery]);
 
   const refreshRanking = useCallback(async (mode: string) => {
     setLoadingRanking(true);
@@ -101,6 +182,10 @@ export function App() {
       const res = await syncMyListFromServer();
       setMyList(res.items);
       setSessionExpired(Boolean(res.sessionExpired));
+      const refreshedUser = getStoredUser();
+      if (refreshedUser) {
+        setUser({ ...refreshedUser, updatedAt: Date.now() });
+      }
     } finally {
       setSyncingList(false);
     }
@@ -108,13 +193,82 @@ export function App() {
 
   useEffect(() => {
     if (!user) return;
+    verifySession().then((status) => {
+      if (!status.valid) {
+        setSessionExpired(true);
+      } else {
+        const refreshed = getStoredUser();
+        if (refreshed) setUser(refreshed);
+      }
+    });
     refreshReleases();
-    fetchExploreSeries('').then(setExploreSeries);
+    searchExplore('');
     refreshRanking(rankingMode);
     syncList();
-  }, [user, refreshReleases, refreshRanking, rankingMode, syncList]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, user?.isDemo]);
 
   const myListSeriesIds = useMemo(() => new Set(myList.map((m) => m.seriesId)), [myList]);
+
+  const detailPreview = useMemo<SeriesPreview | null>(() => {
+    if (clickedReleasePreview && (detailSeriesId === clickedReleasePreview.seriesId || detailSeriesId === 0)) {
+      return clickedReleasePreview;
+    }
+    if (!detailSeriesId || detailSeriesId <= 0) return null;
+    const fromExplore = exploreSeries.find((s) => s.seriesId === detailSeriesId);
+    if (fromExplore) {
+      return {
+        seriesId: fromExplore.seriesId,
+        title: fromExplore.title,
+        coverUrl: fromExplore.coverUrl,
+        origin: fromExplore.origin,
+        type: fromExplore.type,
+        bayesianRating: fromExplore.bayesianRating,
+        genres: fromExplore.genres,
+        latestChapter: fromExplore.latestChapter,
+      };
+    }
+    const fromMyList = myList.find((m) => m.seriesId === detailSeriesId);
+    if (fromMyList) {
+      return {
+        seriesId: fromMyList.seriesId,
+        title: fromMyList.title,
+        coverUrl: fromMyList.coverUrl,
+        origin: fromMyList.origin,
+        type: fromMyList.type,
+        bayesianRating: fromMyList.ratingMangaUpdates,
+        genres: fromMyList.genres,
+        latestChapter: fromMyList.totalChapters ? String(fromMyList.totalChapters) : null,
+      };
+    }
+    const fromRelease = releases.find((r) => r.seriesId === detailSeriesId);
+    if (fromRelease) {
+      return {
+        seriesId: fromRelease.seriesId,
+        title: fromRelease.seriesTitle,
+        coverUrl: fromRelease.coverUrl,
+        origin: fromRelease.origin,
+        type: fromRelease.type,
+        bayesianRating: fromRelease.rating,
+        genres: fromRelease.genres,
+        latestChapter: fromRelease.chapter,
+      };
+    }
+    const fromRanking = ranking.find((rk) => rk.seriesId === detailSeriesId);
+    if (fromRanking) {
+      return {
+        seriesId: fromRanking.seriesId,
+        title: fromRanking.title,
+        coverUrl: fromRanking.coverUrl,
+        origin: fromRanking.origin,
+        type: fromRanking.type,
+        bayesianRating: fromRanking.rating,
+        genres: fromRanking.genres,
+        latestChapter: null,
+      };
+    }
+    return null;
+  }, [clickedReleasePreview, detailSeriesId, exploreSeries, myList, releases, ranking]);
 
   const applyReadingProgressToRpg = useCallback((genres: string[], chaptersDelta = 1) => {
     setRpg((prev) => {
@@ -290,10 +444,65 @@ export function App() {
     saveRpgState(next);
   }
 
-  function handleUpdateSettings(next: AccountSettings) {
+  const handleUpdateSettings = useCallback((next: AccountSettings) => {
     setSettings(next);
     saveSettings(next);
-  }
+  }, []);
+
+  const handleUpdateInstalledSources = useCallback((items: CatalogSourceItem[]) => {
+    setInstalledSources(items);
+    saveInstalledSources(items);
+  }, []);
+
+  const handleInstallSource = useCallback(
+    (src: CatalogSourceItem) => {
+      const entry: CatalogSourceItem = { ...src, installedAt: Date.now() };
+      setInstalledSources((prev) => {
+        const filtered = prev.filter((item) => item.id !== src.id);
+        const next = [entry, ...filtered];
+        saveInstalledSources(next);
+        return next;
+      });
+
+      if (!settings.preferredSourceId || !installedSources.some((item) => item.id === settings.preferredSourceId)) {
+        handleUpdateSettings({ ...settings, preferredSourceId: src.id });
+      }
+      showToast(`Extensión instalada: ${src.name}`);
+
+      if (src.iconUrl) {
+        cacheExtensionIcon(src.id, src.iconUrl).then((cachedDataUrl) => {
+          if (!cachedDataUrl || cachedDataUrl === src.iconUrl) return;
+          setInstalledSources((prev) => {
+            const next = prev.map((item) => (item.id === src.id ? { ...item, iconUrl: cachedDataUrl } : item));
+            saveInstalledSources(next);
+            return next;
+          });
+        });
+      }
+    },
+    [installedSources, settings, handleUpdateSettings, showToast],
+  );
+
+  const handleUninstallSource = useCallback(
+    (sourceId: string) => {
+      const removed = installedSources.find((s) => s.id === sourceId);
+      const next = installedSources.filter((s) => s.id !== sourceId);
+      setInstalledSources(next);
+      saveInstalledSources(next);
+
+      if (settings.preferredSourceId === sourceId) {
+        handleUpdateSettings({ ...settings, preferredSourceId: next[0]?.id });
+      }
+      if (removed) {
+        showToast(`Extensión desinstalada: ${removed.name}`);
+      }
+    },
+    [installedSources, settings, handleUpdateSettings, showToast],
+  );
+
+  const handleOpenSourcesManager = useCallback((tab: 'installed' | 'catalog' = 'installed') => {
+    setSourcesManagerState({ open: true, tab });
+  }, []);
 
   function handleViewModeChange(vm: ViewMode) {
     handleUpdateSettings({ ...settings, viewMode: vm });
@@ -315,11 +524,31 @@ export function App() {
           releases={releases}
           myListSeriesIds={myListSeriesIds}
           loading={loadingReleases}
+          loadingMore={loadingMoreReleases}
+          hasMore={releasesHasMore}
+          isOfflineFallback={releasesOffline}
           settings={settings}
           username={user.username}
-          onRefresh={refreshReleases}
+          onRefresh={() => refreshReleases(true)}
+          onLoadMore={loadMoreReleases}
           onViewModeChange={handleViewModeChange}
-          onOpenSeries={setDetailSeriesId}
+          onOpenSeries={(sid, rel) => {
+            if (rel) {
+              setClickedReleasePreview({
+                seriesId: sid,
+                title: rel.seriesTitle || rel.title,
+                coverUrl: rel.coverUrl,
+                origin: rel.origin,
+                type: rel.type,
+                bayesianRating: rel.rating,
+                genres: rel.genres,
+                latestChapter: rel.chapter,
+              });
+            } else {
+              setClickedReleasePreview(null);
+            }
+            setDetailSeriesId(sid);
+          }}
           onQuickAdd={handleQuickAddSeries}
         />
       )}
@@ -327,9 +556,14 @@ export function App() {
       {dest === 'database' && (
         <ExploreScreen
           series={exploreSeries}
+          activeRemoteQuery={exploreQuery}
+          loading={loadingExplore}
+          hasMore={exploreHasMore}
+          isOfflineFallback={exploreOffline}
           settings={settings}
           username={user.username}
-          onSearchRemote={(q) => fetchExploreSeries(q).then(setExploreSeries)}
+          onSearchRemote={searchExplore}
+          onLoadMore={loadMoreExplore}
           onViewModeChange={handleViewModeChange}
           onOpenSeries={setDetailSeriesId}
         />
@@ -397,10 +631,16 @@ export function App() {
         <AccountScreen
           user={user}
           settings={settings}
+          installedSources={installedSources}
           syncing={syncingList}
           onSync={syncList}
           onLogout={handleLogout}
           onUpdateSettings={handleUpdateSettings}
+          onOpenSourcesManager={handleOpenSourcesManager}
+          onOpenSourceManga={(manga) => {
+            setDirectSourceManga(manga);
+            setDetailSeriesId(0);
+          }}
         />
       )}
 
@@ -408,13 +648,40 @@ export function App() {
 
       {detailSeriesId != null && (
         <SeriesDetailModal
+          key={`${detailSeriesId}-${clickedReleasePreview?.title ?? ''}-${directSourceManga?.url ?? ''}`}
           seriesId={detailSeriesId}
+          preview={detailPreview}
+          directSourceManga={directSourceManga}
           myListItem={myList.find((m) => m.seriesId === detailSeriesId)}
-          onClose={() => setDetailSeriesId(null)}
+          settings={settings}
+          installedSources={installedSources}
+          onOpenSourcesManager={handleOpenSourcesManager}
+          onClose={() => {
+            setDetailSeriesId(null);
+            setClickedReleasePreview(null);
+            setDirectSourceManga(null);
+          }}
           onAddToList={handleAddFromDetail}
           onIncrementChapter={handleIncrementChapter}
-          onOpenReader={(sid, title, ch) => setReaderState({ seriesId: sid, title, chapter: ch })}
-          onSelectRelated={(id) => setDetailSeriesId(id)}
+          onOpenReader={(payload) => setReaderState(payload)}
+          onSelectRelated={(id) => {
+            setClickedReleasePreview(null);
+            setDirectSourceManga(null);
+            setDetailSeriesId(id);
+          }}
+        />
+      )}
+
+      {sourcesManagerState.open && (
+        <SourcesManagerModal
+          installedSources={installedSources}
+          settings={settings}
+          initialTab={sourcesManagerState.tab}
+          onClose={() => setSourcesManagerState((prev) => ({ ...prev, open: false }))}
+          onInstall={handleInstallSource}
+          onUninstall={handleUninstallSource}
+          onUpdateInstalled={handleUpdateInstalledSources}
+          onUpdateSettings={handleUpdateSettings}
         />
       )}
 
@@ -423,13 +690,18 @@ export function App() {
           seriesId={readerState.seriesId}
           title={readerState.title}
           chapter={readerState.chapter}
+          sourceId={readerState.sourceId}
+          sourceName={readerState.sourceName}
+          chapterUrl={readerState.chapterUrl}
+          baseUrl={readerState.baseUrl}
+          customHeaders={settings.sourceHeaders?.[readerState.sourceId]}
           onClose={() => setReaderState(null)}
           onMarkRead={handleMarkReadFromReader}
         />
       )}
 
       {toast && (
-        <div className="fixed right-4 bottom-20 left-4 z-50 mx-auto max-w-sm rounded-xl border border-[#2D5BFF]/40 bg-[#1A2233] px-4 py-2.5 text-center text-xs font-semibold text-white shadow-xl">
+        <div className="fixed right-4 bottom-20 left-4 z-[70] mx-auto max-w-sm rounded-xl border border-[#2D5BFF]/40 bg-[#1A2233] px-4 py-2.5 text-center text-xs font-semibold text-white shadow-xl">
           {toast}
         </div>
       )}

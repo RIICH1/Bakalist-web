@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { MangaOrigin, ViewMode } from '../types';
 
 export function OriginFlag({ origin, className = '' }: { origin: MangaOrigin; className?: string }) {
@@ -50,6 +50,10 @@ export function MangaCover({
 }) {
   const [failed, setFailed] = useState(false);
 
+  useEffect(() => {
+    setFailed(false);
+  }, [url]);
+
   return (
     <div
       className={`relative shrink-0 overflow-hidden rounded-[10px] border border-white/[0.06] bg-[#1A2233] ${className}`}
@@ -67,6 +71,51 @@ export function MangaCover({
           <span className="text-[10px] font-bold text-[#6EA8FF]">BL</span>
           <span className="mt-0.5 line-clamp-2 text-[9px] text-[#8A93A6]">{title}</span>
         </div>
+      )}
+    </div>
+  );
+}
+
+export function ExtensionIcon({
+  iconUrl,
+  name,
+  sourceId,
+  size = 'md',
+}: {
+  iconUrl?: string | null;
+  name: string;
+  sourceId?: string;
+  size?: 'sm' | 'md';
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [iconUrl, sourceId]);
+
+  const initials = name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() ?? '')
+    .join('') || 'EX';
+
+  const dim = size === 'sm' ? 'h-7 w-7 rounded-lg text-[10px]' : 'h-10 w-10 rounded-xl text-xs';
+
+  return (
+    <div
+      className={`relative flex shrink-0 items-center justify-center overflow-hidden border border-white/10 bg-[#1A2233] font-bold text-[#6EA8FF] ${dim}`}
+    >
+      {iconUrl && !failed ? (
+        <img
+          src={iconUrl}
+          alt={name}
+          loading="lazy"
+          onError={() => setFailed(true)}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <span>{initials}</span>
       )}
     </div>
   );

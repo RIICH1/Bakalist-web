@@ -19,10 +19,12 @@ export const DEFAULT_SETTINGS: AccountSettings = {
   syncInterval: 'MANUAL',
   genrePrefs: {},
   keiyoushiRepoEnabled: true,
-  keiyoushiRepoUrl: 'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.proto',
+  keiyoushiRepoUrl: 'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb',
   autoUpdateExtensions: true,
   wifiOnly: true,
   extensionLang: 'Todos',
+  preferredSourceId: 'eternalmangas',
+  sourceHeaders: {},
 };
 
 const now = Date.now();
@@ -560,8 +562,9 @@ export const SEED_RANKING: RankingItem[] = SEED_SERIES
     inMyList: SEED_MY_LIST.some((m) => m.seriesId === s.seriesId),
   }));
 
-export function getSeedSeriesDetail(id: number): SeriesDetail {
-  const s = SEED_SERIES.find((x) => x.seriesId === id) ?? SEED_SERIES[0];
+export function getSeedSeriesDetail(id: number): SeriesDetail | null {
+  const s = SEED_SERIES.find((x) => x.seriesId === id);
+  if (!s) return null;
   return {
     seriesId: s.seriesId,
     title: s.title,

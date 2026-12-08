@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Search, SlidersHorizontal, Star } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Loader2, Search, SlidersHorizontal, Star, X } from 'lucide-react';
 import type { AccountSettings, SeriesItem, ViewMode } from '../types';
 import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
 
@@ -9,7 +9,7 @@ const MIN_RATINGS = ['Cualquiera', '6.0+', '7.0+', '8.0+', '9.0+'];
 const DECADES = ['Cualquiera', '2020s', '2010s', '2000s', '90s', '80s'];
 const STATUSES = ['Todo estado', 'En curso', 'Completado', 'Abandonado', 'Hiatus'];
 const LICENSE_OPTIONS = ['Todos', 'Licenciado', 'Sin Licencia'];
-const ORDER_OPTIONS = ['Mejor valorados', 'Más recientes', 'Más capítulos', 'A-Z'];
+const ORDER_OPTIONS = ['Relevancia', 'Mejor valorados', 'Más recientes', 'Más capítulos', 'A-Z'];
 const CATEGORIES = [
   'Reincarnation',
   'Dungeon/s',
@@ -37,23 +37,40 @@ const INCLUDE_GENRES = [
 ];
 const EXCLUDE_GENRES = ['Harem', 'Gore', 'Adult', 'Ecchi', 'Smut', 'Hentai', 'Tragedy', 'Yaoi'];
 
+function normalizeSearchText(input: string): string {
+  return input
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
 export function ExploreScreen({
   series,
+  activeRemoteQuery,
+  loading,
+  hasMore,
+  isOfflineFallback,
   settings,
   username,
   onSearchRemote,
+  onLoadMore,
   onViewModeChange,
   onOpenSeries,
 }: {
   series: SeriesItem[];
+  activeRemoteQuery: string;
+  loading: boolean;
+  hasMore: boolean;
+  isOfflineFallback?: boolean;
   settings: AccountSettings;
   username: string;
   onSearchRemote: (query: string) => void;
+  onLoadMore: () => void;
   onViewModeChange: (m: ViewMode) => void;
   onOpenSeries: (seriesId: number) => void;
 }) {
-  const [searchInput, setSearchInput] = useState('');
-  const [query, setQuery] = useState('');
+  const [searchInput, setSearchInput] = useState(activeRemoteQuery);
   const [showFilters, setShowFilters] = useState(false);
   const [typeFilter, setTypeFilter] = useState('Todos');
   const [demographic, setDemographic] = useState('Todas');
@@ -67,11 +84,30 @@ export function ExploreScreen({
   const [includeGenres, setIncludeGenres] = useState<string[]>([]);
   const [excludeGenres, setExcludeGenres] = useState<string[]>([]);
 
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed === activeRemoteQuery.trim()) return;
+    const timer = setTimeout(() => {
+      onSearchRemote(trimmed);
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [searchInput, activeRemoteQuery, onSearchRemote]);
+
   const hasLicenseData = useMemo(() => series.some((s) => s.licensed), [series]);
 
   const filtered = useMemo(() => {
+    const pendingLocalQuery =
+      searchInput.trim() && normalizeSearchText(searchInput) !== normalizeSearchText(activeRemoteQuery)
+        ? normalizeSearchText(searchInput)
+        : '';
+
     const out = series.filter((s) => {
-      if (query && !s.title.toLowerCase().includes(query.toLowerCase())) return false;
+      if (pendingLocalQuery) {
+        const haystack = normalizeSearchText(
+          [s.title, ...(s.alternativeTitles ?? []), ...s.genres, s.description ?? ''].join(' '),
+        );
+        if (!haystack.includes(pendingLocalQuery)) return false;
+      }
       if (typeFilter === 'Solo Manga' && s.type !== 'Manga') return false;
       if (typeFilter === 'Solo Manhwa' && s.type !== 'Manhwa') return false;
       if (typeFilter === 'Solo Manhua' && s.type !== 'Manhua') return false;
@@ -109,16 +145,21 @@ export function ExploreScreen({
       return true;
     });
 
-    out.sort((a, b) => {
-      if (order === 'A-Z') return a.title.localeCompare(b.title);
-      if (order === 'Más recientes') return (Number(b.year ?? 0) || 0) - (Number(a.year ?? 0) || 0);
-      if (order === 'Más capítulos') return (Number(b.latestChapter ?? 0) || 0) - (Number(a.latestChapter ?? 0) || 0);
-      return (b.bayesianRating ?? 0) - (a.bayesianRating ?? 0);
-    });
+    const effectiveOrder = activeRemoteQuery.trim() && order === 'Mejor valorados' ? 'Relevancia' : order;
+    if (effectiveOrder === 'A-Z') {
+      out.sort((a, b) => a.title.localeCompare(b.title));
+    } else if (effectiveOrder === 'Más recientes') {
+      out.sort((a, b) => (Number(b.year ?? 0) || 0) - (Number(a.year ?? 0) || 0));
+    } else if (effectiveOrder === 'Más capítulos') {
+      out.sort((a, b) => (Number(b.latestChapter ?? 0) || 0) - (Number(a.latestChapter ?? 0) || 0));
+    } else if (effectiveOrder === 'Mejor valorados') {
+      out.sort((a, b) => (b.bayesianRating ?? 0) - (a.bayesianRating ?? 0));
+    }
     return out;
   }, [
     series,
-    query,
+    searchInput,
+    activeRemoteQuery,
     typeFilter,
     demographic,
     minRating,
@@ -156,8 +197,7 @@ export function ExploreScreen({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          setQuery(searchInput);
-          onSearchRemote(searchInput);
+          onSearchRemote(searchInput.trim());
         }}
         className="flex items-center gap-2 px-4 py-2"
       >
@@ -166,18 +206,30 @@ export function ExploreScreen({
           <input
             type="text"
             value={searchInput}
-            onChange={(e) => {
-              setSearchInput(e.target.value);
-              setQuery(e.target.value);
-            }}
-            placeholder="Buscar en Explorar..."
-            className="w-full rounded-xl border border-white/10 bg-[#1A2233] py-2 pr-3 pl-9 text-sm text-white placeholder-[#5F6B80] outline-none focus:border-[#2D5BFF]"
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder="Buscar en MangaUpdates (título, sinónimo, autor)..."
+            className="w-full rounded-xl border border-white/10 bg-[#1A2233] py-2 pr-9 pl-9 text-sm text-white placeholder-[#5F6B80] outline-none focus:border-[#2D5BFF]"
           />
+          {searchInput && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchInput('');
+                onSearchRemote('');
+              }}
+              aria-label="Limpiar búsqueda"
+              className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-0.5 text-[#8A93A6] hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
         <button
           type="submit"
-          className="rounded-xl bg-[#2D5BFF] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#254CE0]"
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[#2D5BFF] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#254CE0] disabled:opacity-60"
         >
+          {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
           Buscar
         </button>
       </form>
@@ -261,10 +313,23 @@ export function ExploreScreen({
         </div>
       )}
 
-      <p className="px-4 py-1.5 text-xs text-[#8A93A6]">{filtered.length} resultados</p>
+      <div className="flex items-center justify-between px-4 py-1.5 text-xs text-[#8A93A6]">
+        <span>
+          {loading
+            ? 'Consultando MangaUpdates...'
+            : `${filtered.length} resultados${activeRemoteQuery ? ` para "${activeRemoteQuery}"` : ''}`}
+        </span>
+        {isOfflineFallback && (
+          <span className="rounded bg-[#FFB800]/15 px-2 py-0.5 text-[10px] font-semibold text-[#FFB800]">
+            Respaldo offline
+          </span>
+        )}
+      </div>
 
       <div className="px-3">
-        {filtered.length === 0 ? (
+        {loading && filtered.length === 0 ? (
+          <div className="py-16 text-center text-sm text-[#8A93A6]">Consultando MangaUpdates...</div>
+        ) : filtered.length === 0 ? (
           <div className="py-16 text-center text-sm text-[#8A93A6]">Sin resultados</div>
         ) : settings.viewMode === 'GRID' ? (
           <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-5">
@@ -319,6 +384,18 @@ export function ExploreScreen({
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {hasMore && !loading && (
+          <div className="mt-4 flex justify-center">
+            <button
+              type="button"
+              onClick={onLoadMore}
+              className="rounded-xl border border-white/10 bg-[#1A2233] px-5 py-2 text-xs font-semibold text-[#6EA8FF] hover:border-[#2D5BFF] hover:text-white"
+            >
+              Cargar más series de MangaUpdates
+            </button>
           </div>
         )}
       </div>

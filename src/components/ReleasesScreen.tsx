@@ -35,9 +35,13 @@ export function ReleasesScreen({
   releases,
   myListSeriesIds,
   loading,
+  loadingMore,
+  hasMore,
+  isOfflineFallback,
   settings,
   username,
   onRefresh,
+  onLoadMore,
   onViewModeChange,
   onOpenSeries,
   onQuickAdd,
@@ -45,11 +49,15 @@ export function ReleasesScreen({
   releases: ReleaseItem[];
   myListSeriesIds: Set<number>;
   loading: boolean;
+  loadingMore?: boolean;
+  hasMore?: boolean;
+  isOfflineFallback?: boolean;
   settings: AccountSettings;
   username: string;
   onRefresh: () => void;
+  onLoadMore?: () => void;
   onViewModeChange: (m: ViewMode) => void;
-  onOpenSeries: (seriesId: number) => void;
+  onOpenSeries: (seriesId: number, release?: ReleaseItem) => void;
   onQuickAdd: (seriesId: number) => void;
 }) {
   const [searchInput, setSearchInput] = useState('');
@@ -63,8 +71,10 @@ export function ReleasesScreen({
 
   const filtered = useMemo(() => {
     const now = Date.now();
+    const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const q = norm(query.trim());
     return releases.filter((r) => {
-      if (query && !`${r.title} ${r.seriesTitle}`.toLowerCase().includes(query.toLowerCase())) {
+      if (q && !norm(`${r.title} ${r.seriesTitle} ${r.groupName ?? ''}`).includes(q)) {
         return false;
       }
       if (typeFilter !== 'Todos' && r.type.toLowerCase() !== typeFilter.toLowerCase()) {
@@ -173,6 +183,15 @@ export function ReleasesScreen({
         ))}
       </div>
 
+      <div className="flex items-center justify-between px-4 pt-2 text-[11px] text-[#8A93A6]">
+        <span>{filtered.length} lanzamientos mostrados ({releases.length} cargados desde MangaUpdates)</span>
+        {isOfflineFallback && (
+          <span className="rounded bg-[#FFB800]/15 px-2 py-0.5 text-[10px] font-semibold text-[#FFB800]">
+            Respaldo offline
+          </span>
+        )}
+      </div>
+
       <div className="mt-2 px-3">
         {loading && filtered.length === 0 ? (
           <div className="py-16 text-center text-sm text-[#8A93A6]">Cargando lanzamientos...</div>
@@ -184,7 +203,7 @@ export function ReleasesScreen({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => onOpenSeries(item.seriesId)}
+                onClick={() => onOpenSeries(item.seriesId, item)}
                 className="flex flex-col items-center text-left transition hover:opacity-90"
               >
                 <MangaCover url={item.coverUrl} title={item.seriesTitle} className="aspect-[3/4] w-full" />
@@ -209,7 +228,7 @@ export function ReleasesScreen({
                     return (
                       <div
                         key={release.id}
-                        onClick={() => onOpenSeries(release.seriesId)}
+                        onClick={() => onOpenSeries(release.seriesId, release)}
                         className={`flex cursor-pointer items-center gap-3 rounded-xl border bg-[#1A2233] p-2.5 transition hover:border-[#2D5BFF]/60 ${
                           isFavorite ? 'border-[#2D5BFF]' : 'border-white/[0.06]'
                         }`}
@@ -264,6 +283,20 @@ export function ReleasesScreen({
                 </div>
               </section>
             ))}
+          </div>
+        )}
+
+        {hasMore && onLoadMore && (
+          <div className="mt-4 flex justify-center">
+            <button
+              type="button"
+              disabled={loadingMore}
+              onClick={onLoadMore}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#1A2233] px-5 py-2 text-xs font-semibold text-[#6EA8FF] hover:border-[#2D5BFF] hover:text-white disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingMore ? 'animate-spin' : ''}`} />
+              {loadingMore ? 'Cargando más...' : 'Cargar más lanzamientos'}
+            </button>
           </div>
         )}
       </div>
