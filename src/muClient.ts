@@ -1,0 +1,951 @@
+import { HttpStatusError, requestJson } from './nativeHttp';
+import type {
+  ListStatus,
+  MangaOrigin,
+  MyListItem,
+  RankingItem,
+  ReleaseItem,
+  SeriesCategoryVote,
+  SeriesDetail,
+  SeriesItem,
+  SeriesLatestRelease,
+  SeriesRecommendation,
+  UserProfile,
+} from './types';
+
+const MU_API_BASE = 'https://api.mangaupdates.com/v1';
+
+const KR_PUBLISHERS = [
+  'naver',
+  'lezhin',
+  'daum',
+  'toomics',
+  'mootoon',
+  'mrblue',
+  "toyou's dream",
+  'bomtoon',
+  'kakao',
+  'line webtoon',
+];
+const JP_PUBLISHERS = [
+  'shueisha',
+  'kodansha',
+  'shogakukan',
+  'takeshobo',
+  'akita shoten',
+  'leed',
+  'ohzora',
+  'wani magazine',
+  'square enix',
+  'futabasha',
+];
+const CN_PUBLISHERS = ['tencent', 'kuaikan', 'bilibili', 'yunchuang', 'xiaoxiang'];
+
+function inferOrigin(publisher?: string | null, extra: string[] = []): MangaOrigin {
+  const joined = [publisher ?? '', ...extra].join(' ').toLowerCase();
+  if (KR_PUBLISHERS.some((p) => joined.includes(p))) return 'KR';
+  if (JP_PUBLISHERS.some((p) => joined.includes(p))) return 'JP';
+  if (CN_PUBLISHERS.some((p) => joined.includes(p))) return 'CN';
+  return 'UNKNOWN';
+}
+
+export function extractMuDirectCoverUrl(raw: unknown): string | null {
+  if (!raw) return null;
+  let str: string | null = null;
+  if (typeof raw === 'string') {
+    str = raw;
+  } else if (typeof raw === 'object') {
+    const obj = raw as {
+      url?: string | { original?: string; thumb?: string };
+      original?: string;
+      thumb?: string;
+    };
+    if (typeof obj.url === 'string') str = obj.url;
+    else if (obj.url && typeof obj.url === 'object') {
+      str = obj.url.original ?? obj.url.thumb ?? null;
+    } else {
+      str = obj.original ?? obj.thumb ?? null;
+    }
+  }
+  if (!str || !str.trim()) return null;
+  const trimmed = str.trim();
+  if (trimmed.startsWith('//')) return `https:${trimmed}`;
+  if (trimmed.startsWith('/image/') || trimmed.startsWith('image/')) {
+    return `https://cdn.mangaupdates.com${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+function parseSeriesId(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : null;
+  }
+  if (typeof raw !== 'string') return null;
+  let s = raw.trim();
+  if (!s || s === '0') return null;
+  const urlMatch = s.match(/\/series\/([0-9a-zA-Z]+)(?:\/|$|\?)/);
+  if (urlMatch?.[1]) s = urlMatch[1];
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    return Number.isFinite(n) && n > 0 ? Math.trunc(n) : null;
+  }
+  if (/^[0-9a-zA-Z]{5,9}$/.test(s)) {
+    const decoded = Number.parseInt(s.toLowerCase(), 36);
+    return Number.isFinite(decoded) && decoded > 0 ? decoded : null;
+  }
+  return null;
+}
+
+function normTitle(v: string): string {
+  return v
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+interface DirectMetaEntry {
+  coverUrl: string | null;
+  type: string;
+  genres: string[];
+  rating: number | null;
+  publisher: string | null;
+  origin: MangaOrigin;
+  completed: boolean;
+  cachedAt: number;
+}
+
+const directMetaCache = new Map<number, DirectMetaEntry>();
+const META_TTL_MS = 30 * 60 * 1000;
+
+export function saveOfflinePayload(key: string, data: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), data }));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadOfflinePayload<T>(key: string): T | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; data?: T };
+    return parsed?.data ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function muLoginDirect(
+  username: string,
+  password: string,
+): Promise<{ token: string; user: UserProfile }> {
+  const data = await requestJson<{
+    context?: { session_token?: string; uid?: number };
+    reason?: string;
+  }>(`${MU_API_BASE}/account/login`, {
+    method: 'PUT',
+    body: { username, password },
+  });
+
+  const sessionToken = data.context?.session_token;
+  if (!sessionToken) {
+    throw new Error(data.reason || 'MangaUpdates no devolvió un token de sesión válido.');
+  }
+
+  let resolvedUsername = username;
+  let resolvedId = data.context?.uid ?? 0;
+  let avatarUrl: string | null = null;
+
+  try {
+    const prof = await requestJson<{
+      user_id?: number;
+      username?: string;
+      avatar?: { url?: string | null };
+    }>(`${MU_API_BASE}/account/profile`, {
+      headers: { Authorization: `Bearer ${sessionToken}` },
+      timeoutMs: 8000,
+    });
+    if (prof.username) resolvedUsername = prof.username;
+    if (prof.user_id) resolvedId = prof.user_id;
+    avatarUrl = extractMuDirectCoverUrl(prof.avatar?.url ?? null);
+  } catch {
+    // Optional profile enrichment
+  }
+
+  return {
+    token: sessionToken,
+    user: {
+      id: resolvedId,
+      username: resolvedUsername,
+      avatarUrl,
+      updatedAt: Date.now(),
+    },
+  };
+}
+
+export async function muVerifySessionDirect(token: string): Promise<{
+  valid: boolean;
+  user?: Partial<UserProfile>;
+}> {
+  try {
+    const prof = await requestJson<{
+      user_id?: number;
+      username?: string;
+      avatar?: { url?: string | null };
+    }>(`${MU_API_BASE}/account/profile`, {
+      headers: { Authorization: `Bearer ${token}` },
+      timeoutMs: 9000,
+    });
+    return {
+      valid: true,
+      user: {
+        id: prof.user_id,
+        username: prof.username,
+        avatarUrl: extractMuDirectCoverUrl(prof.avatar?.url ?? null),
+      },
+    };
+  } catch (err) {
+    if (err instanceof HttpStatusError && err.status === 401) {
+      return { valid: false };
+    }
+    return { valid: true };
+  }
+}
+
+export async function muFetchReleasesDirect(page = 1): Promise<{
+  results: ReleaseItem[];
+  page: number;
+  totalPages: number;
+  hasMore: boolean;
+}> {
+  type MuReleaseResp = {
+    page?: number;
+    total_pages?: number;
+    results?: Array<{
+      record?: {
+        id?: number;
+        title?: string;
+        chapter?: string;
+        volume?: string | null;
+        groups?: Array<{ name?: string }>;
+        time_added?: { timestamp?: number };
+        release_date?: string;
+      };
+      metadata?: {
+        series?: {
+          series_id?: number;
+          title?: string;
+          url?: string;
+          type?: string;
+          genres?: string[];
+          original_publisher?: string;
+        };
+        user_list?: { list_type?: string | null };
+      };
+    }>;
+  };
+
+  const json = await requestJson<MuReleaseResp>(
+    `${MU_API_BASE}/releases/days?page=${page}&perpage=100&include_metadata=true`,
+    { timeoutMs: 15000 },
+  );
+
+  const items: ReleaseItem[] = (json.results ?? []).map((entry, idx) => {
+    const rec = entry.record ?? {};
+    const metaSeries = entry.metadata?.series ?? {};
+    const ts = rec.time_added?.timestamp;
+    const publishedAt = ts
+      ? new Date(ts > 1_000_000_000_000 ? ts : ts * 1000).toISOString()
+      : rec.release_date || new Date().toISOString();
+    const sid =
+      parseSeriesId(metaSeries.series_id) ??
+      parseSeriesId(metaSeries.url) ??
+      0;
+
+    return {
+      id: rec.id ?? 10000 + idx + page * 1000,
+      seriesId: sid,
+      title: rec.title ?? metaSeries.title ?? 'Sin título',
+      seriesTitle: metaSeries.title ?? rec.title ?? 'Sin título',
+      chapter: rec.chapter ?? null,
+      volume: rec.volume ?? null,
+      publishedAt,
+      origin: inferOrigin(metaSeries.original_publisher),
+      type: metaSeries.type ?? 'Manga',
+      groupName: rec.groups?.[0]?.name ?? null,
+      publisher: metaSeries.original_publisher ?? null,
+      completed: false,
+      rating: null,
+      coverUrl: null,
+      genres: Array.isArray(metaSeries.genres) ? metaSeries.genres : [],
+      inMyList: Boolean(entry.metadata?.user_list?.list_type),
+    };
+  });
+
+  // Enrich up to 24 distinct series IDs in parallel batches so Releases shows covers/genres/rating inside APK
+  const now = Date.now();
+  const needIds = Array.from(
+    new Set(
+      items
+        .map((x) => x.seriesId)
+        .filter((sid) => {
+          if (sid <= 0) return false;
+          const cached = directMetaCache.get(sid);
+          return !cached || now - cached.cachedAt >= META_TTL_MS;
+        }),
+    ),
+  ).slice(0, 24);
+
+  for (let i = 0; i < needIds.length; i += 8) {
+    const batch = needIds.slice(i, i + 8);
+    await Promise.all(
+      batch.map(async (sid) => {
+        try {
+          const s = await requestJson<{
+            image?: unknown;
+            type?: string;
+            genres?: Array<{ genre?: string } | string>;
+            bayesian_rating?: number;
+            completed?: boolean;
+            publishers?: Array<{ publisher_name?: string; type?: string }>;
+            publications?: Array<{ publisher_name?: string }>;
+            original_publisher?: string;
+          }>(`${MU_API_BASE}/series/${sid}`, { timeoutMs: 8000 });
+          const publisher =
+            s.original_publisher ??
+            s.publishers?.find((p) => p.type === 'Original')?.publisher_name ??
+            s.publishers?.[0]?.publisher_name ??
+            null;
+          directMetaCache.set(sid, {
+            coverUrl: extractMuDirectCoverUrl(s.image),
+            type: s.type ?? 'Manga',
+            genres: (s.genres ?? [])
+              .map((g) => (typeof g === 'string' ? g : g.genre))
+              .filter((g): g is string => Boolean(g)),
+            rating: typeof s.bayesian_rating === 'number' && s.bayesian_rating > 0 ? s.bayesian_rating : null,
+            publisher,
+            origin: inferOrigin(
+              publisher,
+              (s.publications ?? []).map((p) => p.publisher_name ?? ''),
+            ),
+            completed: Boolean(s.completed),
+            cachedAt: Date.now(),
+          });
+        } catch {
+          // Skip individual failure
+        }
+      }),
+    );
+  }
+
+  const enriched = items.map((item) => {
+    if (item.seriesId <= 0) return item;
+    const meta = directMetaCache.get(item.seriesId);
+    if (!meta) return item;
+    return {
+      ...item,
+      coverUrl: item.coverUrl ?? meta.coverUrl,
+      type: item.type === 'Manga' && meta.type ? meta.type : item.type,
+      genres: item.genres.length > 0 ? item.genres : meta.genres,
+      rating: item.rating ?? meta.rating,
+      publisher: item.publisher ?? meta.publisher,
+      origin: item.origin === 'UNKNOWN' ? meta.origin : item.origin,
+      completed: item.completed || meta.completed,
+    };
+  });
+
+  const totalPages = json.total_pages ?? 100;
+  return {
+    results: enriched,
+    page: json.page ?? page,
+    totalPages,
+    hasMore: (json.page ?? page) < totalPages && enriched.length > 0,
+  };
+}
+
+type MuSearchRecord = {
+  series_id: number;
+  title?: string;
+  description?: string;
+  image?: unknown;
+  type?: string;
+  genres?: Array<{ genre?: string } | string>;
+  categories?: Array<{ category?: string } | string>;
+  associated?: Array<{ title?: string }>;
+  latest_chapter?: string | number;
+  bayesian_rating?: number;
+  rating_votes?: number;
+  year?: string;
+  completed?: boolean;
+  licensed?: boolean;
+  original_publisher?: string;
+  serialized_in?: Array<{ publisher_name?: string }>;
+};
+
+export async function muSearchSeriesDirect(
+  query = '',
+  page = 1,
+  perpage = 50,
+  orderby?: string,
+): Promise<{
+  results: SeriesItem[];
+  totalHits: number;
+  page: number;
+  hasMore: boolean;
+}> {
+  const payload: Record<string, unknown> = { page, perpage };
+  const clean = query.trim();
+  if (clean) payload.search = clean;
+  if (orderby) payload.orderby = orderby;
+
+  const json = await requestJson<{
+    total_hits?: number;
+    page?: number;
+    results?: Array<{ record?: MuSearchRecord }>;
+  }>(`${MU_API_BASE}/series/search`, {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 14000,
+  });
+
+  const results: SeriesItem[] = (json.results ?? [])
+    .map((r) => r.record)
+    .filter((r): r is MuSearchRecord => Boolean(r?.series_id))
+    .map((r) => ({
+      seriesId: r.series_id,
+      title: r.title ?? 'Sin título',
+      coverUrl: extractMuDirectCoverUrl(r.image),
+      type: r.type ?? 'Manga',
+      origin: inferOrigin(
+        r.original_publisher,
+        (r.serialized_in ?? []).map((x) => x.publisher_name ?? ''),
+      ),
+      year: r.year ?? null,
+      publisher: r.original_publisher ?? r.serialized_in?.[0]?.publisher_name ?? null,
+      genres: (r.genres ?? [])
+        .map((g) => (typeof g === 'string' ? g : g.genre))
+        .filter((g): g is string => Boolean(g)),
+      categories: (r.categories ?? [])
+        .map((c) => (typeof c === 'string' ? c : c.category))
+        .filter((c): c is string => Boolean(c)),
+      latestChapter: r.latest_chapter != null ? String(r.latest_chapter) : null,
+      bayesianRating: r.bayesian_rating ?? null,
+      ratingVotes: r.rating_votes ?? null,
+      status: r.completed ? 'COMPLETED' : 'ONGOING',
+      completed: Boolean(r.completed),
+      licensed: Boolean(r.licensed),
+      alternativeTitles: (r.associated ?? [])
+        .map((a) => a.title)
+        .filter((t): t is string => Boolean(t)),
+      description: r.description ?? null,
+    }));
+
+  return {
+    results,
+    totalHits: json.total_hits ?? results.length,
+    page: json.page ?? page,
+    hasMore: results.length >= Math.min(perpage, 25),
+  };
+}
+
+export async function muFetchRankingDirect(
+  mode: string,
+  remoteBackendBase: string,
+): Promise<RankingItem[]> {
+  try {
+    const upstreamJson = await requestJson<{
+      results?: Array<{
+        series_id?: number;
+        rank?: number;
+        previous_rank?: number;
+        title?: string;
+        type?: string;
+        genres?: string[];
+        bayesian_average?: number;
+        total_votes?: number;
+        reading_count?: number;
+        cover?: { original?: string; thumb?: string };
+        publishers?: string[];
+        magazines?: string[];
+      }>;
+    }>(`${remoteBackendBase}/api/ranking?mode=${encodeURIComponent(mode)}`, {
+      timeoutMs: 7000,
+    });
+    if (Array.isArray(upstreamJson.results) && upstreamJson.results.length > 0) {
+      return upstreamJson.results
+        .filter((r) => Boolean(r.series_id))
+        .map((r, idx) => ({
+          seriesId: r.series_id as number,
+          rank: r.rank ?? idx + 1,
+          previousRank: r.previous_rank ?? null,
+          title: r.title ?? 'Sin título',
+          coverUrl: extractMuDirectCoverUrl(r.cover?.original ?? r.cover?.thumb),
+          origin: inferOrigin(r.publishers?.[0]),
+          isNovel: r.type === 'Novel',
+          genres: r.genres ?? [],
+          type: r.type ?? 'Manga',
+          publishers: r.publishers ?? [],
+          magazines: r.magazines ?? [],
+          rating: r.bayesian_average ?? null,
+          votes: r.total_votes ?? null,
+          readingCount: r.reading_count ?? null,
+        }));
+    }
+  } catch {
+    // Fallback to direct MangaUpdates REST v1 series/search ranking
+  }
+
+  const orderby = mode === 'year' ? 'year' : 'rating';
+  const search = await muSearchSeriesDirect('', 1, 50, orderby);
+  return search.results.map((s, idx) => ({
+    seriesId: s.seriesId,
+    rank: idx + 1,
+    previousRank: null,
+    title: s.title,
+    coverUrl: s.coverUrl,
+    origin: s.origin,
+    isNovel: s.type === 'Novel',
+    genres: s.genres,
+    type: s.type,
+    publishers: s.publisher ? [s.publisher] : [],
+    magazines: [],
+    rating: s.bayesianRating,
+    votes: s.ratingVotes ?? null,
+    readingCount: null,
+  }));
+}
+
+export async function muFetchSeriesDetailDirect(
+  rawId: number,
+  titleHint?: string,
+): Promise<SeriesDetail> {
+  let id = Number.isFinite(rawId) && rawId > 0 ? Math.trunc(rawId) : 0;
+
+  if (!id && titleHint?.trim()) {
+    const clean = titleHint.trim();
+    const searchRes = await muSearchSeriesDirect(clean, 1, 6);
+    const key = normTitle(clean);
+    const match =
+      searchRes.results.find((r) => normTitle(r.title) === key) ??
+      searchRes.results.find((r) => (r.alternativeTitles ?? []).some((a) => normTitle(a) === key)) ??
+      searchRes.results[0];
+    if (match?.seriesId) id = match.seriesId;
+  }
+
+  if (!id || id <= 0) {
+    throw new Error(
+      titleHint
+        ? `No se encontró ficha en MangaUpdates para "${titleHint}".`
+        : 'ID de serie inválido en MangaUpdates.',
+    );
+  }
+
+  type MuReleaseEntry = {
+    id?: number;
+    chapter?: string | null;
+    volume?: string | null;
+    release_date?: string;
+    time_added?: { as_string?: string };
+    groups?: Array<{ name?: string }>;
+  };
+
+  type MuRecommendation = {
+    series_id?: number;
+    series_name?: string;
+    series_image?: unknown;
+    weight?: number;
+  };
+
+  type MuSeriesPayload = {
+    series_id: number;
+    title?: string;
+    url?: string;
+    image?: unknown;
+    description?: string;
+    type?: string;
+    year?: string;
+    status?: string;
+    status_in_country_of_origin?: string;
+    completed?: boolean;
+    licensed?: boolean;
+    bayesian_rating?: number;
+    rating_votes?: number;
+    forum_id?: number | null;
+    last_updated?: { as_string?: string };
+    rank?: {
+      year?: number;
+      week?: number;
+      position?: {
+        week?: number | null;
+        month?: number | null;
+        three_months?: number | null;
+        six_months?: number | null;
+        year?: number | null;
+      };
+      old_position?: {
+        week?: number | null;
+        month?: number | null;
+        three_months?: number | null;
+        six_months?: number | null;
+        year?: number | null;
+      };
+      lists?: {
+        reading?: number | null;
+        wish?: number | null;
+        complete?: number | null;
+        unfinished?: number | null;
+        custom?: number | null;
+      };
+    };
+    latest_chapter?: string | number;
+    anime?: { start?: string | null; end?: string | null };
+    genres?: Array<{ genre?: string } | string>;
+    categories?: Array<{ category?: string; votes?: number; votes_plus?: number; votes_minus?: number } | string>;
+    authors?: Array<{ name?: string; type?: string }>;
+    publishers?: Array<{ publisher_name?: string; type?: string; notes?: string }>;
+    publications?: Array<{ publication_name?: string; publisher_name?: string }>;
+    associated?: Array<{ title?: string }>;
+    related_series?: Array<{ related_series_id?: number; related_series_name?: string; relation_type?: string }>;
+    recommendations?: MuRecommendation[];
+    category_recommendations?: MuRecommendation[];
+    original_publisher?: string;
+  };
+
+  type MuCommentEntry = {
+    record?: {
+      subject?: string;
+      content?: string;
+      useful?: number;
+      author?: { name?: string };
+      time_added?: { as_string?: string };
+    };
+    metadata?: { author_series_rating?: number | null };
+  };
+
+  const s = await requestJson<MuSeriesPayload>(`${MU_API_BASE}/series/${id}`, { timeoutMs: 14000 });
+  if (!s?.series_id) {
+    throw new Error(`MangaUpdates no devolvió datos para la serie #${id}.`);
+  }
+
+  const [grpJson, cmtJson, forumJson] = await Promise.all([
+    requestJson<{ group_list?: Array<{ name?: string }>; release_list?: MuReleaseEntry[] }>(
+      `${MU_API_BASE}/series/${id}/groups`,
+      { timeoutMs: 8000 },
+    ).catch(() => null),
+    requestJson<{ results?: MuCommentEntry[] }>(`${MU_API_BASE}/series/${id}/comments/search`, {
+      method: 'POST',
+      body: { page: 1, perpage: 10 },
+      timeoutMs: 8000,
+    }).catch(() => null),
+    s.forum_id
+      ? requestJson<{ forum_id?: number; name?: string; url?: string }>(
+          `${MU_API_BASE}/forums/${s.forum_id}`,
+          { timeoutMs: 6000 },
+        ).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  let rawReleases = grpJson?.release_list ?? [];
+  if (rawReleases.length === 0) {
+    const relFallback = await requestJson<{ results?: Array<{ record?: MuReleaseEntry }> }>(
+      `${MU_API_BASE}/releases/search`,
+      {
+        method: 'POST',
+        body: { search: String(id), search_type: 'series', page: 1, perpage: 10 },
+        timeoutMs: 6000,
+      },
+    ).catch(() => null);
+    rawReleases = (relFallback?.results ?? [])
+      .map((x) => x.record)
+      .filter((x): x is MuReleaseEntry => Boolean(x));
+  }
+
+  const cleanStatus = (s.status || s.status_in_country_of_origin || '')
+    .replace(/\*\*/g, '')
+    .replace(/\\~/g, '~')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const authorsOnly = (s.authors ?? [])
+    .filter((a) => !a.type || a.type.toLowerCase() === 'author')
+    .map((a) => a.name ?? '')
+    .filter(Boolean);
+  const artistsOnly = (s.authors ?? [])
+    .filter((a) => a.type && a.type.toLowerCase() === 'artist')
+    .map((a) => a.name ?? '')
+    .filter(Boolean);
+
+  const originalPublishers = (s.publishers ?? [])
+    .filter((p) => !p.type || p.type.toLowerCase() === 'original')
+    .map((p) => (p.notes ? `${p.publisher_name} (${p.notes})` : p.publisher_name ?? ''))
+    .filter(Boolean);
+  const englishPublishers = (s.publishers ?? [])
+    .filter((p) => p.type && p.type.toLowerCase() === 'english')
+    .map((p) => (p.notes ? `${p.publisher_name} (${p.notes})` : p.publisher_name ?? ''))
+    .filter(Boolean);
+
+  const categoryDetails: SeriesCategoryVote[] = (s.categories ?? [])
+    .map((c) => {
+      if (typeof c === 'string') return { name: c, votes: 1 };
+      if (!c.category) return null;
+      return {
+        name: c.category,
+        votes: c.votes ?? 1,
+        votesPlus: c.votes_plus,
+        votesMinus: c.votes_minus,
+      };
+    })
+    .filter((c): c is SeriesCategoryVote => Boolean(c));
+
+  const mapRecs = (list?: MuRecommendation[]): SeriesRecommendation[] =>
+    (list ?? [])
+      .filter((r) => Boolean(r.series_id && r.series_name))
+      .map((r) => ({
+        id: r.series_id as number,
+        title: r.series_name as string,
+        coverUrl: extractMuDirectCoverUrl(r.series_image),
+        weight: r.weight ?? null,
+      }));
+
+  const latestReleases: SeriesLatestRelease[] = rawReleases.slice(0, 12).map((rel) => ({
+    id: rel.id,
+    chapter: rel.chapter ? String(rel.chapter) : rel.volume ? `Vol. ${rel.volume}` : null,
+    volume: rel.volume ?? null,
+    date: rel.time_added?.as_string || rel.release_date || '',
+    group: (rel.groups ?? []).map((g) => g.name).filter(Boolean).join(', ') || 'Sin grupo',
+  }));
+
+  const pos = s.rank?.position;
+  const oldPos = s.rank?.old_position;
+  const lists = s.rank?.lists;
+
+  const detail: SeriesDetail = {
+    seriesId: s.series_id,
+    title: s.title ?? 'Sin título',
+    url: s.url ?? `https://www.mangaupdates.com/series.html?id=${s.series_id}`,
+    coverUrl: extractMuDirectCoverUrl(s.image),
+    origin: inferOrigin(
+      s.original_publisher ?? originalPublishers[0] ?? s.publishers?.[0]?.publisher_name,
+      (s.publications ?? []).map((p) => p.publisher_name ?? ''),
+    ),
+    description: s.description ?? null,
+    type: s.type ?? null,
+    year: s.year ?? null,
+    status: cleanStatus || (s.completed ? 'Completado' : 'En curso'),
+    completed: Boolean(s.completed),
+    licensed: Boolean(s.licensed),
+    bayesianRating: typeof s.bayesian_rating === 'number' && s.bayesian_rating > 0 ? s.bayesian_rating : null,
+    ratingVotes: s.rating_votes ?? null,
+    rank: pos?.year ?? pos?.week ?? s.rank?.year ?? s.rank?.week ?? null,
+    latestChapter: s.latest_chapter != null ? String(s.latest_chapter) : null,
+    readingUsers: lists?.reading ?? null,
+    anime:
+      s.anime?.start || s.anime?.end ? `${s.anime.start || '?'} → ${s.anime.end || '?'}` : null,
+    lastUpdated: s.last_updated?.as_string ?? null,
+    forum: s.forum_id
+      ? {
+          id: forumJson?.forum_id ?? s.forum_id,
+          name: forumJson?.name ?? null,
+          url: forumJson?.url ?? null,
+        }
+      : null,
+    genres: (s.genres ?? [])
+      .map((g) => (typeof g === 'string' ? g : g.genre))
+      .filter((g): g is string => Boolean(g)),
+    tags: categoryDetails.map((c) => c.name),
+    categoryDetails,
+    authors: (s.authors ?? []).map((a) => (a.type ? `${a.name} (${a.type})` : a.name ?? '')).filter(Boolean),
+    authorsOnly: Array.from(new Set(authorsOnly)),
+    artistsOnly: Array.from(new Set(artistsOnly)),
+    publishers: (s.publishers ?? [])
+      .map((p) => (p.type ? `${p.publisher_name} (${p.type})` : p.publisher_name ?? ''))
+      .filter(Boolean),
+    originalPublishers: Array.from(new Set(originalPublishers)),
+    englishPublishers: Array.from(new Set(englishPublishers)),
+    publications: (s.publications ?? [])
+      .map((p) => (p.publisher_name ? `${p.publication_name} (${p.publisher_name})` : p.publication_name))
+      .filter((p): p is string => Boolean(p)),
+    alternativeTitles: Array.from(
+      new Set((s.associated ?? []).map((a) => a.title?.trim()).filter((t): t is string => Boolean(t))),
+    ),
+    related: (s.related_series ?? [])
+      .filter((r) => Boolean(r.related_series_id && r.related_series_name))
+      .map((r) => ({
+        id: r.related_series_id as number,
+        title: r.related_series_name as string,
+        relation: r.relation_type ?? '',
+      })),
+    groups: Array.from(
+      new Set((grpJson?.group_list ?? []).map((g) => g.name?.trim()).filter((n): n is string => Boolean(n))),
+    ),
+    latestReleases,
+    recommendations: mapRecs(s.recommendations),
+    categoryRecommendations: mapRecs(s.category_recommendations),
+    activityStats: pos
+      ? {
+          week: pos.week ?? null,
+          weekOld: oldPos?.week ?? null,
+          month: pos.month ?? null,
+          monthOld: oldPos?.month ?? null,
+          threeMonths: pos.three_months ?? null,
+          threeMonthsOld: oldPos?.three_months ?? null,
+          sixMonths: pos.six_months ?? null,
+          sixMonthsOld: oldPos?.six_months ?? null,
+          year: pos.year ?? null,
+          yearOld: oldPos?.year ?? null,
+        }
+      : null,
+    listStats: lists
+      ? {
+          reading: lists.reading ?? null,
+          wish: lists.wish ?? null,
+          complete: lists.complete ?? null,
+          unfinished: lists.unfinished ?? null,
+          custom: lists.custom ?? null,
+        }
+      : null,
+    comments: (cmtJson?.results ?? [])
+      .filter((c) => Boolean(c.record))
+      .map((c) => ({
+        subject: c.record?.subject ?? '',
+        author: c.record?.author?.name ?? 'Anónimo',
+        date: c.record?.time_added?.as_string ?? '',
+        content: c.record?.content ?? '',
+        rating: c.metadata?.author_series_rating ?? null,
+        useful: c.record?.useful ?? null,
+      })),
+  };
+
+  saveOfflinePayload(`bakalist_cache_detail_${detail.seriesId}`, detail);
+  return detail;
+}
+
+export async function muResolveTitlesDirect(query: string): Promise<{
+  query: string;
+  mainTitle: string;
+  alternativeTitles: string[];
+}> {
+  const clean = query.trim();
+  if (!clean) return { query: '', mainTitle: '', alternativeTitles: [] };
+  const search = await muSearchSeriesDirect(clean, 1, 5);
+  const key = normTitle(clean);
+  const match =
+    search.results.find((r) => normTitle(r.title) === key) ??
+    search.results.find((r) => (r.alternativeTitles ?? []).some((a) => normTitle(a) === key)) ??
+    search.results[0];
+
+  if (!match) return { query: clean, mainTitle: clean, alternativeTitles: [] };
+  let alts = match.alternativeTitles ?? [];
+  if (alts.length === 0) {
+    try {
+      const det = await muFetchSeriesDetailDirect(match.seriesId);
+      alts = det.alternativeTitles;
+    } catch {
+      // Keep empty
+    }
+  }
+  const seen = new Set<string>([key]);
+  const out: string[] = [];
+  for (const t of [match.title, ...alts]) {
+    const c = t.trim();
+    const k = normTitle(c);
+    if (c && k && !seen.has(k)) {
+      seen.add(k);
+      out.push(c);
+    }
+    if (out.length >= 4) break;
+  }
+  return { query: clean, mainTitle: match.title, alternativeTitles: out };
+}
+
+export async function muSyncMyListDirect(token: string): Promise<MyListItem[]> {
+  const lists = await requestJson<Array<{ list_id: number; type?: string }>>(`${MU_API_BASE}/lists`, {
+    headers: { Authorization: `Bearer ${token}` },
+    timeoutMs: 12000,
+  });
+
+  const mapStatus = (t?: string): ListStatus => {
+    const v = (t ?? '').toLowerCase();
+    if (v === 'read' || v === 'reading') return 'READING';
+    if (v === 'complete' || v === 'completed') return 'COMPLETED';
+    if (v === 'hold' || v === 'on_hold') return 'ON_HOLD';
+    if (v === 'unfinished' || v === 'dropped') return 'DROPPED';
+    if (v === 'wish' || v === 'wishlist') return 'PLANNED';
+    return 'TO_READ';
+  };
+
+  const items: MyListItem[] = [];
+  for (const l of lists) {
+    const searchData = await requestJson<{
+      results?: Array<{
+        metadata?: {
+          series?: {
+            series_id: number;
+            title?: string;
+            image?: unknown;
+            type?: string;
+            genres?: Array<{ genre?: string }>;
+            latest_chapter?: string | number;
+            bayesian_rating?: number;
+            original_publisher?: string;
+          };
+        };
+        record?: {
+          series?: { id?: number; title?: string };
+          status?: { chapter?: string | number; volume?: string | number };
+        };
+        user_rating?: number;
+      }>;
+    }>(`${MU_API_BASE}/lists/${l.list_id}/search`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: { page: 1, perpage: 100 },
+      timeoutMs: 12000,
+    }).catch(() => null);
+
+    if (!searchData) continue;
+
+    for (const entry of searchData.results ?? []) {
+      const s = entry.metadata?.series;
+      const sid = s?.series_id ?? entry.record?.series?.id;
+      if (!sid) continue;
+      items.push({
+        id: `${l.list_id}-${sid}`,
+        listId: l.list_id,
+        seriesId: sid,
+        title: s?.title ?? entry.record?.series?.title ?? 'Sin título',
+        coverUrl: extractMuDirectCoverUrl(s?.image),
+        origin: inferOrigin(s?.original_publisher),
+        type: s?.type ?? 'Manga',
+        genres: (s?.genres ?? []).map((g) => g.genre).filter((g): g is string => Boolean(g)),
+        ratingMangaUpdates: s?.bayesian_rating ?? null,
+        myRating: entry.user_rating ?? null,
+        statusInMyList: mapStatus(l.type),
+        readChapters: Number(entry.record?.status?.chapter ?? 0) || 0,
+        totalChapters: s?.latest_chapter ? Number(s.latest_chapter) || null : null,
+        readVolumes: Number(entry.record?.status?.volume ?? 0) || 0,
+        updatedAt: Date.now(),
+      });
+    }
+  }
+  return items;
+}
+
+export async function muUpdateEntryDirect(
+  token: string,
+  payload: Array<{ series_id: number; list_id: number; chapter: string; status?: ListStatus }>,
+): Promise<void> {
+  await requestJson(`${MU_API_BASE}/lists/series/update`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: payload,
+    timeoutMs: 10000,
+  });
+}

@@ -1,3 +1,17 @@
+import {
+  loadOfflinePayload,
+  muFetchRankingDirect,
+  muFetchReleasesDirect,
+  muFetchSeriesDetailDirect,
+  muLoginDirect,
+  muResolveTitlesDirect,
+  muSearchSeriesDirect,
+  muSyncMyListDirect,
+  muUpdateEntryDirect,
+  muVerifySessionDirect,
+  saveOfflinePayload,
+} from './muClient';
+import { HttpStatusError, isNativeRuntime, requestJson } from './nativeHttp';
 import type {
   AccountSettings,
   CatalogSourceItem,
@@ -17,6 +31,8 @@ import type {
   UserProfile,
 } from './types';
 
+const ENV_META = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+
 export const DEFAULT_SETTINGS: AccountSettings = {
   birthDate: '1998-05-14',
   isAdult: true,
@@ -34,6 +50,7 @@ export const DEFAULT_SETTINGS: AccountSettings = {
   extensionLang: 'Todos',
   preferredSourceId: 'eternalmangas',
   sourceHeaders: {},
+  githubRepo: (ENV_META.VITE_GITHUB_REPO || '').trim(),
 };
 
 const CLEAN_RPG_STATE: RpgState = {
@@ -57,34 +74,19 @@ const RPG_KEY = 'bakalist_rpg';
 const COVER_CACHE_KEY = 'bakalist_cover_cache';
 const INSTALLED_SOURCES_KEY = 'bakalist_installed_sources';
 const EXT_ICON_CACHE_KEY = 'bakalist_ext_icon_cache';
+const RELEASES_CACHE_KEY = 'bakalist_cache_releases_v1';
+const EXPLORE_CACHE_KEY = 'bakalist_cache_explore_v1';
+const RANKING_CACHE_PREFIX = 'bakalist_cache_ranking_';
+const DETAIL_CACHE_PREFIX = 'bakalist_cache_detail_';
 const MAX_COVER_CACHE_ENTRIES = 400;
 const MAX_EXT_ICON_CACHE_ENTRIES = 80;
 
-const REMOTE_BACKEND_BASE = (
-  (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL ||
-  'https://bakalist.onrender.com'
-)
+const REMOTE_BACKEND_BASE = (ENV_META.VITE_API_BASE_URL || 'https://bakalist.onrender.com')
   .trim()
   .replace(/\/+$/, '');
 
 export function isCapacitorNative(): boolean {
-  if (typeof window === 'undefined') return false;
-  const cap = (
-    window as unknown as {
-      Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string };
-    }
-  ).Capacitor;
-  if (cap?.isNativePlatform) return Boolean(cap.isNativePlatform());
-  if (cap?.getPlatform && cap.getPlatform() !== 'web') return true;
-  const proto = window.location.protocol;
-  if (proto === 'capacitor:' || proto === 'ionic:' || proto === 'file:') return true;
-  if (
-    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
-    !window.location.port
-  ) {
-    return true;
-  }
-  return false;
+  return isNativeRuntime();
 }
 
 export function resolveApiUrl(path: string): string {
@@ -99,33 +101,65 @@ export function resolveApiUrl(path: string): string {
   return cleanPath;
 }
 
+function unwrapProxyImageUrl(trimmed: string): string | null {
+  try {
+    const parsed = new URL(trimmed, 'http://localhost');
+    const target = parsed.searchParams.get('url');
+    if (target && /^https?:\/\//i.test(target)) {
+      return target;
+    }
+  } catch {
+    // Ignore parse error
+  }
+  return null;
+}
+
 export function normalizeCoverUrl(url: string | null | undefined): string | null {
   if (!url) return null;
   const trimmed = url.trim();
   if (!trimmed || trimmed.startsWith('/api/demo-cover/')) return null;
-  if (trimmed.startsWith('/api/cover?')) {
-    try {
-      const parsed = new URL(trimmed, 'http://localhost');
-      const target = parsed.searchParams.get('url');
-      if (target) {
-        const ref = parsed.searchParams.get('referer') || 'https://www.mangaupdates.com/';
-        return resolveApiUrl(`/api/image-proxy?url=${encodeURIComponent(target)}&referer=${encodeURIComponent(ref)}`);
-      }
-    } catch {
-      return resolveApiUrl(trimmed);
-    }
-  }
-  if (trimmed.startsWith('/api/')) {
-    return resolveApiUrl(trimmed);
-  }
+
   if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
     return trimmed;
   }
-  if (/^https?:\/\//i.test(trimmed)) {
-    return resolveApiUrl(
-      `/api/image-proxy?url=${encodeURIComponent(trimmed)}&referer=${encodeURIComponent('https://www.mangaupdates.com/')}`,
-    );
+
+  if (trimmed.startsWith('/api/cover?') || trimmed.startsWith('/api/image-proxy?')) {
+    const unwrapped = unwrapProxyImageUrl(trimmed);
+    if (isCapacitorNative()) {
+      return unwrapped;
+    }
+    if (trimmed.startsWith('/api/cover?') && unwrapped) {
+      return `/api/image-proxy?url=${encodeURIComponent(unwrapped)}&referer=${encodeURIComponent('https://www.mangaupdates.com/')}`;
+    }
+    return resolveApiUrl(trimmed);
   }
+
+  if (trimmed.startsWith('/api/')) {
+    return resolveApiUrl(trimmed);
+  }
+
+  if (trimmed.startsWith('//')) {
+    const abs = `https:${trimmed}`;
+    return isCapacitorNative()
+      ? abs
+      : `/api/image-proxy?url=${encodeURIComponent(abs)}&referer=${encodeURIComponent('https://www.mangaupdates.com/')}`;
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    if (isCapacitorNative()) {
+      // Inside Android APK, load CDN images directly (bakalist.onrender.com has no /api/image-proxy)
+      return trimmed;
+    }
+    return `/api/image-proxy?url=${encodeURIComponent(trimmed)}&referer=${encodeURIComponent('https://www.mangaupdates.com/')}`;
+  }
+
+  if (trimmed.startsWith('/image/') || trimmed.startsWith('image/')) {
+    const abs = `https://cdn.mangaupdates.com${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
+    return isCapacitorNative()
+      ? abs
+      : `/api/image-proxy?url=${encodeURIComponent(abs)}&referer=${encodeURIComponent('https://www.mangaupdates.com/')}`;
+  }
+
   return trimmed;
 }
 
@@ -294,134 +328,57 @@ export function saveRpgState(state: RpgState) {
   localStorage.setItem(RPG_KEY, JSON.stringify(state));
 }
 
-async function readJsonSafe<T>(res: Response, targetUrl: string): Promise<T> {
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  const isJson = contentType.includes('application/json') || contentType.includes('+json');
-
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    let message = '';
-    if (isJson && body) {
-      try {
-        const parsed = JSON.parse(body) as { error?: string; reason?: string; message?: string };
-        message = parsed.error || parsed.reason || parsed.message || '';
-      } catch {
-        // Keep fallback message
-      }
-    }
-    if (!message) {
-      if (!isJson && /<!doctype|<html/i.test(body)) {
-        message = `Error de conexión: el servidor devolvió HTML (HTTP ${res.status}) en lugar de JSON (${targetUrl}).`;
-      } else {
-        message = body.slice(0, 220) || `HTTP ${res.status}`;
-      }
-    }
-    const err = new Error(message) as Error & { status?: number };
-    err.status = res.status;
-    throw err;
-  }
-
-  if (!isJson) {
-    const body = await res.text().catch(() => '');
-    if (/<!doctype|<html/i.test(body) || !body.trim()) {
-      throw new Error(
-        `Error de conexión: el servidor devolvió HTML en lugar de JSON (${targetUrl}). Verifica la URL del backend remoto.`,
-      );
-    }
-    try {
-      return JSON.parse(body) as T;
-    } catch {
-      throw new Error(`El servidor no devolvió JSON válido (${contentType || 'sin content-type'}).`);
-    }
-  }
-
-  return (await res.json()) as T;
-}
-
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+async function apiFetch<T>(
+  path: string,
+  init?: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; headers?: Record<string, string>; body?: unknown; timeoutMs?: number },
+): Promise<T> {
   const token = getStoredToken();
-  const headers = new Headers(init?.headers);
-  if (!headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
-  }
-  headers.set('Accept', 'application/json');
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...init?.headers,
+  };
   if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
+    headers.Authorization = `Bearer ${token}`;
   }
   const targetUrl = resolveApiUrl(path);
-  const res = await fetch(targetUrl, { ...init, headers });
-  return readJsonSafe<T>(res, targetUrl);
+  return requestJson<T>(targetUrl, {
+    method: init?.method || 'GET',
+    headers,
+    body: init?.body,
+    timeoutMs: init?.timeoutMs,
+  });
 }
 
-async function loginDirectMangaUpdates(
-  username: string,
-  password: string,
-): Promise<{ token: string; user: UserProfile }> {
-  const loginUrl = 'https://api.mangaupdates.com/v1/account/login';
-  const res = await fetch(loginUrl, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({ username, password }),
-  });
-  const data = await readJsonSafe<{
-    context?: { session_token?: string; uid?: number };
-    reason?: string;
-  }>(res, loginUrl);
-
-  const sessionToken = data.context?.session_token;
-  if (!sessionToken) {
-    throw new Error(data.reason || 'MangaUpdates no devolvió un token de sesión válido.');
-  }
-
-  let resolvedUsername = username;
-  let resolvedId = data.context?.uid ?? 0;
-  let avatarUrl: string | null = null;
-
-  try {
-    const profRes = await fetch('https://api.mangaupdates.com/v1/account/profile', {
-      headers: {
-        Authorization: `Bearer ${sessionToken}`,
-        Accept: 'application/json',
-      },
-    });
-    if (profRes.ok) {
-      const prof = await readJsonSafe<{
-        user_id?: number;
-        username?: string;
-        avatar?: { url?: string | null };
-      }>(profRes, 'https://api.mangaupdates.com/v1/account/profile');
-      if (prof.username) resolvedUsername = prof.username;
-      if (prof.user_id) resolvedId = prof.user_id;
-      avatarUrl = prof.avatar?.url ?? null;
-    }
-  } catch {
-    // Optional profile fetch
-  }
-
-  const user: UserProfile = {
-    id: resolvedId,
-    username: resolvedUsername,
-    avatarUrl,
-    updatedAt: Date.now(),
-  };
-  saveSession(sessionToken, user);
-  return { token: sessionToken, user };
+function formatErr(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
 }
 
 export async function loginWithCredentials(
   username: string,
   password: string,
 ): Promise<{ token: string; user: UserProfile }> {
+  if (isCapacitorNative()) {
+    try {
+      const direct = await muLoginDirect(username, password);
+      saveSession(direct.token, direct.user);
+      return direct;
+    } catch (err) {
+      if (err instanceof HttpStatusError && (err.status === 400 || err.status === 401 || err.status === 403)) {
+        throw err;
+      }
+      // Fallback to remote backend login if direct connection failed due to network block
+    }
+  }
+
   try {
     const res = await apiFetch<{
       sessionToken?: string;
       user?: { user_id?: number; username?: string; avatar?: { url?: string | null } };
     }>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ username, password }),
+      body: { username, password },
+      timeoutMs: 15000,
     });
 
     if (!res.sessionToken) {
@@ -438,9 +395,10 @@ export async function loginWithCredentials(
     return { token: res.sessionToken, user };
   } catch (err) {
     const status = (err as { status?: number }).status;
-    // In Capacitor native, if the remote backend failed due to network/HTML (not invalid credentials), try direct MU API
     if (isCapacitorNative() && status !== 401 && status !== 400) {
-      return loginDirectMangaUpdates(username, password);
+      const direct = await muLoginDirect(username, password);
+      saveSession(direct.token, direct.user);
+      return direct;
     }
     throw err;
   }
@@ -452,6 +410,24 @@ export async function verifySession(): Promise<{
 }> {
   const token = getStoredToken();
   if (!token) return { valid: false };
+
+  if (isCapacitorNative()) {
+    const res = await muVerifySessionDirect(token);
+    if (res.valid && res.user) {
+      const current = getStoredUser();
+      if (current) {
+        saveSession(token, {
+          ...current,
+          id: res.user.id || current.id,
+          username: res.user.username || current.username,
+          avatarUrl: res.user.avatarUrl ?? current.avatarUrl,
+          updatedAt: Date.now(),
+        });
+      }
+    }
+    return res;
+  }
+
   try {
     const res = await apiFetch<{
       valid: boolean;
@@ -484,32 +460,65 @@ export interface ReleasesResponse {
   totalPages: number;
   hasMore: boolean;
   isOfflineFallback?: boolean;
+  error?: string;
 }
 
 export async function fetchReleases(page = 1, forceRefresh = false): Promise<ReleasesResponse> {
+  if (isCapacitorNative()) {
+    try {
+      const data = await muFetchReleasesDirect(page);
+      const hydrated = hydrateListCovers(data.results);
+      if (page === 1 && hydrated.length > 0) {
+        saveOfflinePayload(RELEASES_CACHE_KEY, hydrated);
+      }
+      return {
+        results: hydrated,
+        page: data.page,
+        totalPages: data.totalPages,
+        hasMore: data.hasMore,
+      };
+    } catch (err) {
+      const cached = page === 1 ? loadOfflinePayload<ReleaseItem[]>(RELEASES_CACHE_KEY) : null;
+      return {
+        results: cached ? hydrateListCovers(cached) : [],
+        page: 1,
+        totalPages: 1,
+        hasMore: false,
+        isOfflineFallback: true,
+        error: formatErr(err, 'No se pudo cargar Releases desde MangaUpdates.'),
+      };
+    }
+  }
+
   try {
     const qs = new URLSearchParams({ page: String(page) });
     if (forceRefresh) qs.set('refresh', '1');
     const data = await apiFetch<Partial<ReleasesResponse>>(`/api/web/releases?${qs.toString()}`);
-    if (Array.isArray(data.results)) {
+    if (Array.isArray(data.results) && !data.isOfflineFallback) {
+      const hydrated = hydrateListCovers(data.results);
+      if (page === 1 && hydrated.length > 0) {
+        saveOfflinePayload(RELEASES_CACHE_KEY, hydrated);
+      }
       return {
-        results: hydrateListCovers(data.results),
+        results: hydrated,
         page: data.page ?? page,
         totalPages: data.totalPages ?? 1,
         hasMore: Boolean(data.hasMore),
-        isOfflineFallback: Boolean(data.isOfflineFallback),
+        isOfflineFallback: false,
       };
     }
-  } catch {
-    // Keep empty state with offline flag
+    throw new Error('MangaUpdates no devolvió lanzamientos recientes.');
+  } catch (err) {
+    const cached = page === 1 ? loadOfflinePayload<ReleaseItem[]>(RELEASES_CACHE_KEY) : null;
+    return {
+      results: cached ? hydrateListCovers(cached) : [],
+      page: 1,
+      totalPages: 1,
+      hasMore: false,
+      isOfflineFallback: true,
+      error: formatErr(err, 'Sin conexión con MangaUpdates.'),
+    };
   }
-  return {
-    results: [],
-    page: 1,
-    totalPages: 1,
-    hasMore: false,
-    isOfflineFallback: true,
-  };
 }
 
 export interface ExploreSearchResponse {
@@ -518,68 +527,178 @@ export interface ExploreSearchResponse {
   page: number;
   hasMore: boolean;
   isOfflineFallback?: boolean;
+  error?: string;
 }
 
 export async function fetchExploreSeries(query = '', page = 1): Promise<ExploreSearchResponse> {
   const clean = query.trim();
+  if (isCapacitorNative()) {
+    try {
+      const data = await muSearchSeriesDirect(clean, page, 50);
+      const hydrated = hydrateListCovers(data.results);
+      if (!clean && page === 1 && hydrated.length > 0) {
+        saveOfflinePayload(EXPLORE_CACHE_KEY, hydrated);
+      }
+      return {
+        results: hydrated,
+        totalHits: data.totalHits,
+        page: data.page,
+        hasMore: data.hasMore,
+      };
+    } catch (err) {
+      const cached = !clean && page === 1 ? loadOfflinePayload<SeriesItem[]>(EXPLORE_CACHE_KEY) : null;
+      return {
+        results: cached ? hydrateListCovers(cached) : [],
+        totalHits: cached?.length ?? 0,
+        page: 1,
+        hasMore: false,
+        isOfflineFallback: true,
+        error: formatErr(err, 'No se pudo consultar la base de datos de MangaUpdates.'),
+      };
+    }
+  }
+
   try {
     const data = await apiFetch<Partial<ExploreSearchResponse>>('/api/web/series/search', {
       method: 'POST',
-      body: JSON.stringify({ search: clean || undefined, page, perpage: 50 }),
+      body: { search: clean || undefined, page, perpage: 50 },
     });
-    if (Array.isArray(data.results)) {
+    if (Array.isArray(data.results) && !data.isOfflineFallback) {
+      const hydrated = hydrateListCovers(data.results);
+      if (!clean && page === 1 && hydrated.length > 0) {
+        saveOfflinePayload(EXPLORE_CACHE_KEY, hydrated);
+      }
       return {
-        results: hydrateListCovers(data.results),
-        totalHits: data.totalHits ?? data.results.length,
+        results: hydrated,
+        totalHits: data.totalHits ?? hydrated.length,
         page: data.page ?? page,
         hasMore: Boolean(data.hasMore),
-        isOfflineFallback: Boolean(data.isOfflineFallback),
+        isOfflineFallback: false,
       };
     }
-  } catch {
-    // Keep empty state with offline flag
+    throw new Error('MangaUpdates no respondió a la búsqueda.');
+  } catch (err) {
+    const cached = !clean && page === 1 ? loadOfflinePayload<SeriesItem[]>(EXPLORE_CACHE_KEY) : null;
+    return {
+      results: cached ? hydrateListCovers(cached) : [],
+      totalHits: cached?.length ?? 0,
+      page: 1,
+      hasMore: false,
+      isOfflineFallback: true,
+      error: formatErr(err, 'No se pudo buscar en MangaUpdates.'),
+    };
   }
-  return {
-    results: [],
-    totalHits: 0,
-    page: 1,
-    hasMore: false,
-    isOfflineFallback: true,
-  };
 }
 
-export async function fetchRanking(mode = 'weekly'): Promise<RankingItem[]> {
+export interface RankingResponse {
+  results: RankingItem[];
+  isOfflineFallback?: boolean;
+  error?: string;
+}
+
+export async function fetchRanking(mode = 'weekly'): Promise<RankingResponse> {
+  if (isCapacitorNative()) {
+    try {
+      const items = await muFetchRankingDirect(mode, REMOTE_BACKEND_BASE);
+      const hydrated = hydrateListCovers(items);
+      if (hydrated.length > 0) {
+        saveOfflinePayload(`${RANKING_CACHE_PREFIX}${mode}`, hydrated);
+      }
+      return { results: hydrated };
+    } catch (err) {
+      const cached = loadOfflinePayload<RankingItem[]>(`${RANKING_CACHE_PREFIX}${mode}`);
+      return {
+        results: cached ? hydrateListCovers(cached) : [],
+        isOfflineFallback: true,
+        error: formatErr(err, 'No se pudo cargar el ranking desde MangaUpdates.'),
+      };
+    }
+  }
+
   try {
     const data = await apiFetch<{ results?: RankingItem[] }>(`/api/web/ranking?mode=${encodeURIComponent(mode)}`);
-    if (Array.isArray(data.results)) {
-      return hydrateListCovers(data.results);
+    if (Array.isArray(data.results) && data.results.length > 0) {
+      const hydrated = hydrateListCovers(data.results);
+      saveOfflinePayload(`${RANKING_CACHE_PREFIX}${mode}`, hydrated);
+      return { results: hydrated };
     }
-  } catch {
-    // Keep empty state
+    return { results: [] };
+  } catch (err) {
+    const cached = loadOfflinePayload<RankingItem[]>(`${RANKING_CACHE_PREFIX}${mode}`);
+    return {
+      results: cached ? hydrateListCovers(cached) : [],
+      isOfflineFallback: true,
+      error: formatErr(err, 'No se pudo cargar el ranking.'),
+    };
   }
-  return [];
 }
 
 export async function fetchSeriesDetail(seriesId: number, titleHint?: string): Promise<SeriesDetail> {
   const cleanHint = (titleHint ?? '').trim();
+  if (isCapacitorNative()) {
+    try {
+      const detail = await muFetchSeriesDetailDirect(seriesId, cleanHint);
+      const normalized = rememberCover(detail.seriesId, detail.coverUrl);
+      const cachedCover = getCachedCover(detail.seriesId);
+      const finalDetail = { ...detail, coverUrl: normalized ?? cachedCover ?? null };
+      saveOfflinePayload(`${DETAIL_CACHE_PREFIX}${finalDetail.seriesId}`, finalDetail);
+      return finalDetail;
+    } catch (err) {
+      if (seriesId > 0) {
+        const cached = loadOfflinePayload<SeriesDetail>(`${DETAIL_CACHE_PREFIX}${seriesId}`);
+        if (cached) {
+          return {
+            ...cached,
+            coverUrl: normalizeCoverUrl(cached.coverUrl) ?? getCachedCover(seriesId) ?? null,
+          };
+        }
+      }
+      throw err;
+    }
+  }
+
   const qs = cleanHint && !/^Serie #\d+$/.test(cleanHint) ? `?title=${encodeURIComponent(cleanHint)}` : '';
   const data = await apiFetch<SeriesDetail>(`/api/web/series/${seriesId}${qs}`);
   if (data && data.seriesId) {
     const normalized = rememberCover(data.seriesId, data.coverUrl);
     const cached = getCachedCover(data.seriesId);
-    return {
+    const finalDetail = {
       ...data,
       coverUrl: normalized ?? cached ?? null,
     };
+    saveOfflinePayload(`${DETAIL_CACHE_PREFIX}${finalDetail.seriesId}`, finalDetail);
+    return finalDetail;
   }
   throw new Error(`MangaUpdates no devolvió datos para la serie #${seriesId}.`);
 }
 
-export async function syncMyListFromServer(): Promise<{ items: MyListItem[]; sessionExpired?: boolean }> {
+export async function syncMyListFromServer(): Promise<{
+  items: MyListItem[];
+  sessionExpired?: boolean;
+  error?: string;
+}> {
   const token = getStoredToken();
   if (!token) {
     return { items: loadLocalMyList() };
   }
+
+  if (isCapacitorNative()) {
+    try {
+      const items = await muSyncMyListDirect(token);
+      const hydrated = hydrateListCovers(items);
+      saveLocalMyList(hydrated);
+      return { items: hydrated };
+    } catch (err) {
+      if (err instanceof HttpStatusError && err.status === 401) {
+        return { items: loadLocalMyList(), sessionExpired: true };
+      }
+      return {
+        items: loadLocalMyList(),
+        error: formatErr(err, 'No se pudo sincronizar tu lista con MangaUpdates.'),
+      };
+    }
+  }
+
   try {
     const data = await apiFetch<{ items?: MyListItem[] }>('/api/web/mylist');
     if (Array.isArray(data.items)) {
@@ -593,7 +712,10 @@ export async function syncMyListFromServer(): Promise<{ items: MyListItem[]; ses
     if (status === 401) {
       return { items: loadLocalMyList(), sessionExpired: true };
     }
-    return { items: loadLocalMyList() };
+    return {
+      items: loadLocalMyList(),
+      error: formatErr(err, 'No se pudo sincronizar tu lista con MangaUpdates.'),
+    };
   }
 }
 
@@ -605,10 +727,15 @@ export async function updateEntryRemote(
 ): Promise<void> {
   const token = getStoredToken();
   if (!token) return;
+  const payload = [{ series_id: seriesId, list_id: listId, chapter: String(chapter), status }];
   try {
+    if (isCapacitorNative()) {
+      await muUpdateEntryDirect(token, payload);
+      return;
+    }
     await apiFetch('/api/lists/series/update', {
       method: 'POST',
-      body: JSON.stringify([{ series_id: seriesId, list_id: listId, chapter: String(chapter), status }]),
+      body: payload,
     });
   } catch {
     // Offline-first: keep local update even if network fails
@@ -769,6 +896,13 @@ export async function resolveAlternativeTitles(query: string): Promise<{
 }> {
   const clean = query.trim();
   if (!clean) return { query: '', mainTitle: '', alternativeTitles: [] };
+  if (isCapacitorNative()) {
+    try {
+      return await muResolveTitlesDirect(clean);
+    } catch {
+      return { query: clean, mainTitle: clean, alternativeTitles: [] };
+    }
+  }
   try {
     return await apiFetch(`/api/web/series/resolve-titles?q=${encodeURIComponent(clean)}`);
   } catch {
@@ -798,54 +932,32 @@ export async function searchInSource(params: {
   error?: string;
 }> {
   const { signal, ...payload } = params;
-  const localCtrl = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    localCtrl.abort();
-  }, 11000);
-  const onParentAbort = () => localCtrl.abort();
-  if (signal) {
-    if (signal.aborted) {
-      clearTimeout(timer);
-      throw new DOMException('Aborted', 'AbortError');
-    }
-    signal.addEventListener('abort', onParentAbort, { once: true });
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
   }
-
-  try {
-    const res = await apiFetch<{
-      sourceId: string;
-      sourceName: string;
-      lang: string;
-      baseUrl: string;
-      status?: GlobalSourceSearchStatus;
-      results: SourceMangaResult[];
-      matchedQuery?: string;
-      testedQueries?: string[];
-      requiresHeaders?: boolean;
-      error?: string;
-    }>('/api/sources/search', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      signal: localCtrl.signal,
-    });
-    return {
-      ...res,
-      results: (res.results ?? []).map((r) => ({
-        ...r,
-        coverUrl: r.coverUrl ? resolveApiUrl(r.coverUrl) : r.coverUrl,
-      })),
-    };
-  } catch (err) {
-    if (timedOut) {
-      throw new Error(`Tiempo agotado (11s) al consultar ${params.sourceName || params.sourceId}.`);
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-    if (signal) signal.removeEventListener('abort', onParentAbort);
-  }
+  const res = await apiFetch<{
+    sourceId: string;
+    sourceName: string;
+    lang: string;
+    baseUrl: string;
+    status?: GlobalSourceSearchStatus;
+    results: SourceMangaResult[];
+    matchedQuery?: string;
+    testedQueries?: string[];
+    requiresHeaders?: boolean;
+    error?: string;
+  }>('/api/sources/search', {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 11000,
+  });
+  return {
+    ...res,
+    results: (res.results ?? []).map((r) => ({
+      ...r,
+      coverUrl: r.coverUrl ? resolveApiUrl(r.coverUrl) : r.coverUrl,
+    })),
+  };
 }
 
 export async function searchGlobalInSources(params: {
@@ -856,7 +968,7 @@ export async function searchGlobalInSources(params: {
 }): Promise<GlobalSourceSearchResponse> {
   return apiFetch<GlobalSourceSearchResponse>('/api/sources/global-search', {
     method: 'POST',
-    body: JSON.stringify({
+    body: {
       query: params.query,
       alternativeTitles: params.alternativeTitles,
       sources: params.sources.map((s) => ({
@@ -871,7 +983,7 @@ export async function searchGlobalInSources(params: {
         adapterKind: s.adapterKind,
       })),
       sourceHeaders: params.sourceHeaders,
-    }),
+    },
   });
 }
 
@@ -898,14 +1010,14 @@ export async function fetchSourceChapters(params: {
   try {
     const res = await apiFetch<SourceChaptersResponse>('/api/sources/chapters', {
       method: 'POST',
-      body: JSON.stringify({
+      body: {
         sourceId: params.sourceId,
         baseUrl: params.baseUrl,
         seriesTitle: params.seriesTitle,
         alternativeTitles: params.alternativeTitles,
         mangaUrl: params.mangaUrl,
         customHeaders: params.customHeaders,
-      }),
+      },
     });
     return {
       ...res,
@@ -939,14 +1051,14 @@ export async function fetchReaderPages(params: {
   try {
     const res = await apiFetch<ReaderPagesResult>('/api/sources/pages', {
       method: 'POST',
-      body: JSON.stringify({
+      body: {
         sourceId: params.sourceId,
         chapterUrl: params.chapterUrl,
         seriesId: params.seriesId,
         chapter: params.chapter,
         baseUrl: params.baseUrl,
         customHeaders: params.customHeaders,
-      }),
+      },
     });
     return {
       ...res,

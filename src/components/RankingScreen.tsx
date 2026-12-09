@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, Minus, RefreshCw, SlidersHorizontal, Star, Trophy, X } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowUp, Minus, RefreshCw, SlidersHorizontal, Star, Trophy, X } from 'lucide-react';
 import type { AccountSettings, RankingItem, ViewMode } from '../types';
 import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
 
@@ -41,6 +41,7 @@ export function RankingScreen({
   items,
   loading,
   mode,
+  error,
   settings,
   username,
   myListSeriesIds,
@@ -52,6 +53,7 @@ export function RankingScreen({
   items: RankingItem[];
   loading: boolean;
   mode: string;
+  error?: string | null;
   settings: AccountSettings;
   username: string;
   myListSeriesIds: Set<number>;
@@ -180,9 +182,39 @@ export function RankingScreen({
         </div>
       )}
 
+      {error && (
+        <div className="mx-4 mt-2 flex items-center justify-between gap-3 rounded-xl border border-[#EF4444]/35 bg-[#EF4444]/10 px-3.5 py-2.5 text-xs text-[#FCA5A5]">
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-[#EF4444]" />
+            <span className="truncate">{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="shrink-0 rounded-lg bg-[#2D5BFF] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#254CE0]"
+          >
+            Reintentar
+          </button>
+        </div>
+      )}
+
       <div className="mt-3 px-3">
         {loading && filtered.length === 0 ? (
           <div className="py-12 text-center text-sm text-[#8A93A6]">Cargando ranking...</div>
+        ) : filtered.length === 0 ? (
+          <div className="py-12 text-center">
+            <p className="text-sm text-[#8A93A6]">
+              {error ? 'No se pudo cargar el ranking desde MangaUpdates.' : 'Sin títulos en este ranking.'}
+            </p>
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-[#2D5BFF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#254CE0]"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Reintentar
+            </button>
+          </div>
         ) : settings.viewMode === 'GRID' ? (
           <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-5">
             {filtered.map((item) => (

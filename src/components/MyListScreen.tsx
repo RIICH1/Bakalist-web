@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Download, Edit3, Plus, RefreshCw, Search, Share2, Star, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Download, Edit3, Plus, RefreshCw, Search, Share2, Star, X } from 'lucide-react';
 import type { AccountSettings, ListStatus, MyListItem, ViewMode } from '../types';
 import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
 
@@ -21,6 +21,7 @@ export function MyListScreen({
   items,
   syncing,
   sessionExpired,
+  syncError,
   settings,
   username,
   onSync,
@@ -33,6 +34,7 @@ export function MyListScreen({
   items: MyListItem[];
   syncing: boolean;
   sessionExpired: boolean;
+  syncError?: string | null;
   settings: AccountSettings;
   username: string;
   onSync: () => void;
@@ -191,15 +193,21 @@ export function MyListScreen({
         </div>
 
         <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.06] bg-[#1A2233] p-3">
-          <CheckCircle2 className={`h-4 w-4 shrink-0 ${sessionExpired ? 'text-[#FFB800]' : 'text-[#6EA8FF]'}`} />
+          {syncError && !sessionExpired ? (
+            <AlertTriangle className="h-4 w-4 shrink-0 text-[#EF4444]" />
+          ) : (
+            <CheckCircle2 className={`h-4 w-4 shrink-0 ${sessionExpired ? 'text-[#FFB800]' : 'text-[#6EA8FF]'}`} />
+          )}
           <span className="flex-1 text-xs text-white">
             {sessionExpired
               ? 'Sesión expirada en MangaUpdates. Mostrando tu caché local.'
               : syncing
                 ? 'Sincronizando con MangaUpdates...'
-                : 'Lista al día · modo offline-first activo'}
+                : syncError
+                  ? syncError
+                  : 'Lista al día · caché offline activo'}
           </span>
-          {sessionExpired && (
+          {sessionExpired ? (
             <button
               type="button"
               onClick={onRelogin}
@@ -207,7 +215,15 @@ export function MyListScreen({
             >
               Volver a iniciar sesión
             </button>
-          )}
+          ) : syncError ? (
+            <button
+              type="button"
+              onClick={onSync}
+              className="rounded-lg bg-[#2D5BFF] px-2.5 py-1 text-xs font-semibold text-white"
+            >
+              Reintentar
+            </button>
+          ) : null}
         </div>
       </div>
 

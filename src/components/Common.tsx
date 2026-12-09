@@ -63,6 +63,7 @@ export function MangaCover({
           src={url}
           alt={title}
           loading="lazy"
+          referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
           className="h-full w-full object-cover"
         />
@@ -111,6 +112,7 @@ export function ExtensionIcon({
           src={iconUrl}
           alt={name}
           loading="lazy"
+          referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
           className="h-full w-full object-cover"
         />

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Bookmark, RefreshCw, Search, SlidersHorizontal, Star, X } from 'lucide-react';
+import { AlertTriangle, Bookmark, RefreshCw, Search, SlidersHorizontal, Star, X } from 'lucide-react';
 import type { AccountSettings, ReleaseItem, ViewMode } from '../types';
 import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
 
@@ -38,6 +38,7 @@ export function ReleasesScreen({
   loadingMore,
   hasMore,
   isOfflineFallback,
+  error,
   settings,
   username,
   onRefresh,
@@ -52,6 +53,7 @@ export function ReleasesScreen({
   loadingMore?: boolean;
   hasMore?: boolean;
   isOfflineFallback?: boolean;
+  error?: string | null;
   settings: AccountSettings;
   username: string;
   onRefresh: () => void;
@@ -187,16 +189,44 @@ export function ReleasesScreen({
         <span>{filtered.length} lanzamientos mostrados ({releases.length} cargados desde MangaUpdates)</span>
         {isOfflineFallback && (
           <span className="rounded bg-[#FFB800]/15 px-2 py-0.5 text-[10px] font-semibold text-[#FFB800]">
-            Respaldo offline
+            {releases.length > 0 ? 'Caché local' : 'Sin conexión'}
           </span>
         )}
       </div>
+
+      {error && (
+        <div className="mx-4 mt-2 flex items-center justify-between gap-3 rounded-xl border border-[#EF4444]/35 bg-[#EF4444]/10 px-3.5 py-2.5 text-xs text-[#FCA5A5]">
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-[#EF4444]" />
+            <span className="truncate">{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="shrink-0 rounded-lg bg-[#2D5BFF] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#254CE0]"
+          >
+            Reintentar
+          </button>
+        </div>
+      )}
 
       <div className="mt-2 px-3">
         {loading && filtered.length === 0 ? (
           <div className="py-16 text-center text-sm text-[#8A93A6]">Cargando lanzamientos...</div>
         ) : filtered.length === 0 ? (
-          <div className="py-16 text-center text-sm text-[#8A93A6]">Sin novedades para los filtros activos</div>
+          <div className="py-14 text-center">
+            <p className="text-sm text-[#8A93A6]">
+              {error ? 'No se pudieron obtener lanzamientos desde MangaUpdates.' : 'Sin novedades para los filtros activos'}
+            </p>
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-[#2D5BFF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#254CE0]"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Reintentar
+            </button>
+          </div>
         ) : settings.viewMode === 'GRID' ? (
           <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-5">
             {filtered.map((item) => (
