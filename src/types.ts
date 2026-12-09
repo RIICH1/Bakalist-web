@@ -233,6 +233,7 @@ export interface CatalogSourceItem {
   nsfw?: 'SFW' | 'MIXED' | '18+';
   repoOrigin?: string;
   installedAt?: number;
+  pinned?: boolean;
   adapterSupported: boolean;
   adapterKind: 'dedicated' | 'generic';
   note?: string;
@@ -247,6 +248,36 @@ export interface SourceMangaResult {
   sourceName: string;
   lang: string;
   baseUrl: string;
+}
+
+export type GlobalSourceSearchStatus =
+  | 'ok'
+  | 'empty'
+  | 'cloudflare'
+  | 'dns'
+  | 'parse'
+  | 'error';
+
+export interface GlobalSourceSearchGroup {
+  sourceId: string;
+  sourceName: string;
+  lang: string;
+  baseUrl: string;
+  iconUrl?: string | null;
+  status: GlobalSourceSearchStatus;
+  results: SourceMangaResult[];
+  matchedQuery?: string;
+  testedQueries?: string[];
+  requiresHeaders?: boolean;
+  error?: string;
+  durationMs: number;
+}
+
+export interface GlobalSourceSearchResponse {
+  query: string;
+  testedQueries?: string[];
+  groups: GlobalSourceSearchGroup[];
+  totalResults: number;
 }
 
 export interface RpgState {

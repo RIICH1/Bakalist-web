@@ -1,11 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
+  ArrowLeft,
   CalendarDays,
   Check,
   ChevronRight,
-  Download,
   EyeOff,
-  Globe,
   LogOut,
   Puzzle,
   RefreshCw,
@@ -13,93 +12,56 @@ import {
   Settings,
   Shield,
   Star,
-  X,
 } from 'lucide-react';
-import { searchInSource } from '../api';
 import { ALL_GENRES } from '../rpg';
 import type {
   AccountSettings,
   CatalogSourceItem,
   GenrePref,
   SensitiveLevel,
-  SourceMangaResult,
   UserProfile,
 } from '../types';
-import { AppHeader, ExtensionIcon, MangaCover } from './Common';
+import { AppHeader, ExtensionIcon } from './Common';
+import { SourcesWorkspace } from './SourcesWorkspace';
 
 export function AccountScreen({
   user,
   settings,
   installedSources,
   syncing,
+  section = 'main',
+  onSectionChange,
   onSync,
   onLogout,
   onUpdateSettings,
   onOpenSourcesManager,
-  onOpenSourceManga,
+  onTogglePin,
+  onOpenReader,
 }: {
   user: UserProfile;
   settings: AccountSettings;
   installedSources: CatalogSourceItem[];
   syncing: boolean;
+  section?: 'main' | 'fuentes';
+  onSectionChange?: (section: 'main' | 'fuentes') => void;
   onSync: () => void;
   onLogout: () => void;
   onUpdateSettings: (next: AccountSettings) => void;
   onOpenSourcesManager: (tab?: 'installed' | 'catalog') => void;
-  onOpenSourceManga?: (manga: SourceMangaResult) => void;
+  onTogglePin: (sourceId: string) => void;
+  onOpenReader: (payload: {
+    seriesId: number;
+    title: string;
+    chapter: number;
+    sourceId: string;
+    sourceName?: string;
+    chapterUrl?: string;
+    baseUrl?: string;
+  }) => void;
 }) {
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [showBirthModal, setShowBirthModal] = useState(false);
-  const [showSourceSearchModal, setShowSourceSearchModal] = useState(false);
   const [birthInput, setBirthInput] = useState(settings.birthDate);
-
-  // Live source search tester state (restricted to installed extensions)
-  const [searchSourceId, setSearchSourceId] = useState(
-    () =>
-      installedSources.find((s) => s.id === settings.preferredSourceId)?.id ||
-      installedSources[0]?.id ||
-      '',
-  );
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [searchError, setSearchError] = useState<string | undefined>(undefined);
-  const [searchResults, setSearchResults] = useState<SourceMangaResult[]>([]);
-
-  useEffect(() => {
-    if (installedSources.length === 0) {
-      setSearchSourceId('');
-      return;
-    }
-    const stillInstalled = installedSources.some((s) => s.id === searchSourceId);
-    if (!stillInstalled) {
-      const preferred = installedSources.find((s) => s.id === settings.preferredSourceId);
-      setSearchSourceId(preferred?.id || installedSources[0].id);
-    }
-  }, [installedSources, searchSourceId, settings.preferredSourceId]);
-
-  async function handleRunSourceSearch(e?: React.FormEvent) {
-    e?.preventDefault();
-    if (!searchQuery.trim() || !searchSourceId) return;
-    const chosen = installedSources.find((c) => c.id === searchSourceId);
-    if (!chosen) return;
-    setSearchLoading(true);
-    setSearchError(undefined);
-    try {
-      const res = await searchInSource({
-        sourceId: chosen.id,
-        baseUrl: chosen.baseUrl,
-        query: searchQuery,
-        customHeaders: settings.sourceHeaders?.[chosen.id],
-      });
-      setSearchResults(res.results);
-      setSearchError(res.error);
-    } catch (err) {
-      setSearchError(err instanceof Error ? err.message : 'Error al buscar en fuente');
-      setSearchResults([]);
-    } finally {
-      setSearchLoading(false);
-    }
-  }
 
   function cycleGenrePref(genre: string) {
     const current = settings.genrePrefs[genre] ?? 'NEUTRAL';
@@ -113,7 +75,51 @@ export function AccountScreen({
 
   const activeDefaultSource =
     installedSources.find((c) => c.id === settings.preferredSourceId) || installedSources[0] || null;
-  const activeSearchSource = installedSources.find((c) => c.id === searchSourceId) || installedSources[0] || null;
+
+  if (section === 'fuentes') {
+    return (
+      <div className="mx-auto max-w-4xl pb-24">
+        <div className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-white/[0.06] bg-[#0B0F1A]/95 px-4 py-3 backdrop-blur">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => onSectionChange?.('main')}
+              className="inline-flex items-center gap-1 rounded-xl bg-[#1A2233] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#253047]"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Cuenta
+            </button>
+            <div className="min-w-0">
+              <h1 className="truncate text-sm font-bold text-white sm:text-base">
+                Fuentes y Capítulos
+              </h1>
+              <p className="truncate text-[11px] text-[#8A93A6]">
+                Busca portadas y lee capítulos directamente sin salir de esta pantalla
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenSourcesManager(installedSources.length === 0 ? 'catalog' : 'installed')}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#1A2233] px-3 py-1.5 text-xs font-semibold text-[#6EA8FF] hover:text-white"
+          >
+            <Puzzle className="h-3.5 w-3.5" />
+            Instaladas ({installedSources.length})
+          </button>
+        </div>
+
+        <div className="px-4 pt-3">
+          <SourcesWorkspace
+            installedSources={installedSources}
+            settings={settings}
+            onTogglePin={onTogglePin}
+            onOpenSourcesManager={onOpenSourcesManager}
+            onOpenReader={onOpenReader}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-4xl pb-24">
@@ -204,17 +210,17 @@ export function AccountScreen({
             </button>
             <button
               type="button"
-              onClick={() => setShowSourceSearchModal(true)}
+              onClick={() => onSectionChange?.('fuentes')}
               className="flex w-full items-center gap-3 rounded-xl border border-white/[0.06] bg-[#1A2233] p-3 text-left hover:border-[#2D5BFF]/60"
             >
               <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#0B0F1A] text-[#6EA8FF]">
                 <Search className="h-5 w-5" />
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-bold text-white">Explorar y Buscar en Fuentes</p>
+                <p className="text-sm font-bold text-white">Explorar y Leer en Fuentes</p>
                 <p className="text-xs text-[#8A93A6]">
                   {installedSources.length > 0
-                    ? `Busca directo en tus ${installedSources.length} extensiones instaladas`
+                    ? `Buscar series, portadas y capítulos en ${installedSources.length} extensiones instaladas`
                     : 'Instala extensiones para buscar series y capítulos'}
                 </p>
               </div>
@@ -437,131 +443,6 @@ export function AccountScreen({
         </div>
       )}
 
-      {showSourceSearchModal && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 sm:items-center sm:p-4">
-          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-t-2xl border border-white/10 bg-[#1A2233] sm:rounded-2xl">
-            <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
-              <div className="flex items-center gap-2">
-                <Globe className="h-4 w-4 text-[#6EA8FF]" />
-                <div>
-                  <h3 className="text-base font-bold text-white">Buscar en Fuentes Instaladas</h3>
-                  <p className="text-[11px] text-[#8A93A6]">
-                    {installedSources.length} extensiones activas en caché
-                  </p>
-                </div>
-              </div>
-              <button type="button" onClick={() => setShowSourceSearchModal(false)} className="text-[#8A93A6] hover:text-white">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            {installedSources.length === 0 ? (
-              <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-                <Puzzle className="h-10 w-10 text-[#6EA8FF]/70" />
-                <p className="mt-3 text-sm font-bold text-white">No tienes extensiones instaladas en caché</p>
-                <p className="mt-1 max-w-sm text-xs text-[#8A93A6]">
-                  Para mantener la búsqueda rápida y limpia estilo Mihon, solo se consultan las extensiones que instalas desde el catálogo de Keiyoushi.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowSourceSearchModal(false);
-                    onOpenSourcesManager('catalog');
-                  }}
-                  className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[#2D5BFF] px-4 py-2.5 text-xs font-bold text-white"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Ir a instalar extensiones
-                </button>
-              </div>
-            ) : (
-              <>
-                <div className="space-y-2.5 border-b border-white/[0.06] p-4">
-                  <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
-                    {installedSources.map((src) => {
-                      const active = src.id === (activeSearchSource?.id ?? '');
-                      return (
-                        <button
-                          key={src.id}
-                          type="button"
-                          onClick={() => setSearchSourceId(src.id)}
-                          className={`inline-flex shrink-0 items-center gap-2 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
-                            active
-                              ? 'border-[#2D5BFF] bg-[#2D5BFF]/20 text-white'
-                              : 'border-white/10 bg-[#0B0F1A] text-[#8A93A6] hover:text-white'
-                          }`}
-                        >
-                          <ExtensionIcon iconUrl={src.iconUrl} name={src.name} sourceId={src.id} size="sm" />
-                          <span>{src.name}</span>
-                          <span className="text-[10px] uppercase text-[#6EA8FF]">{src.lang}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <form onSubmit={handleRunSourceSearch} className="flex flex-wrap items-center gap-2">
-                    {activeSearchSource && (
-                      <ExtensionIcon
-                        iconUrl={activeSearchSource.iconUrl}
-                        name={activeSearchSource.name}
-                        sourceId={activeSearchSource.id}
-                        size="sm"
-                      />
-                    )}
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder={`Buscar en ${activeSearchSource?.name ?? 'fuente'}...`}
-                      className="min-w-0 flex-1 rounded-xl border border-white/10 bg-[#0B0F1A] px-3 py-2 text-xs text-white"
-                    />
-                    <button
-                      type="submit"
-                      disabled={searchLoading}
-                      className="rounded-xl bg-[#2D5BFF] px-4 py-2 text-xs font-bold text-white"
-                    >
-                      {searchLoading ? 'Buscando...' : 'Buscar'}
-                    </button>
-                  </form>
-                </div>
-
-                <div className="flex-1 space-y-2 overflow-y-auto p-4">
-                  {searchError && (
-                    <div className="rounded-xl border border-[#FFB800]/30 bg-[#FFB800]/10 p-3 text-xs text-[#FFB800]">
-                      {searchError}
-                    </div>
-                  )}
-                  {searchResults.length === 0 && !searchLoading && !searchError && (
-                    <p className="py-10 text-center text-xs text-[#8A93A6]">
-                      Escribe un título para consultar directamente {activeSearchSource?.name ?? 'la extensión seleccionada'}.
-                    </p>
-                  )}
-                  {searchResults.map((item) => (
-                    <button
-                      key={item.url}
-                      type="button"
-                      onClick={() => {
-                        setShowSourceSearchModal(false);
-                        onOpenSourceManga?.(item);
-                      }}
-                      className="flex w-full items-center gap-3 rounded-xl border border-white/[0.06] bg-[#0B0F1A] p-2.5 text-left hover:border-[#2D5BFF]"
-                    >
-                      <MangaCover url={item.coverUrl} title={item.title} className="h-16 w-12" />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-bold text-white">{item.title}</p>
-                        <p className="text-xs text-[#6EA8FF]">
-                          {item.sourceName} · {item.lang.toUpperCase()}
-                        </p>
-                      </div>
-                      <ChevronRight className="h-4 w-4 text-[#8A93A6]" />
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

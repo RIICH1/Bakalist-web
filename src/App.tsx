@@ -63,6 +63,7 @@ export function App() {
     open: boolean;
     tab: 'installed' | 'catalog';
   }>({ open: false, tab: 'installed' });
+  const [accountSection, setAccountSection] = useState<'main' | 'fuentes'>('main');
   const [releases, setReleases] = useState<ReleaseItem[]>(SEED_RELEASES);
   const [releasesPage, setReleasesPage] = useState(1);
   const [releasesHasMore, setReleasesHasMore] = useState(false);
@@ -500,6 +501,23 @@ export function App() {
     [installedSources, settings, handleUpdateSettings, showToast],
   );
 
+  const handleTogglePinSource = useCallback(
+    (sourceId: string) => {
+      setInstalledSources((prev) => {
+        const next = prev.map((item) =>
+          item.id === sourceId ? { ...item, pinned: !item.pinned } : item,
+        );
+        saveInstalledSources(next);
+        const updated = next.find((item) => item.id === sourceId);
+        if (updated) {
+          showToast(updated.pinned ? `Anclada: ${updated.name}` : `Desanclada: ${updated.name}`);
+        }
+        return next;
+      });
+    },
+    [showToast],
+  );
+
   const handleOpenSourcesManager = useCallback((tab: 'installed' | 'catalog' = 'installed') => {
     setSourcesManagerState({ open: true, tab });
   }, []);
@@ -633,18 +651,26 @@ export function App() {
           settings={settings}
           installedSources={installedSources}
           syncing={syncingList}
+          section={accountSection}
+          onSectionChange={setAccountSection}
           onSync={syncList}
           onLogout={handleLogout}
           onUpdateSettings={handleUpdateSettings}
           onOpenSourcesManager={handleOpenSourcesManager}
-          onOpenSourceManga={(manga) => {
-            setDirectSourceManga(manga);
-            setDetailSeriesId(0);
-          }}
+          onTogglePin={handleTogglePinSource}
+          onOpenReader={(payload) => setReaderState(payload)}
         />
       )}
 
-      <BottomNav current={dest} onSelect={setDest} />
+      <BottomNav
+        current={dest}
+        onSelect={(nextDest) => {
+          if (nextDest === 'account' && dest === 'account') {
+            setAccountSection('main');
+          }
+          setDest(nextDest);
+        }}
+      />
 
       {detailSeriesId != null && (
         <SeriesDetailModal
@@ -656,6 +682,7 @@ export function App() {
           settings={settings}
           installedSources={installedSources}
           onOpenSourcesManager={handleOpenSourcesManager}
+          onTogglePin={handleTogglePinSource}
           onClose={() => {
             setDetailSeriesId(null);
             setClickedReleasePreview(null);
@@ -680,8 +707,13 @@ export function App() {
           onClose={() => setSourcesManagerState((prev) => ({ ...prev, open: false }))}
           onInstall={handleInstallSource}
           onUninstall={handleUninstallSource}
+          onTogglePin={handleTogglePinSource}
           onUpdateInstalled={handleUpdateInstalledSources}
           onUpdateSettings={handleUpdateSettings}
+          onOpenGlobalSearch={() => {
+            setAccountSection('fuentes');
+            setDest('account');
+          }}
         />
       )}
 

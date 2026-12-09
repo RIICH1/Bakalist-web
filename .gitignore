@@ -11,7 +11,8 @@ coverage/
 mihon-main/
 .idea/
 
-# Keystores / firmas (nunca al repo)
+# Keystores / firmas / builds APK (nunca al repo)
 *.keystore
 *.jks
 *.b64
+*.apk

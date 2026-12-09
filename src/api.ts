@@ -2,6 +2,8 @@ import type {
   AccountSettings,
   CatalogSourceItem,
   ChapterInfo,
+  GlobalSourceSearchResponse,
+  GlobalSourceSearchStatus,
   ListStatus,
   MyListItem,
   RankingItem,
@@ -502,11 +504,12 @@ export async function fetchSourcesCatalog(params: {
     return {
       items: hydrateCatalogIcons([
         { id: 'eternalmangas', name: 'EternalMangas', pkg: 'builtin.es.eternalmangas', lang: 'es', baseUrl: 'https://eternalmangas.org', repoOrigin: 'Adaptador integrado', nsfw: 'SFW', adapterSupported: true, adapterKind: 'dedicated' },
+        { id: 'mangasin', name: 'Mangas.in', pkg: 'builtin.es.mangasin', lang: 'es', baseUrl: 'https://m440.in', repoOrigin: 'Adaptador integrado', nsfw: 'SFW', adapterSupported: true, adapterKind: 'dedicated' },
         { id: 'anzmanga', name: 'AnzManga', pkg: 'builtin.es.anzmanga', lang: 'es', baseUrl: 'https://www.anzmanga25.com', repoOrigin: 'Adaptador integrado', nsfw: 'SFW', adapterSupported: true, adapterKind: 'dedicated' },
         { id: 'mangapill', name: 'MangaPill', pkg: 'builtin.en.mangapill', lang: 'en', baseUrl: 'https://mangapill.com', repoOrigin: 'Adaptador integrado', nsfw: 'SFW', adapterSupported: true, adapterKind: 'dedicated' },
         { id: 'weebcentral', name: 'WeebCentral', pkg: 'builtin.en.weebcentral', lang: 'en', baseUrl: 'https://weebcentral.com', repoOrigin: 'Adaptador integrado', nsfw: 'SFW', adapterSupported: true, adapterKind: 'dedicated' },
       ]),
-      total: 4,
+      total: 5,
       fetchedAt: Date.now(),
       repoUrl: params.repoUrl || DEFAULT_SETTINGS.keiyoushiRepoUrl,
       offlineFallback: true,
@@ -611,23 +614,98 @@ export function saveInstalledSources(items: CatalogSourceItem[]) {
   }
 }
 
+export async function resolveAlternativeTitles(query: string): Promise<{
+  query: string;
+  mainTitle: string;
+  alternativeTitles: string[];
+}> {
+  const clean = query.trim();
+  if (!clean) return { query: '', mainTitle: '', alternativeTitles: [] };
+  try {
+    return await apiFetch(`/api/web/series/resolve-titles?q=${encodeURIComponent(clean)}`);
+  } catch {
+    return { query: clean, mainTitle: clean, alternativeTitles: [] };
+  }
+}
+
 export async function searchInSource(params: {
   sourceId: string;
+  sourceName?: string;
+  lang?: string;
   baseUrl?: string;
   query: string;
+  alternativeTitles?: string[];
   customHeaders?: SourceCustomHeaders;
+  signal?: AbortSignal;
 }): Promise<{
   sourceId: string;
   sourceName: string;
   lang: string;
   baseUrl: string;
+  status?: GlobalSourceSearchStatus;
   results: SourceMangaResult[];
+  matchedQuery?: string;
+  testedQueries?: string[];
   requiresHeaders?: boolean;
   error?: string;
 }> {
-  return apiFetch('/api/sources/search', {
+  const { signal, ...payload } = params;
+  const localCtrl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    localCtrl.abort();
+  }, 11000);
+  const onParentAbort = () => localCtrl.abort();
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timer);
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+
+  try {
+    return await apiFetch('/api/sources/search', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal: localCtrl.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`Tiempo agotado (11s) al consultar ${params.sourceName || params.sourceId}.`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onParentAbort);
+  }
+}
+
+export async function searchGlobalInSources(params: {
+  query: string;
+  alternativeTitles?: string[];
+  sources: CatalogSourceItem[];
+  sourceHeaders?: Record<string, SourceCustomHeaders>;
+}): Promise<GlobalSourceSearchResponse> {
+  return apiFetch<GlobalSourceSearchResponse>('/api/sources/global-search', {
     method: 'POST',
-    body: JSON.stringify(params),
+    body: JSON.stringify({
+      query: params.query,
+      alternativeTitles: params.alternativeTitles,
+      sources: params.sources.map((s) => ({
+        id: s.id,
+        name: s.name,
+        pkg: s.pkg,
+        lang: s.lang,
+        baseUrl: s.baseUrl,
+        iconUrl: s.iconUrl && s.iconUrl.startsWith('/api/') ? s.iconUrl : undefined,
+        pinned: s.pinned,
+        adapterSupported: s.adapterSupported,
+        adapterKind: s.adapterKind,
+      })),
+      sourceHeaders: params.sourceHeaders,
+    }),
   });
 }
 

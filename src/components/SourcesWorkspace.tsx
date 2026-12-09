@@ -1,0 +1,1183 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  BookOpen,
+  Download,
+  ExternalLink,
+  FileWarning,
+  Globe,
+  KeyRound,
+  Pin,
+  Plus,
+  Puzzle,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Square,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import {
+  fetchSourceChapters,
+  resolveAlternativeTitles,
+  searchInSource,
+} from '../api';
+import type {
+  AccountSettings,
+  CatalogSourceItem,
+  ChapterInfo,
+  GlobalSourceSearchGroup,
+  GlobalSourceSearchStatus,
+  SourceMangaResult,
+} from '../types';
+import { ExtensionIcon, MangaCover } from './Common';
+
+export type WorkspaceLangFilter = 'ALL' | 'es' | 'en' | 'ja';
+type SourceResultFilterTab = 'ALL' | 'WITH_RESULTS' | 'ERRORS' | 'PINNED';
+
+function normalizeLangCode(raw?: string): string {
+  const v = (raw || '').toLowerCase().trim();
+  if (v === 'jp' || v.startsWith('ja')) return 'ja';
+  if (v.startsWith('es')) return 'es';
+  if (v.startsWith('en')) return 'en';
+  if (v === 'all' || v === 'multi' || !v) return 'all';
+  return v;
+}
+
+function matchesChapterLang(rawLang: string | undefined, filter: WorkspaceLangFilter): boolean {
+  if (filter === 'ALL') return true;
+  const code = normalizeLangCode(rawLang);
+  if (code === 'all') return true;
+  return code === filter;
+}
+
+function formatLangLabel(filter: WorkspaceLangFilter): string {
+  if (filter === 'es') return 'Español';
+  if (filter === 'en') return 'English';
+  if (filter === 'ja') return '日本語';
+  return 'Todos';
+}
+
+export function SourcesWorkspace({
+  seriesId = 0,
+  initialQuery = '',
+  initialAlternativeTitles = [],
+  directSourceManga = null,
+  installedSources,
+  settings,
+  onTogglePin,
+  onOpenSourcesManager,
+  onOpenReader,
+  onChaptersCountChange,
+}: {
+  seriesId?: number;
+  initialQuery?: string;
+  initialAlternativeTitles?: string[];
+  directSourceManga?: SourceMangaResult | null;
+  installedSources: CatalogSourceItem[];
+  settings: AccountSettings;
+  onTogglePin?: (sourceId: string) => void;
+  onOpenSourcesManager?: (tab?: 'installed' | 'catalog') => void;
+  onOpenReader: (payload: {
+    seriesId: number;
+    title: string;
+    chapter: number;
+    sourceId: string;
+    sourceName?: string;
+    chapterUrl?: string;
+    baseUrl?: string;
+  }) => void;
+  onChaptersCountChange?: (count: number) => void;
+}) {
+  const availableSources = useMemo<CatalogSourceItem[]>(() => {
+    if (
+      directSourceManga &&
+      !installedSources.some((s) => s.id === directSourceManga.sourceId)
+    ) {
+      return [
+        {
+          id: directSourceManga.sourceId,
+          name: directSourceManga.sourceName,
+          pkg: `direct.${directSourceManga.sourceId}`,
+          lang: directSourceManga.lang,
+          baseUrl: directSourceManga.baseUrl,
+          adapterSupported: true,
+          adapterKind: 'generic',
+        },
+        ...installedSources,
+      ];
+    }
+    return installedSources;
+  }, [installedSources, directSourceManga]);
+
+  const [query, setQuery] = useState(initialQuery);
+  const [submittedQuery, setSubmittedQuery] = useState('');
+  const [alternativeTitles, setAlternativeTitles] = useState<string[]>(() =>
+    initialAlternativeTitles.filter(Boolean).slice(0, 4),
+  );
+  const [customAltInput, setCustomAltInput] = useState('');
+  const [resolvingAlts, setResolvingAlts] = useState(false);
+
+  // Unified language filter for sources & chapters
+  const [langFilter, setLangFilter] = useState<WorkspaceLangFilter>('ALL');
+  // Scope selector: 'ALL' (search across all installed) or specific sourceId
+  const [searchScope, setSearchScope] = useState<string>('ALL');
+  const [resultFilterTab, setResultFilterTab] = useState<SourceResultFilterTab>('ALL');
+
+  // Search state
+  const [searching, setSearching] = useState(false);
+  const [groupsById, setGroupsById] = useState<Record<string, GlobalSourceSearchGroup>>({});
+  const [loadingIds, setLoadingIds] = useState<Record<string, boolean>>({});
+  const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
+  const [searchTotalCount, setSearchTotalCount] = useState(0);
+  const [showSearchResults, setShowSearchResults] = useState(!directSourceManga);
+
+  // Selected manga & chapters state (all inline on same screen!)
+  const [selectedSourceId, setSelectedSourceId] = useState<string>(() => {
+    if (directSourceManga?.sourceId) return directSourceManga.sourceId;
+    if (settings.preferredSourceId && installedSources.some((s) => s.id === settings.preferredSourceId)) {
+      return settings.preferredSourceId;
+    }
+    return installedSources[0]?.id || '';
+  });
+  const [linkedManga, setLinkedManga] = useState<SourceMangaResult | null>(directSourceManga ?? null);
+  const [chapters, setChapters] = useState<ChapterInfo[]>([]);
+  const [chaptersLoading, setChaptersLoading] = useState(false);
+  const [chaptersError, setChaptersError] = useState<string | undefined>(undefined);
+  const [requiresHeaders, setRequiresHeaders] = useState(false);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const lastInitialQueryRef = useRef<string>(initialQuery);
+  const lastAltResolvedQueryRef = useRef<string>(
+    initialAlternativeTitles.length > 0 ? initialQuery.trim().toLowerCase() : '',
+  );
+  const initialChapterBootedRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  // Sync incoming initialQuery / alternativeTitles when series detail resolves
+  useEffect(() => {
+    if (initialQuery && initialQuery !== lastInitialQueryRef.current) {
+      lastInitialQueryRef.current = initialQuery;
+      setQuery((curr) => (curr.trim() ? curr : initialQuery));
+    }
+  }, [initialQuery]);
+
+  useEffect(() => {
+    if (initialAlternativeTitles.length > 0 && alternativeTitles.length === 0) {
+      setAlternativeTitles(initialAlternativeTitles.filter(Boolean).slice(0, 4));
+      if (initialQuery.trim()) {
+        lastAltResolvedQueryRef.current = initialQuery.trim().toLowerCase();
+      }
+    }
+  }, [initialAlternativeTitles, initialQuery, alternativeTitles.length]);
+
+  useEffect(() => {
+    onChaptersCountChange?.(chapters.length);
+  }, [chapters.length, onChaptersCountChange]);
+
+  const orderedSources = useMemo(() => {
+    return [...availableSources].sort((a, b) => {
+      const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+      if (pinDiff !== 0) return pinDiff;
+      if (langFilter !== 'ALL') {
+        const aExact = normalizeLangCode(a.lang) === langFilter ? 1 : 0;
+        const bExact = normalizeLangCode(b.lang) === langFilter ? 1 : 0;
+        if (bExact !== aExact) return bExact - aExact;
+      }
+      const prefDiff =
+        Number(b.id === settings.preferredSourceId) - Number(a.id === settings.preferredSourceId);
+      if (prefDiff !== 0) return prefDiff;
+      return a.name.localeCompare(b.name);
+    });
+  }, [availableSources, settings.preferredSourceId, langFilter]);
+
+  const scopedSources = useMemo(() => {
+    const byScope =
+      searchScope === 'ALL'
+        ? orderedSources
+        : orderedSources.filter((s) => s.id === searchScope);
+    if (langFilter === 'ALL' || searchScope !== 'ALL') return byScope;
+    const filtered = byScope.filter((src) => {
+      const code = normalizeLangCode(src.lang);
+      return code === langFilter || code === 'all';
+    });
+    return filtered.length > 0 ? filtered : byScope;
+  }, [orderedSources, searchScope, langFilter]);
+
+  const loadChapters = useCallback(
+    async (srcId: string, overrideManga?: SourceMangaResult) => {
+      if (!srcId) return;
+      const srcMeta = availableSources.find((s) => s.id === srcId);
+      if (!srcMeta) return;
+      const searchTitle = (overrideManga?.title || initialQuery || query).trim();
+      if (!searchTitle) return;
+
+      setSelectedSourceId(srcId);
+      if (overrideManga) {
+        setLinkedManga(overrideManga);
+      }
+      setChaptersLoading(true);
+      setChaptersError(undefined);
+      setRequiresHeaders(false);
+
+      try {
+        const res = await fetchSourceChapters({
+          seriesId,
+          seriesTitle: searchTitle,
+          alternativeTitles: alternativeTitles.slice(0, 4),
+          sourceId: srcId,
+          baseUrl: srcMeta.baseUrl || overrideManga?.baseUrl,
+          mangaUrl: overrideManga?.url,
+          customHeaders: settings.sourceHeaders?.[srcId],
+        });
+        setChapters(res.chapters);
+        if (res.matchedManga) setLinkedManga(res.matchedManga);
+        setChaptersError(res.error);
+        setRequiresHeaders(Boolean(res.requiresHeaders));
+      } finally {
+        setChaptersLoading(false);
+      }
+    },
+    [availableSources, initialQuery, query, seriesId, alternativeTitles, settings.sourceHeaders],
+  );
+
+  // Auto-load initial chapters once if opened directly from a source manga or a MangaUpdates series with preferred source
+  useEffect(() => {
+    if (initialChapterBootedRef.current) return;
+    if (directSourceManga) {
+      initialChapterBootedRef.current = true;
+      loadChapters(directSourceManga.sourceId, directSourceManga);
+      return;
+    }
+    if (seriesId > 0 && initialQuery.trim() && selectedSourceId) {
+      initialChapterBootedRef.current = true;
+      loadChapters(selectedSourceId);
+    }
+  }, [directSourceManga, seriesId, initialQuery, selectedSourceId, loadChapters]);
+
+  const runSearch = useCallback(
+    async (e?: React.FormEvent, overrideQuery?: string, overrideAlts?: string[]) => {
+      e?.preventDefault();
+      const clean = (overrideQuery ?? query).trim();
+      const targetSources = scopedSources;
+      if (!clean || targetSources.length === 0) return;
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setSearching(true);
+      setShowSearchResults(true);
+      setSubmittedQuery(clean);
+      setSearchTotalCount(targetSources.length);
+      setGroupsById({});
+
+      const cleanLower = clean.toLowerCase();
+      let activeAlts = (overrideAlts ?? alternativeTitles).filter(Boolean).slice(0, 4);
+
+      if (
+        !overrideAlts &&
+        (activeAlts.length === 0 || lastAltResolvedQueryRef.current !== cleanLower)
+      ) {
+        setResolvingAlts(true);
+        try {
+          const resolved = await resolveAlternativeTitles(clean);
+          if (controller.signal.aborted) return;
+          activeAlts = resolved.alternativeTitles
+            .filter((t) => t.trim().toLowerCase() !== cleanLower)
+            .slice(0, 4);
+          setAlternativeTitles(activeAlts);
+          lastAltResolvedQueryRef.current = cleanLower;
+        } finally {
+          if (!controller.signal.aborted) {
+            setResolvingAlts(false);
+          }
+        }
+      }
+
+      if (controller.signal.aborted) return;
+
+      const initialLoading: Record<string, boolean> = {};
+      for (const s of targetSources) initialLoading[s.id] = true;
+      setLoadingIds(initialLoading);
+
+      const poolSize = Math.min(4, targetSources.length);
+      let cursor = 0;
+
+      async function worker() {
+        while (cursor < targetSources.length && !controller.signal.aborted) {
+          const src = targetSources[cursor++];
+          const started = Date.now();
+          try {
+            const res = await searchInSource({
+              sourceId: src.id,
+              sourceName: src.name,
+              lang: src.lang,
+              baseUrl: src.baseUrl,
+              query: clean,
+              alternativeTitles: activeAlts,
+              customHeaders: settings.sourceHeaders?.[src.id],
+              signal: controller.signal,
+            });
+            if (controller.signal.aborted) return;
+
+            const status: GlobalSourceSearchStatus =
+              res.status ??
+              (res.results.length > 0
+                ? 'ok'
+                : res.requiresHeaders
+                  ? 'cloudflare'
+                  : res.error
+                    ? 'error'
+                    : 'empty');
+
+            setGroupsById((prev) => ({
+              ...prev,
+              [src.id]: {
+                sourceId: src.id,
+                sourceName: src.name,
+                lang: src.lang,
+                baseUrl: src.baseUrl,
+                iconUrl: src.iconUrl ?? null,
+                status,
+                results: res.results.map((r) => ({ ...r, sourceId: src.id, sourceName: src.name })),
+                matchedQuery: res.matchedQuery,
+                testedQueries: res.testedQueries,
+                requiresHeaders: res.requiresHeaders,
+                error: res.error,
+                durationMs: Date.now() - started,
+              },
+            }));
+          } catch (err) {
+            if (controller.signal.aborted) return;
+            setGroupsById((prev) => ({
+              ...prev,
+              [src.id]: {
+                sourceId: src.id,
+                sourceName: src.name,
+                lang: src.lang,
+                baseUrl: src.baseUrl,
+                iconUrl: src.iconUrl ?? null,
+                status: 'error',
+                results: [],
+                error: err instanceof Error ? err.message : `Error al consultar ${src.name}`,
+                durationMs: Date.now() - started,
+              },
+            }));
+          } finally {
+            if (!controller.signal.aborted) {
+              setLoadingIds((prev) => ({ ...prev, [src.id]: false }));
+            }
+          }
+        }
+      }
+
+      try {
+        await Promise.all(Array.from({ length: poolSize }, () => worker()));
+      } finally {
+        if (!controller.signal.aborted) {
+          setSearching(false);
+          setLoadingIds({});
+        }
+      }
+    },
+    [query, scopedSources, alternativeTitles, settings.sourceHeaders],
+  );
+
+  async function retrySingleSource(src: CatalogSourceItem, customQ?: string) {
+    const clean = (customQ ?? (submittedQuery || query)).trim();
+    if (!clean) return;
+
+    setRetryingIds((prev) => ({ ...prev, [src.id]: true }));
+    const started = Date.now();
+    try {
+      const res = await searchInSource({
+        sourceId: src.id,
+        sourceName: src.name,
+        lang: src.lang,
+        baseUrl: src.baseUrl,
+        query: clean,
+        alternativeTitles: alternativeTitles.slice(0, 4),
+        customHeaders: settings.sourceHeaders?.[src.id],
+      });
+      const status: GlobalSourceSearchStatus =
+        res.status ??
+        (res.results.length > 0
+          ? 'ok'
+          : res.requiresHeaders
+            ? 'cloudflare'
+            : res.error
+              ? 'error'
+              : 'empty');
+
+      setGroupsById((prev) => ({
+        ...prev,
+        [src.id]: {
+          sourceId: src.id,
+          sourceName: src.name,
+          lang: src.lang,
+          baseUrl: src.baseUrl,
+          iconUrl: src.iconUrl ?? null,
+          status,
+          results: res.results.map((r) => ({ ...r, sourceId: src.id, sourceName: src.name })),
+          matchedQuery: res.matchedQuery,
+          testedQueries: res.testedQueries,
+          requiresHeaders: res.requiresHeaders,
+          error: res.error,
+          durationMs: Date.now() - started,
+        },
+      }));
+    } catch (err) {
+      setGroupsById((prev) => ({
+        ...prev,
+        [src.id]: {
+          sourceId: src.id,
+          sourceName: src.name,
+          lang: src.lang,
+          baseUrl: src.baseUrl,
+          iconUrl: src.iconUrl ?? null,
+          status: 'error',
+          results: [],
+          error: err instanceof Error ? err.message : 'Error al consultar la fuente',
+          durationMs: Date.now() - started,
+        },
+      }));
+    } finally {
+      setRetryingIds((prev) => ({ ...prev, [src.id]: false }));
+    }
+  }
+
+  function handleStopSearch() {
+    abortRef.current?.abort();
+    setSearching(false);
+    setLoadingIds({});
+  }
+
+  function handleSelectResultManga(manga: SourceMangaResult) {
+    setLinkedManga(manga);
+    setSelectedSourceId(manga.sourceId);
+    setShowSearchResults(false);
+    loadChapters(manga.sourceId, manga);
+  }
+
+  function handleAddCustomAlt() {
+    const clean = customAltInput.trim();
+    if (!clean || alternativeTitles.length >= 4) return;
+    if (
+      clean.toLowerCase() === query.trim().toLowerCase() ||
+      alternativeTitles.some((a) => a.toLowerCase() === clean.toLowerCase())
+    ) {
+      setCustomAltInput('');
+      return;
+    }
+    setAlternativeTitles((prev) => [...prev, clean].slice(0, 4));
+    setCustomAltInput('');
+  }
+
+  const completedCount = useMemo(
+    () => scopedSources.filter((s) => Boolean(groupsById[s.id]) && !loadingIds[s.id]).length,
+    [scopedSources, groupsById, loadingIds],
+  );
+  const withResultsCount = useMemo(
+    () => scopedSources.filter((s) => (groupsById[s.id]?.results.length ?? 0) > 0).length,
+    [scopedSources, groupsById],
+  );
+  const errorSourcesCount = useMemo(
+    () =>
+      scopedSources.filter((s) => {
+        const st = groupsById[s.id]?.status;
+        return st === 'cloudflare' || st === 'dns' || st === 'parse' || st === 'error';
+      }).length,
+    [scopedSources, groupsById],
+  );
+  const pinnedCount = useMemo(
+    () => scopedSources.filter((s) => Boolean(s.pinned)).length,
+    [scopedSources],
+  );
+  const totalFoundResults = useMemo(
+    () => scopedSources.reduce((acc, s) => acc + (groupsById[s.id]?.results.length ?? 0), 0),
+    [scopedSources, groupsById],
+  );
+
+  const visibleResultSources = useMemo(() => {
+    return scopedSources.filter((src) => {
+      if (resultFilterTab === 'PINNED') return Boolean(src.pinned);
+      if (resultFilterTab === 'WITH_RESULTS') return (groupsById[src.id]?.results.length ?? 0) > 0;
+      if (resultFilterTab === 'ERRORS') {
+        const st = groupsById[src.id]?.status;
+        return st === 'cloudflare' || st === 'dns' || st === 'parse' || st === 'error';
+      }
+      return true;
+    });
+  }, [scopedSources, resultFilterTab, groupsById]);
+
+  // Real client-side chapter language filtering (instant, no reload)
+  const chapterLangCounts = useMemo(() => {
+    const counts = { ALL: chapters.length, es: 0, en: 0, ja: 0 };
+    for (const ch of chapters) {
+      const c = normalizeLangCode(ch.lang);
+      if (c === 'es') counts.es += 1;
+      else if (c === 'en') counts.en += 1;
+      else if (c === 'ja') counts.ja += 1;
+    }
+    return counts;
+  }, [chapters]);
+
+  const filteredChapters = useMemo(() => {
+    return chapters.filter((ch) => matchesChapterLang(ch.lang, langFilter));
+  }, [chapters, langFilter]);
+
+  const selectedSourceMeta = useMemo(
+    () => availableSources.find((s) => s.id === selectedSourceId) ?? null,
+    [availableSources, selectedSourceId],
+  );
+
+  function renderDiagnosticBox(src: CatalogSourceItem, group: GlobalSourceSearchGroup) {
+    if (group.status === 'cloudflare') {
+      return (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#FFB800]/25 bg-[#FFB800]/10 px-3 py-2 text-[11px] text-[#FFB800]">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span className="min-w-0 flex-1">
+              {group.error || 'Bloqueo Cloudflare / HTTP 403. Configura Cookie/User-Agent.'}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onOpenSourcesManager && (
+              <button
+                type="button"
+                onClick={() => onOpenSourcesManager('installed')}
+                className="inline-flex items-center gap-1 rounded bg-[#0B0F1A] px-2 py-1 text-[10px] font-semibold text-white"
+              >
+                <KeyRound className="h-3 w-3 text-[#FFB800]" />
+                Cabeceras
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => retrySingleSource(src)}
+              className="rounded bg-[#2D5BFF] px-2 py-1 text-[10px] font-semibold text-white"
+            >
+              Reintentar
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (group.status === 'dns') {
+      return (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F97316]/30 bg-[#F97316]/10 px-3 py-2 text-[11px] text-[#FDBA74]">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <WifiOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span className="min-w-0 flex-1">
+              {group.error || 'Host no disponible / error de DNS.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => retrySingleSource(src)}
+            className="shrink-0 rounded bg-[#0B0F1A] px-2 py-1 text-[10px] font-semibold text-white"
+          >
+            Reintentar
+          </button>
+        </div>
+      );
+    }
+
+    if (group.status === 'parse') {
+      return (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#EC4899]/30 bg-[#EC4899]/10 px-3 py-2 text-[11px] text-[#F9A8D4]">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <FileWarning className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span className="min-w-0 flex-1">
+              {group.error || 'Error de parseo de esquema / JSON.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => retrySingleSource(src)}
+            className="shrink-0 rounded bg-[#0B0F1A] px-2 py-1 text-[10px] font-semibold text-white"
+          >
+            Reintentar
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#EF4444]/25 bg-[#EF4444]/10 px-3 py-2 text-[11px] text-[#FCA5A5]">
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span className="min-w-0 flex-1">{group.error || 'Error o tiempo agotado al consultar'}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => retrySingleSource(src)}
+          className="shrink-0 rounded bg-[#0B0F1A] px-2 py-1 text-[10px] font-semibold text-white"
+        >
+          Reintentar
+        </button>
+      </div>
+    );
+  }
+
+  if (availableSources.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 bg-[#1A2233] px-6 py-12 text-center">
+        <Puzzle className="h-10 w-10 text-[#6EA8FF]/80" />
+        <p className="mt-3 text-sm font-bold text-white">No hay extensiones instaladas</p>
+        <p className="mt-1 max-w-sm text-xs text-[#8A93A6]">
+          Instala extensiones desde el catálogo de Keiyoushi (como MangaDex, Mangas.in, EternalMangas, MangaPill o WeebCentral) para buscar series y leer capítulos directamente aquí.
+        </p>
+        {onOpenSourcesManager && (
+          <button
+            type="button"
+            onClick={() => onOpenSourcesManager('catalog')}
+            className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[#2D5BFF] px-4 py-2.5 text-xs font-bold text-white"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Instalar extensiones desde Keiyoushi
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      {/* Search, scope, language & alternative titles controls (ALL inline, no overlay modal) */}
+      <div className="space-y-2.5 rounded-xl border border-white/[0.06] bg-[#1A2233] p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <Globe className="h-4 w-4 shrink-0 text-[#6EA8FF]" />
+            <select
+              value={searchScope}
+              onChange={(e) => setSearchScope(e.target.value)}
+              className="min-w-0 max-w-[230px] rounded-lg border border-white/10 bg-[#0B0F1A] px-2.5 py-1.5 text-xs font-semibold text-white"
+            >
+              <option value="ALL">Todas mis fuentes ({orderedSources.length})</option>
+              {orderedSources.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.lang.toUpperCase()})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {onOpenSourcesManager && (
+              <button
+                type="button"
+                onClick={() => onOpenSourcesManager('installed')}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#0B0F1A] px-2.5 py-1.5 text-[11px] font-semibold text-[#8A93A6] hover:text-white"
+              >
+                <Puzzle className="h-3.5 w-3.5 text-[#6EA8FF]" />
+                Gestionar ({installedSources.length})
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Search input bar */}
+        <form onSubmit={(e) => runSearch(e)} className="flex items-center gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search className="absolute top-2.5 left-3 h-3.5 w-3.5 text-[#8A93A6]" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => {
+                const val = e.target.value;
+                setQuery(val);
+                if (val.trim().toLowerCase() !== lastAltResolvedQueryRef.current) {
+                  setAlternativeTitles([]);
+                }
+              }}
+              placeholder="Buscar serie en ES, EN, romaji o japonés..."
+              className="w-full rounded-xl border border-white/10 bg-[#0B0F1A] py-2 pr-8 pl-8 text-xs text-white focus:border-[#2D5BFF] focus:outline-none"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('');
+                  setAlternativeTitles([]);
+                }}
+                className="absolute top-2 right-2.5 rounded p-0.5 text-[#8A93A6] hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          {searching ? (
+            <button
+              type="button"
+              onClick={handleStopSearch}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#EF4444]/85 px-3.5 py-2 text-xs font-bold text-white"
+            >
+              <Square className="h-3 w-3 fill-white" />
+              Detener ({completedCount}/{searchTotalCount})
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!query.trim()}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#2D5BFF] px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+            >
+              <Search className="h-3.5 w-3.5" />
+              Buscar
+            </button>
+          )}
+        </form>
+
+        {/* Language selector (applies to source prioritization AND MangaDex/source chapter filtering) */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8A93A6]">
+            Idioma (fuentes y capítulos):
+          </span>
+          <div className="flex flex-wrap items-center gap-1">
+            {(
+              [
+                ['ALL', 'Todos'],
+                ['es', 'Español'],
+                ['en', 'English'],
+                ['ja', '日本語'],
+              ] as Array<[WorkspaceLangFilter, string]>
+            ).map(([code, label]) => (
+              <button
+                key={code}
+                type="button"
+                onClick={() => setLangFilter(code)}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                  langFilter === code
+                    ? 'border-[#2D5BFF] bg-[#2D5BFF] text-white'
+                    : 'border-white/10 bg-[#0B0F1A] text-[#8A93A6] hover:text-white'
+                }`}
+              >
+                {label}
+                {chapters.length > 0 && ` (${chapterLangCounts[code]})`}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Alternative titles chips (up to 4) */}
+        {(resolvingAlts || alternativeTitles.length > 0 || Boolean(query.trim())) && (
+          <div className="space-y-1.5 rounded-xl border border-white/[0.06] bg-[#0B0F1A]/70 p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8A93A6]">
+                {resolvingAlts
+                  ? 'Resolviendo variantes de título en MangaUpdates...'
+                  : 'Títulos alternativos (toca uno para buscar o edita hasta 4):'}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {alternativeTitles.map((alt) => (
+                <div
+                  key={alt}
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#1A2233] px-2 py-1 text-[11px]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuery(alt);
+                      runSearch(undefined, alt, [
+                        query.trim(),
+                        ...alternativeTitles.filter((x) => x !== alt),
+                      ].filter(Boolean).slice(0, 4));
+                    }}
+                    className="max-w-[200px] truncate font-medium text-[#B8C0D2] hover:text-white"
+                    title={`Buscar usando "${alt}"`}
+                  >
+                    {alt}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAlternativeTitles((prev) => prev.filter((item) => item !== alt))
+                    }
+                    className="text-[#8A93A6] hover:text-white"
+                    title="Quitar variante"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+
+              {alternativeTitles.length < 4 && (
+                <div className="inline-flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={customAltInput}
+                    onChange={(e) => setCustomAltInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCustomAlt();
+                      }
+                    }}
+                    placeholder="+ añadir romaji / EN / ES"
+                    className="w-36 rounded-lg border border-white/10 bg-[#0B0F1A] px-2 py-1 text-[10px] text-white placeholder:text-[#5F6B80] focus:border-[#2D5BFF] focus:outline-none"
+                  />
+                  {customAltInput.trim() && (
+                    <button
+                      type="button"
+                      onClick={handleAddCustomAlt}
+                      className="rounded-lg bg-[#2D5BFF]/30 p-1 text-[#6EA8FF] hover:text-white"
+                      title="Añadir variante"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Progress / Back-to-results toggle bar */}
+      {(submittedQuery || searching || Object.keys(groupsById).length > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-[#1A2233] px-3 py-2 text-xs">
+          <div className="flex items-center gap-2">
+            {searching ? (
+              <>
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#6EA8FF]" />
+                <span className="font-semibold text-white">
+                  Consultadas {completedCount} / {searchTotalCount} fuentes · {totalFoundResults} series
+                </span>
+              </>
+            ) : (
+              <span className="font-semibold text-[#B8C0D2]">
+                Consultadas {completedCount} fuentes · {totalFoundResults} resultados en {withResultsCount} fuentes
+                {errorSourcesCount > 0 ? ` · ${errorSourcesCount} con error` : ''}
+              </span>
+            )}
+          </div>
+
+          {linkedManga && (
+            <button
+              type="button"
+              onClick={() => setShowSearchResults((v) => !v)}
+              className="rounded-lg bg-[#0B0F1A] px-2.5 py-1 text-[11px] font-semibold text-[#6EA8FF] hover:text-white"
+            >
+              {showSearchResults ? 'Ocultar resultados' : `Ver resultados (${totalFoundResults})`}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* INLINE SEARCH RESULTS SECTION */}
+      {showSearchResults && (submittedQuery || searching || Object.keys(groupsById).length > 0) && (
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                ['ALL', `Todas (${scopedSources.length})`],
+                ['WITH_RESULTS', `Con resultados (${withResultsCount})`],
+                ['ERRORS', `Errores (${errorSourcesCount})`],
+                ['PINNED', `Ancladas (${pinnedCount})`],
+              ] as Array<[SourceResultFilterTab, string]>
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setResultFilterTab(key)}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                  resultFilterTab === key
+                    ? 'border-[#2D5BFF] bg-[#2D5BFF] text-white'
+                    : 'border-white/10 bg-[#1A2233] text-[#8A93A6] hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {visibleResultSources.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-white/10 bg-[#1A2233] py-8 text-center text-xs text-[#8A93A6]">
+              No hay fuentes en esta categoría de filtro.
+            </div>
+          ) : (
+            visibleResultSources.map((src) => {
+              const group = groupsById[src.id];
+              const isSourceBusy = Boolean(loadingIds[src.id] || retryingIds[src.id]);
+              const count = group?.results.length ?? 0;
+
+              return (
+                <div
+                  key={src.id}
+                  className="rounded-xl border border-white/[0.06] bg-[#1A2233] p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <ExtensionIcon
+                        iconUrl={src.iconUrl}
+                        name={src.name}
+                        sourceId={src.id}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-xs font-bold text-white">{src.name}</span>
+                          <span className="rounded bg-[#0B0F1A] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#6EA8FF]">
+                            {src.lang}
+                          </span>
+                          {isSourceBusy && (
+                            <span className="inline-flex items-center gap-1 rounded bg-[#2D5BFF]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#6EA8FF]">
+                              <RefreshCw className="h-2.5 w-2.5 animate-spin" />
+                              Buscando...
+                            </span>
+                          )}
+                          {group && !isSourceBusy && count > 0 && (
+                            <span className="rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#34D399]">
+                              {count} resultados
+                            </span>
+                          )}
+                          {group?.matchedQuery &&
+                            submittedQuery &&
+                            group.matchedQuery.toLowerCase() !== submittedQuery.toLowerCase() && (
+                              <span className="max-w-[180px] truncate rounded bg-[#2D5BFF]/20 px-1.5 py-0.5 text-[10px] font-medium text-[#6EA8FF]">
+                                Vía: {group.matchedQuery}
+                              </span>
+                            )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {onTogglePin && (
+                      <button
+                        type="button"
+                        onClick={() => onTogglePin(src.id)}
+                        title={src.pinned ? 'Quitar de ancladas' : 'Anclar fuente'}
+                        className={`rounded-lg p-1.5 transition ${
+                          src.pinned
+                            ? 'bg-[#2D5BFF]/20 text-[#6EA8FF]'
+                            : 'text-[#8A93A6] hover:bg-[#0B0F1A] hover:text-white'
+                        }`}
+                      >
+                        <Pin className={`h-3.5 w-3.5 ${src.pinned ? 'fill-[#6EA8FF]' : ''}`} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="mt-2.5">
+                    {isSourceBusy ? (
+                      <div className="flex gap-3 overflow-x-auto pb-1 no-scrollbar">
+                        {Array.from({ length: 3 }, (_, idx) => (
+                          <div key={idx} className="w-24 shrink-0 animate-pulse space-y-1.5">
+                            <div className="h-32 w-24 rounded-[10px] bg-white/10" />
+                            <div className="h-2.5 w-20 rounded bg-white/10" />
+                          </div>
+                        ))}
+                      </div>
+                    ) : !group ? (
+                      <p className="text-[11px] text-[#5F6B80]">En cola de búsqueda...</p>
+                    ) : group.status === 'ok' && group.results.length > 0 ? (
+                      <div className="flex gap-3 overflow-x-auto pb-1 no-scrollbar">
+                        {group.results.map((item) => {
+                          const isSelected = linkedManga?.url === item.url;
+                          return (
+                            <button
+                              key={item.url}
+                              type="button"
+                              onClick={() => handleSelectResultManga(item)}
+                              className={`group w-24 shrink-0 text-left sm:w-28 ${
+                                isSelected ? 'rounded-xl ring-2 ring-[#2D5BFF] ring-offset-2 ring-offset-[#1A2233]' : ''
+                              }`}
+                            >
+                              <MangaCover
+                                url={item.coverUrl}
+                                title={item.title}
+                                className="h-36 w-24 transition group-hover:ring-2 group-hover:ring-[#2D5BFF] sm:h-40 sm:w-28"
+                              />
+                              <p className="mt-1.5 line-clamp-2 text-[11px] font-semibold leading-tight text-white group-hover:text-[#6EA8FF]">
+                                {item.title}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : group.status === 'empty' ? (
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#8A93A6]">
+                        <span>
+                          0 resultados
+                          {group.testedQueries && group.testedQueries.length > 1
+                            ? ` (probados ${group.testedQueries.length} títulos)`
+                            : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => retrySingleSource(src)}
+                          className="shrink-0 rounded bg-[#0B0F1A] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#2D5BFF]"
+                        >
+                          Reintentar
+                        </button>
+                      </div>
+                    ) : (
+                      renderDiagnosticBox(src, group)
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* INLINE SELECTED SERIES & CHAPTERS SECTION */}
+      {(linkedManga || chaptersLoading || chapters.length > 0 || chaptersError) && (
+        <div className="space-y-3 rounded-xl border border-white/[0.08] bg-[#1A2233] p-3">
+          {/* Active source / linked manga bar */}
+          <div className="flex flex-wrap items-center gap-3 border-b border-white/[0.06] pb-3">
+            {linkedManga && (
+              <MangaCover
+                url={linkedManga.coverUrl}
+                title={linkedManga.title}
+                className="h-16 w-11 shrink-0"
+              />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {selectedSourceMeta && (
+                  <ExtensionIcon
+                    iconUrl={selectedSourceMeta.iconUrl}
+                    name={selectedSourceMeta.name}
+                    sourceId={selectedSourceMeta.id}
+                    size="sm"
+                  />
+                )}
+                <span className="text-xs font-bold text-[#6EA8FF]">
+                  {linkedManga?.sourceName || selectedSourceMeta?.name || selectedSourceId}
+                </span>
+                {linkedManga?.url && (
+                  <a
+                    href={linkedManga.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-0.5 text-[10px] text-[#8A93A6] hover:text-white"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    Web
+                  </a>
+                )}
+              </div>
+              <p className="mt-0.5 truncate text-sm font-bold text-white">
+                {linkedManga?.title || initialQuery || query}
+              </p>
+              <p className="text-[11px] text-[#8A93A6]">
+                {chapters.length} capítulos totales · Mostrando {filteredChapters.length} ({formatLangLabel(langFilter)})
+              </p>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {submittedQuery && !showSearchResults && (
+                <button
+                  type="button"
+                  onClick={() => setShowSearchResults(true)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#0B0F1A] px-2.5 py-1.5 text-[11px] font-semibold text-[#B8C0D2] hover:text-white"
+                >
+                  <ArrowLeft className="h-3 w-3" />
+                  Resultados
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => loadChapters(selectedSourceId, linkedManga ?? undefined)}
+                disabled={chaptersLoading || !selectedSourceId}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#2D5BFF] px-2.5 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${chaptersLoading ? 'animate-spin' : ''}`} />
+                Recargar
+              </button>
+            </div>
+          </div>
+
+          {chaptersError && (
+            <div className="rounded-xl border border-[#FFB800]/30 bg-[#FFB800]/10 p-3 text-xs text-[#FFB800]">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="flex-1">
+                  <p>{chaptersError}</p>
+                  {requiresHeaders && (
+                    <p className="mt-1 text-[11px] text-white/80">
+                      Tip: Configura Referer/Cookie en Gestionar extensiones → Cabeceras o prueba otra extensión instalada arriba.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {chaptersLoading ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-10 text-center text-xs text-[#8A93A6]">
+              <RefreshCw className="h-5 w-5 animate-spin text-[#6EA8FF]" />
+              Cargando capítulos desde {linkedManga?.sourceName || selectedSourceMeta?.name || selectedSourceId}...
+            </div>
+          ) : chapters.length === 0 ? (
+            <div className="rounded-xl border border-white/[0.06] bg-[#0B0F1A] p-5 text-center text-xs text-[#8A93A6]">
+              No se encontraron capítulos en {selectedSourceMeta?.name ?? 'esta fuente'}. Usa el buscador arriba para consultar todas tus fuentes instaladas.
+            </div>
+          ) : filteredChapters.length === 0 ? (
+            <div className="space-y-2 rounded-xl border border-white/[0.06] bg-[#0B0F1A] p-5 text-center text-xs text-[#8A93A6]">
+              <p>
+                No hay capítulos en <strong>{formatLangLabel(langFilter)}</strong> en esta fuente (hay{' '}
+                {chapters.length} en otros idiomas).
+              </p>
+              <button
+                type="button"
+                onClick={() => setLangFilter('ALL')}
+                className="rounded-lg bg-[#2D5BFF] px-3 py-1.5 text-[11px] font-bold text-white"
+              >
+                Ver todos los idiomas ({chapters.length})
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {filteredChapters.map((ch, idx) => (
+                <button
+                  key={`${ch.id || ch.number}-${ch.lang || ''}-${idx}`}
+                  type="button"
+                  onClick={() =>
+                    onOpenReader({
+                      seriesId,
+                      title: linkedManga?.title || initialQuery || query || 'Lectura',
+                      chapter: ch.number || idx + 1,
+                      sourceId: ch.sourceId,
+                      sourceName: ch.sourceName,
+                      chapterUrl: ch.url,
+                      baseUrl: ch.baseUrl,
+                    })
+                  }
+                  className="flex w-full items-center justify-between rounded-xl border border-white/[0.06] bg-[#0B0F1A] px-3.5 py-2.5 text-left transition hover:border-[#2D5BFF]"
+                >
+                  <div className="min-w-0 flex-1 pr-3">
+                    <div className="flex items-center gap-1.5">
+                      {ch.lang && (
+                        <span className="shrink-0 rounded bg-[#1A2233] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#6EA8FF]">
+                          {ch.lang}
+                        </span>
+                      )}
+                      <p className="truncate text-xs font-bold text-white sm:text-sm">{ch.title}</p>
+                    </div>
+                    <p className="mt-0.5 truncate text-[11px] text-[#8A93A6]">
+                      {ch.group} · {ch.date}
+                    </p>
+                  </div>
+                  <BookOpen className="h-4 w-4 shrink-0 text-[#6EA8FF]" />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

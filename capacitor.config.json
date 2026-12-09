@@ -1,0 +1,11 @@
+{
+  "appId": "com.riichi.bakalist.web",
+  "appName": "BakaList-web",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}

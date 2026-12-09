@@ -10,6 +10,7 @@ import {
   getSeedSeriesDetail,
 } from './src/mockData.ts';
 import type {
+  CatalogSourceItem,
   MangaOrigin,
   MyListItem,
   RankingItem,
@@ -25,6 +26,7 @@ import {
   fetchReaderPagesFromSite,
   fetchSourceChaptersFromSite,
   getKeiyoushiCatalog,
+  globalSearchInstalledSources,
   proxyRemoteImage,
   searchSourceCatalog,
 } from './src/sourcesBackend.ts';
@@ -226,15 +228,45 @@ async function startServer() {
   app.post('/api/sources/search', async (req, res) => {
     const body = (req.body ?? {}) as {
       sourceId?: string;
+      sourceName?: string;
+      lang?: string;
       baseUrl?: string;
       query?: string;
+      alternativeTitles?: string[];
       customHeaders?: SourceCustomHeaders;
     };
     const result = await searchSourceCatalog({
       sourceId: body.sourceId || 'eternalmangas',
+      sourceName: body.sourceName,
+      lang: body.lang,
       baseUrl: body.baseUrl,
       query: body.query || '',
+      alternativeTitles: Array.isArray(body.alternativeTitles) ? body.alternativeTitles : undefined,
       customHeaders: body.customHeaders,
+    });
+    res.json(result);
+  });
+
+  app.post('/api/sources/global-search', async (req, res) => {
+    const body = (req.body ?? {}) as {
+      query?: string;
+      alternativeTitles?: string[];
+      sources?: CatalogSourceItem[];
+      sourceHeaders?: Record<string, SourceCustomHeaders>;
+      concurrency?: number;
+    };
+    const query = typeof body.query === 'string' ? body.query.trim() : '';
+    const sources = Array.isArray(body.sources) ? body.sources.filter((s) => Boolean(s?.id && s?.baseUrl)) : [];
+    if (!query || sources.length === 0) {
+      res.json({ query, groups: [], totalResults: 0 });
+      return;
+    }
+    const result = await globalSearchInstalledSources({
+      query,
+      alternativeTitles: Array.isArray(body.alternativeTitles) ? body.alternativeTitles : undefined,
+      sources: sources.slice(0, 40),
+      sourceHeaders: body.sourceHeaders,
+      concurrency: body.concurrency,
     });
     res.json(result);
   });
@@ -464,7 +496,8 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
       .toLowerCase()
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-z0-9]+/g, ' ')
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .replace(/\s+/g, ' ')
       .trim();
   }
 
@@ -963,6 +996,169 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
     } catch {
       res.json({ results: SEED_RANKING });
     }
+  });
+
+  const resolveTitlesCache = new Map<string, { mainTitle: string; alternativeTitles: string[]; cachedAt: number }>();
+
+  app.get('/api/web/series/resolve-titles', async (req, res) => {
+    const q = (
+      typeof req.query.q === 'string'
+        ? req.query.q
+        : typeof req.query.title === 'string'
+          ? req.query.title
+          : ''
+    ).trim();
+    if (!q) {
+      res.json({ query: '', mainTitle: '', alternativeTitles: [] });
+      return;
+    }
+
+    const cacheKey = normMatchTitle(q) || q.toLowerCase();
+    const cached = resolveTitlesCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < META_CACHE_TTL_MS) {
+      res.json({ query: q, mainTitle: cached.mainTitle, alternativeTitles: cached.alternativeTitles });
+      return;
+    }
+
+    const collectCleanAlternatives = (
+      mainTitle: string | undefined,
+      rawAlts: Array<string | undefined | null>,
+    ): string[] => {
+      const seen = new Set<string>([normMatchTitle(q) || q.toLowerCase()]);
+      const candidates: string[] = [];
+      const push = (t?: string | null) => {
+        const clean = (t ?? '').replace(/\s+/g, ' ').trim();
+        if (!clean || clean.length < 2) return;
+        const key = normMatchTitle(clean) || clean.toLowerCase();
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        candidates.push(clean);
+      };
+      if (mainTitle) push(mainTitle);
+      for (const a of rawAlts) push(a);
+
+      // Score candidates to surface Original (CJK), Romaji, English, and Spanish first
+      const hasCjk = (s: string) => /[\u3040-\u30ff\u4e00-\u9faf\uac00-\ud7af]/.test(s);
+      const hasOtherNonLatin = (s: string) =>
+        /[^\u0000-\u024f\u1e00-\u1eff\u3040-\u30ff\u4e00-\u9faf\uac00-\ud7af\u2000-\u206f\s]/.test(s);
+      const hasNonEsLatinDiacritics = (s: string) =>
+        /[ăâêôơưđğışçİąćęłńśźżășț]|[\u1ea0-\u1ef9]/i.test(s);
+      const looksRomaji = (s: string) =>
+        /\b(no|wa|ga|ni|wo|de|to|na|ka|kara|dake|desu|shika|mono|monogatari|tensei|mahou|isekai|level up|ken|san|kun|chan)\b/i.test(
+          s,
+        );
+      const looksSpanish = (s: string) =>
+        /[áéíóúñ¡¿]|(\b(el|la|los|las|de|del|y|en|mi|una|un|solo|nivel|nivelación|para|con)\b)/i.test(
+          s,
+        );
+
+      const picks: string[] = [];
+      const takeFirst = (pred: (s: string) => boolean) => {
+        const hit = candidates.find((c) => !picks.includes(c) && pred(c));
+        if (hit) picks.push(hit);
+      };
+
+      // 1. Main title if Latin/clean
+      if (mainTitle) takeFirst((c) => c === mainTitle.trim() && !hasNonEsLatinDiacritics(c));
+      // 2. Original Japanese/Korean/Chinese title
+      takeFirst((c) => hasCjk(c));
+      // 3. Romaji title
+      takeFirst((c) => !hasCjk(c) && !hasOtherNonLatin(c) && !hasNonEsLatinDiacritics(c) && looksRomaji(c));
+      // 4. Spanish / clean English title
+      takeFirst((c) => !hasCjk(c) && !hasOtherNonLatin(c) && !hasNonEsLatinDiacritics(c) && looksSpanish(c));
+      // Fill remaining slots up to 4 with cleanest Latin titles first, then others
+      const sortedRest = [...candidates]
+        .filter((c) => !picks.includes(c))
+        .sort((a, b) => {
+          const score = (s: string) => {
+            if (hasOtherNonLatin(s)) return 0;
+            if (hasCjk(s)) return 3;
+            if (hasNonEsLatinDiacritics(s)) return 1;
+            return 4;
+          };
+          return score(b) - score(a);
+        });
+      for (const item of sortedRest) {
+        if (picks.length >= 4) break;
+        picks.push(item);
+      }
+      return picks.slice(0, 4);
+    };
+
+    try {
+      const searchRes = await fetchMuDirect(
+        '/series/search',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ search: q, perpage: 6 }),
+        },
+        7000,
+      );
+      if (searchRes.ok) {
+        const json = (await searchRes.json()) as {
+          results?: Array<{
+            record?: {
+              series_id?: number;
+              title?: string;
+              associated?: Array<{ title?: string }>;
+            };
+          }>;
+        };
+        const records = (json.results ?? [])
+          .map((r) => r.record)
+          .filter((r): r is NonNullable<typeof r> => Boolean(r?.series_id));
+        const match =
+          records.find((r) => normMatchTitle(r.title || '') === cacheKey) ??
+          records.find((r) => (r.associated ?? []).some((a) => normMatchTitle(a.title || '') === cacheKey)) ??
+          records[0];
+
+        if (match?.series_id) {
+          let mainTitle = match.title || q;
+          let assocTitles = (match.associated ?? []).map((a) => a.title);
+
+          if (assocTitles.length === 0) {
+            try {
+              const detRes = await fetchMuDirect(`/series/${match.series_id}`, undefined, 5500);
+              if (detRes.ok) {
+                const detJson = (await detRes.json()) as {
+                  title?: string;
+                  associated?: Array<{ title?: string }>;
+                };
+                if (detJson.title) mainTitle = detJson.title;
+                if (Array.isArray(detJson.associated)) {
+                  assocTitles = detJson.associated.map((a) => a.title);
+                }
+              }
+            } catch {
+              // Keep search record title
+            }
+          }
+
+          const alternativeTitles = collectCleanAlternatives(mainTitle, assocTitles);
+          if (resolveTitlesCache.size > 400) resolveTitlesCache.clear();
+          resolveTitlesCache.set(cacheKey, { mainTitle, alternativeTitles, cachedAt: Date.now() });
+          res.json({ query: q, mainTitle, alternativeTitles });
+          return;
+        }
+      }
+    } catch {
+      // Fallback to SEED_SERIES
+    }
+
+    const seedHit = SEED_SERIES.find(
+      (s) =>
+        normMatchTitle(s.title).includes(cacheKey) ||
+        cacheKey.includes(normMatchTitle(s.title)) ||
+        (s.alternativeTitles ?? []).some((a) => normMatchTitle(a).includes(cacheKey)),
+    );
+    if (seedHit) {
+      const alternativeTitles = collectCleanAlternatives(seedHit.title, seedHit.alternativeTitles ?? []);
+      res.json({ query: q, mainTitle: seedHit.title, alternativeTitles });
+      return;
+    }
+
+    res.json({ query: q, mainTitle: q, alternativeTitles: [] });
   });
 
   app.get('/api/web/series/resolve', async (req, res) => {

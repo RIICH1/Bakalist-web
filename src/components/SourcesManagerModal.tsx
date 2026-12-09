@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   Check,
   Download,
+  Globe,
   KeyRound,
+  Pin,
   Puzzle,
   RefreshCw,
   Search,
@@ -22,8 +24,10 @@ export function SourcesManagerModal({
   onClose,
   onInstall,
   onUninstall,
+  onTogglePin,
   onUpdateInstalled,
   onUpdateSettings,
+  onOpenGlobalSearch,
 }: {
   installedSources: CatalogSourceItem[];
   settings: AccountSettings;
@@ -31,8 +35,10 @@ export function SourcesManagerModal({
   onClose: () => void;
   onInstall: (src: CatalogSourceItem) => void;
   onUninstall: (sourceId: string) => void;
+  onTogglePin?: (sourceId: string) => void;
   onUpdateInstalled: (items: CatalogSourceItem[]) => void;
   onUpdateSettings: (next: AccountSettings) => void;
+  onOpenGlobalSearch?: () => void;
 }) {
   const [activeTab, setActiveTab] = useState<'installed' | 'catalog'>(initialTab);
   const [catalog, setCatalog] = useState<CatalogSourceItem[]>([]);
@@ -228,15 +234,30 @@ export function SourcesManagerModal({
 
         {activeTab === 'installed' ? (
           <div className="flex-1 space-y-2.5 overflow-y-auto p-4 text-xs">
-            <div className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-[#0B0F1A] px-3 py-2 text-[11px] text-[#8A93A6]">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-[#0B0F1A] px-3 py-2 text-[11px] text-[#8A93A6]">
               <span>Solo las extensiones instaladas aquí se usan para buscar y leer capítulos.</span>
-              <button
-                type="button"
-                onClick={() => setActiveTab('catalog')}
-                className="ml-2 shrink-0 rounded-lg bg-[#2D5BFF] px-2.5 py-1 font-semibold text-white"
-              >
-                + Añadir
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {onOpenGlobalSearch && installedSources.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenGlobalSearch();
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#1A2233] px-2.5 py-1 font-semibold text-[#6EA8FF] hover:text-white"
+                  >
+                    <Globe className="h-3 w-3" />
+                    Buscar en Fuentes
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('catalog')}
+                  className="rounded-lg bg-[#2D5BFF] px-2.5 py-1 font-semibold text-white"
+                >
+                  + Añadir
+                </button>
+              </div>
             </div>
 
             {installedSources.length === 0 ? (
@@ -290,6 +311,20 @@ export function SourcesManagerModal({
                         </p>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
+                        {onTogglePin && (
+                          <button
+                            type="button"
+                            onClick={() => onTogglePin(src.id)}
+                            title={src.pinned ? 'Quitar de ancladas' : 'Anclar fuente'}
+                            className={`rounded-lg p-1.5 ${
+                              src.pinned
+                                ? 'bg-[#2D5BFF]/20 text-[#6EA8FF]'
+                                : 'bg-[#1A2233] text-[#8A93A6] hover:text-white'
+                            }`}
+                          >
+                            <Pin className={`h-3.5 w-3.5 ${src.pinned ? 'fill-[#6EA8FF]' : ''}`} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openHeaderEditor(src.id)}
