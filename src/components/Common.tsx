@@ -124,7 +124,7 @@ export function ExtensionIcon({
 export function AppHeader({
   title,
   subtitle,
-  username = 'RIICHI',
+  username = '',
   icon,
 }: {
   title: string;
@@ -136,9 +136,11 @@ export function AppHeader({
     <header className="px-4 pt-4 pb-2">
       <div className="flex items-center justify-between">
         <span className="text-xl font-bold tracking-tight text-[#2D5BFF]">BakaList</span>
-        <span className="rounded-lg border border-white/[0.06] bg-[#1A2233] px-2.5 py-1 text-xs font-medium text-white">
-          @{username}
-        </span>
+        {username && (
+          <span className="rounded-lg border border-white/[0.06] bg-[#1A2233] px-2.5 py-1 text-xs font-medium text-white">
+            @{username}
+          </span>
+        )}
       </div>
       <div className="mt-2 flex items-center gap-2">
         {icon}

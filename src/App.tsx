@@ -19,7 +19,6 @@ import {
   updateEntryRemote,
   verifySession,
 } from './api';
-import { SEED_RANKING, SEED_RELEASES, SEED_SERIES } from './mockData';
 import { calculatePlayerDamage } from './rpg';
 import type {
   AccountSettings,
@@ -64,19 +63,19 @@ export function App() {
     tab: 'installed' | 'catalog';
   }>({ open: false, tab: 'installed' });
   const [accountSection, setAccountSection] = useState<'main' | 'fuentes'>('main');
-  const [releases, setReleases] = useState<ReleaseItem[]>(SEED_RELEASES);
+  const [releases, setReleases] = useState<ReleaseItem[]>([]);
   const [releasesPage, setReleasesPage] = useState(1);
   const [releasesHasMore, setReleasesHasMore] = useState(false);
   const [releasesOffline, setReleasesOffline] = useState(false);
 
-  const [exploreSeries, setExploreSeries] = useState<SeriesItem[]>(SEED_SERIES);
+  const [exploreSeries, setExploreSeries] = useState<SeriesItem[]>([]);
   const [exploreQuery, setExploreQuery] = useState('');
   const [explorePage, setExplorePage] = useState(1);
   const [exploreHasMore, setExploreHasMore] = useState(false);
   const [exploreOffline, setExploreOffline] = useState(false);
   const [loadingExplore, setLoadingExplore] = useState(false);
 
-  const [ranking, setRanking] = useState<RankingItem[]>(SEED_RANKING);
+  const [ranking, setRanking] = useState<RankingItem[]>([]);
   const [rankingMode, setRankingMode] = useState('weekly');
   const [myList, setMyList] = useState<MyListItem[]>(() => loadLocalMyList());
   const [rpg, setRpg] = useState<RpgState>(() => loadRpgState());
@@ -207,7 +206,7 @@ export function App() {
     refreshRanking(rankingMode);
     syncList();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id, user?.isDemo]);
+  }, [user?.id]);
 
   const myListSeriesIds = useMemo(() => new Set(myList.map((m) => m.seriesId)), [myList]);
 

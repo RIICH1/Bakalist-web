@@ -2,13 +2,6 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  SEED_MY_LIST,
-  SEED_RANKING,
-  SEED_RELEASES,
-  SEED_SERIES,
-  getSeedSeriesDetail,
-} from './src/mockData.ts';
 import type {
   CatalogSourceItem,
   MangaOrigin,
@@ -87,7 +80,6 @@ function resolveCoverUrl(raw?: unknown): string | null {
   const str = extractImageString(raw);
   if (!str || !str.trim()) return null;
   const trimmed = str.trim();
-  if (trimmed.startsWith('/api/demo-cover/')) return trimmed;
   if (trimmed.startsWith('/api/image-proxy')) return trimmed;
   if (trimmed.startsWith('/api/cover')) {
     try {
@@ -125,59 +117,33 @@ async function fetchUpstream(pathname: string, init?: RequestInit, timeoutMs = 8
   }
 }
 
-function renderDemoCoverSvg(id: string, title: string, accent: string): string {
-  const safeTitle = title.replace(/[<>&"']/g, '').slice(0, 26);
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="300" height="420" viewBox="0 0 300 420">
-  <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#1A2233"/>
-      <stop offset="100%" stop-color="#0B0F1A"/>
-    </linearGradient>
-  </defs>
-  <rect width="300" height="420" fill="url(#g)"/>
-  <circle cx="240" cy="70" r="90" fill="${accent}" fill-opacity="0.18"/>
-  <circle cx="50" cy="340" r="110" fill="#2D5BFF" fill-opacity="0.14"/>
-  <rect x="20" y="20" width="260" height="380" rx="14" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="2"/>
-  <text x="32" y="64" fill="#6EA8FF" font-family="system-ui,sans-serif" font-size="14" font-weight="700">BAKALIST · #${id}</text>
-  <text x="32" y="220" fill="#FFFFFF" font-family="system-ui,sans-serif" font-size="22" font-weight="800">${safeTitle}</text>
-  <rect x="32" y="346" width="92" height="28" rx="8" fill="${accent}" fill-opacity="0.9"/>
-  <text x="48" y="365" fill="#FFFFFF" font-family="system-ui,sans-serif" font-size="12" font-weight="700">MANGA</text>
-</svg>`;
-}
-
-function renderDemoPageSvg(seriesId: string, chapter: string, page: string): string {
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1180" viewBox="0 0 800 1180">
-  <rect width="800" height="1180" fill="#111827"/>
-  <rect x="30" y="30" width="740" height="340" rx="10" fill="#1A2233" stroke="#2D5BFF" stroke-opacity="0.45" stroke-width="2"/>
-  <rect x="30" y="395" width="355" height="360" rx="10" fill="#1A2233" stroke="#8B5CF6" stroke-opacity="0.45" stroke-width="2"/>
-  <rect x="415" y="395" width="355" height="360" rx="10" fill="#1A2233" stroke="#6EA8FF" stroke-opacity="0.45" stroke-width="2"/>
-  <rect x="30" y="780" width="740" height="360" rx="10" fill="#1A2233" stroke="rgba(255,255,255,0.15)" stroke-width="2"/>
-  <text x="400" y="210" text-anchor="middle" fill="#FFFFFF" font-family="system-ui,sans-serif" font-size="32" font-weight="700">Serie #${seriesId} · Capítulo ${chapter}</text>
-  <text x="400" y="585" text-anchor="middle" fill="#8A93A6" font-family="system-ui,sans-serif" font-size="24">Página ${page} de 8</text>
-  <text x="400" y="965" text-anchor="middle" fill="#6EA8FF" font-family="system-ui,sans-serif" font-size="20">Modo Lector BakaList</text>
-</svg>`;
-}
-
 async function startServer() {
   const app = express();
+
+  app.use('/api', (req, res, next) => {
+    const origin = req.headers.origin;
+    if (
+      origin &&
+      (origin === 'https://localhost' ||
+        origin === 'http://localhost' ||
+        origin.startsWith('http://localhost:') ||
+        origin.startsWith('http://127.0.0.1') ||
+        origin.startsWith('capacitor://') ||
+        origin.startsWith('ionic://'))
+    ) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.use(express.json());
-
-  app.get('/api/demo-cover/:id', (req, res) => {
-    const id = req.params.id;
-    const found = SEED_SERIES.find((s) => String(s.seriesId) === id);
-    const title = found?.title ?? `Serie ${id}`;
-    const accent = found?.origin === 'KR' ? '#8B5CF6' : found?.origin === 'CN' ? '#EF4444' : '#2D5BFF';
-    res.setHeader('Content-Type', 'image/svg+xml');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.send(renderDemoCoverSvg(id, title, accent));
-  });
-
-  app.get('/api/demo-page/:seriesId/:chapter/:page', (req, res) => {
-    res.setHeader('Content-Type', 'image/svg+xml');
-    res.send(renderDemoPageSvg(req.params.seriesId, req.params.chapter, req.params.page));
-  });
 
   app.get('/api/cover', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
@@ -417,10 +383,6 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
       res.status(401).json({ valid: false, error: 'Sin token de sesión' });
       return;
     }
-    if (auth === 'Bearer demo-token') {
-      res.json({ valid: true, isDemo: true });
-      return;
-    }
     try {
       const profRes = await fetchMuDirect('/account/profile', {
         headers: { Authorization: auth },
@@ -437,7 +399,6 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
         };
         res.json({
           valid: true,
-          isDemo: false,
           user: {
             id: prof.user_id,
             username: prof.username,
@@ -449,7 +410,7 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
     } catch {
       // Keep local active session if offline
     }
-    res.json({ valid: true, isDemo: false, offline: true });
+    res.json({ valid: true, offline: true });
   });
 
   interface CachedSeriesMeta {
@@ -806,7 +767,7 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
         return;
       } catch {
         res.json({
-          results: SEED_RELEASES,
+          results: [],
           page: 1,
           totalPages: 1,
           hasMore: false,
@@ -931,20 +892,9 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
         });
         return;
       } catch {
-        const norm = (v: string) =>
-          v.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-        const q = norm(cleanSearch);
-        const filtered = q
-          ? SEED_SERIES.filter(
-              (s) =>
-                norm(s.title).includes(q) ||
-                s.genres.some((g) => norm(g).includes(q)) ||
-                (s.alternativeTitles ?? []).some((a) => norm(a).includes(q)),
-            )
-          : SEED_SERIES;
         res.json({
-          results: filtered,
-          totalHits: filtered.length,
+          results: [],
+          totalHits: 0,
           page: 1,
           hasMore: false,
           isOfflineFallback: true,
@@ -994,7 +944,7 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
         }));
       res.json({ results });
     } catch {
-      res.json({ results: SEED_RANKING });
+      res.json({ results: [] });
     }
   });
 
@@ -1143,19 +1093,7 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
         }
       }
     } catch {
-      // Fallback to SEED_SERIES
-    }
-
-    const seedHit = SEED_SERIES.find(
-      (s) =>
-        normMatchTitle(s.title).includes(cacheKey) ||
-        cacheKey.includes(normMatchTitle(s.title)) ||
-        (s.alternativeTitles ?? []).some((a) => normMatchTitle(a).includes(cacheKey)),
-    );
-    if (seedHit) {
-      const alternativeTitles = collectCleanAlternatives(seedHit.title, seedHit.alternativeTitles ?? []);
-      res.json({ query: q, mainTitle: seedHit.title, alternativeTitles });
-      return;
+      // Ignore upstream errors
     }
 
     res.json({ query: q, mainTitle: q, alternativeTitles: [] });
@@ -1566,11 +1504,6 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
 
       res.json(detail);
     } catch (err) {
-      const seedMatch = getSeedSeriesDetail(id);
-      if (seedMatch) {
-        res.json(seedMatch);
-        return;
-      }
       res.status(502).json({
         error: `No se pudo obtener el detalle de la serie #${id} desde MangaUpdates (${err instanceof Error ? err.message : 'error de red'}).`,
       });
@@ -1582,8 +1515,8 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
 
   app.get('/api/web/mylist', async (req, res) => {
     const auth = req.headers.authorization;
-    if (!auth || auth === 'Bearer demo-token') {
-      res.json({ items: SEED_MY_LIST });
+    if (!auth) {
+      res.status(401).json({ error: 'Sin token de sesión' });
       return;
     }
 
@@ -1675,8 +1608,8 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
 
   app.post('/api/lists/series/update', async (req, res) => {
     const auth = req.headers.authorization;
-    if (!auth || auth === 'Bearer demo-token') {
-      res.json({ ok: true });
+    if (!auth) {
+      res.status(401).json({ error: 'Sin token de sesión' });
       return;
     }
     try {

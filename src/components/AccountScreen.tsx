@@ -138,14 +138,8 @@ export function AccountScreen({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="text-lg font-bold text-white">@{user.username}</p>
-                <span
-                  className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
-                    user.isDemo
-                      ? 'bg-[#FFB800]/15 text-[#FFB800]'
-                      : 'bg-[#00D68F]/15 text-[#00D68F]'
-                  }`}
-                >
-                  {user.isDemo ? 'Sesión Demo' : 'MangaUpdates · Sesión activa'}
+                <span className="rounded-md bg-[#00D68F]/15 px-2 py-0.5 text-[10px] font-bold text-[#00D68F]">
+                  MangaUpdates · Sesión activa
                 </span>
               </div>
               <p className="text-xs text-[#8A93A6]">ID {user.id}</p>
@@ -166,11 +160,11 @@ export function AccountScreen({
             </button>
             <button
               type="button"
-              onClick={() => (user.isDemo ? onLogout() : setShowLogoutConfirm(true))}
+              onClick={() => setShowLogoutConfirm(true)}
               className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0B0F1A] py-2 text-xs font-semibold text-white"
             >
               <LogOut className="h-3.5 w-3.5" />
-              {user.isDemo ? 'Iniciar sesión real' : 'Cerrar sesión'}
+              Cerrar sesión
             </button>
           </div>
         </div>

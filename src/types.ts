@@ -13,7 +13,6 @@ export interface UserProfile {
   username: string;
   avatarUrl?: string | null;
   updatedAt: number;
-  isDemo?: boolean;
 }
 
 export interface ReleaseItem {

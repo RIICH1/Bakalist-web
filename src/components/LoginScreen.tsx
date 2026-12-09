@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Loader2, LogIn, Sparkles } from 'lucide-react';
-import { loginDemo, loginWithCredentials } from '../api';
+import { Loader2, LogIn } from 'lucide-react';
+import { loginWithCredentials } from '../api';
 import type { UserProfile } from '../types';
 
 export function LoginScreen({
@@ -28,25 +28,11 @@ export function LoginScreen({
     }
   }
 
-  async function handleDemo() {
-    setLoading(true);
-    setError(null);
-    try {
-      const { user } = await loginDemo();
-      onAuthenticated(user);
-    } finally {
-      setLoading(false);
-    }
-  }
-
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#0B0F1A] px-6">
       <div className="w-full max-w-sm rounded-2xl border border-white/[0.06] bg-[#1A2233] p-6 shadow-2xl">
         <div className="text-center">
           <h1 className="text-3xl font-extrabold tracking-tight text-[#2D5BFF]">BakaList</h1>
-          <p className="mt-1 text-xs text-[#8A93A6]">
-            Tracker MangaUpdates · Modo RPG · Lector
-          </p>
         </div>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
@@ -80,18 +66,6 @@ export function LoginScreen({
             Entrar
           </button>
         </form>
-
-        <div className="mt-4 border-t border-white/[0.06] pt-4">
-          <button
-            type="button"
-            disabled={loading}
-            onClick={handleDemo}
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 py-2.5 text-sm font-semibold text-[#C4B5FD] transition hover:bg-[#8B5CF6]/25"
-          >
-            <Sparkles className="h-4 w-4" />
-            Entrar en modo Demo (@RIICHI)
-          </button>
-        </div>
 
         {error && <p className="mt-3 text-center text-xs text-[#EF4444]">{error}</p>}
       </div>

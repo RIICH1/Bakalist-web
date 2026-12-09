@@ -7,7 +7,6 @@ import {
   Columns2,
   RefreshCw,
   Rows3,
-  WifiOff,
   X,
 } from 'lucide-react';
 import { fetchReaderPages } from '../api';
@@ -40,7 +39,6 @@ export function ReaderModal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
   const [requiresHeaders, setRequiresHeaders] = useState(false);
-  const [isFallback, setIsFallback] = useState(false);
   const [resolvedSourceName, setResolvedSourceName] = useState(sourceName || sourceId);
   const [mode, setMode] = useState<'LONG_STRIP' | 'PAGED_RTL'>('LONG_STRIP');
   const [currentPage, setCurrentPage] = useState(0);
@@ -48,38 +46,33 @@ export function ReaderModal({
   const [failedPages, setFailedPages] = useState<Record<number, boolean>>({});
   const [pageRetries, setPageRetries] = useState<Record<number, number>>({});
 
-  const loadPages = useCallback(
-    async (allowOfflineFallback = false) => {
-      setLoading(true);
-      setError(undefined);
-      setRequiresHeaders(false);
-      setFailedPages({});
-      setPageRetries({});
-      setCurrentPage(0);
-      try {
-        const res = await fetchReaderPages({
-          seriesId,
-          chapter,
-          sourceId,
-          chapterUrl,
-          baseUrl,
-          customHeaders,
-          allowOfflineFallback,
-        });
-        setPages(res.pages);
-        setResolvedSourceName(res.sourceName || sourceName || sourceId);
-        setIsFallback(Boolean(res.isFallback));
-        setRequiresHeaders(Boolean(res.requiresHeaders));
-        setError(res.error);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [seriesId, chapter, sourceId, sourceName, chapterUrl, baseUrl, customHeaders],
-  );
+  const loadPages = useCallback(async () => {
+    setLoading(true);
+    setError(undefined);
+    setRequiresHeaders(false);
+    setFailedPages({});
+    setPageRetries({});
+    setCurrentPage(0);
+    try {
+      const res = await fetchReaderPages({
+        seriesId,
+        chapter,
+        sourceId,
+        chapterUrl,
+        baseUrl,
+        customHeaders,
+      });
+      setPages(res.pages);
+      setResolvedSourceName(res.sourceName || sourceName || sourceId);
+      setRequiresHeaders(Boolean(res.requiresHeaders));
+      setError(res.error);
+    } finally {
+      setLoading(false);
+    }
+  }, [seriesId, chapter, sourceId, sourceName, chapterUrl, baseUrl, customHeaders]);
 
   useEffect(() => {
-    loadPages(false);
+    loadPages();
   }, [loadPages]);
 
   function getPageSrc(rawSrc: string, idx: number): string {
@@ -106,7 +99,7 @@ export function ReaderModal({
           </h2>
           <p className="truncate text-[10px] text-[#8A93A6]">
             {resolvedSourceName}
-            {isFallback ? ' · Modo respaldo offline' : pages.length > 0 ? ` · ${pages.length} páginas` : ''}
+            {pages.length > 0 ? ` · ${pages.length} páginas` : ''}
           </p>
         </div>
         <div className="flex items-center gap-1.5">
@@ -135,22 +128,6 @@ export function ReaderModal({
         </div>
       </header>
 
-      {isFallback && (
-        <div className="flex items-center justify-between gap-2 border-b border-[#FFB800]/20 bg-[#FFB800]/10 px-4 py-2 text-[11px] text-[#FFB800]">
-          <span className="flex items-center gap-1.5">
-            <WifiOff className="h-3.5 w-3.5 shrink-0" />
-            Modo respaldo offline activo (no hay imágenes remotas cargadas).
-          </span>
-          <button
-            type="button"
-            onClick={() => loadPages(false)}
-            className="shrink-0 font-bold underline"
-          >
-            Reintentar fuente
-          </button>
-        </div>
-      )}
-
       <div className="flex-1 overflow-y-auto">
         {loading ? (
           <div className="flex flex-col items-center justify-center gap-3 py-24 text-center">
@@ -173,19 +150,11 @@ export function ReaderModal({
               <div className="mt-4 flex flex-wrap justify-center gap-2">
                 <button
                   type="button"
-                  onClick={() => loadPages(false)}
+                  onClick={() => loadPages()}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#2D5BFF] px-4 py-2 text-xs font-semibold text-white"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   Reintentar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => loadPages(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B0F1A] px-4 py-2 text-xs font-semibold text-[#8A93A6] hover:text-white"
-                >
-                  <WifiOff className="h-3.5 w-3.5" />
-                  Respaldo local
                 </button>
               </div>
             </div>
