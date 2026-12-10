@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, Edit3, Plus, RefreshCw, Search, Share2, Star, X } from 'lucide-react';
 import type { AccountSettings, ListStatus, MyListItem, ViewMode } from '../types';
+import { getOriginFlag } from '../origin';
 import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
 
 const STATUS_TABS: Array<{ id: ListStatus; label: string }> = [
@@ -340,7 +341,7 @@ export function MyListScreen({
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5">
-                        <OriginFlag origin={item.origin} />
+                        <OriginFlag origin={getOriginFlag(item)} series={item} />
                         <h3 className="truncate text-[15px] font-bold text-white">{item.title}</h3>
                       </div>
                       {item.ratingMangaUpdates != null && (

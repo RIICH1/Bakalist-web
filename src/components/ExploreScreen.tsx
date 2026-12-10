@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Loader2, RefreshCw, Search, SlidersHorizontal, Star, X } from 'lucide-react';
 import type { AccountSettings, SeriesItem, ViewMode } from '../types';
+import { getOriginFlag } from '../origin';
 import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
 
 const TYPE_FILTERS = ['Todos', 'Solo Manga', 'Solo Manhwa', 'Solo Manhua', 'Solo OEL / Novel'];
@@ -393,7 +394,7 @@ export function ExploreScreen({
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5">
-                        <OriginFlag origin={s.origin} />
+                        <OriginFlag origin={getOriginFlag(s)} series={s} />
                         <h3 className="truncate text-[15px] font-bold text-white">{s.title}</h3>
                       </div>
                       {s.bayesianRating != null && (

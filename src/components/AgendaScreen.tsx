@@ -1,7 +1,8 @@
 import React, { useMemo } from 'react';
 import { Bell, CalendarDays, RefreshCw } from 'lucide-react';
 import type { AccountSettings, MyListItem, ReleaseItem, ViewMode } from '../types';
-import { AppHeader, MangaCover, ViewToggle } from './Common';
+import { getOriginFlag } from '../origin';
+import { AppHeader, MangaCover, OriginFlag, ViewToggle } from './Common';
 
 export function AgendaScreen({
   releases,
@@ -99,7 +100,10 @@ export function AgendaScreen({
                 >
                   <MangaCover url={alert.coverUrl} title={alert.seriesTitle} className="h-14 w-10" />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-bold text-white">{alert.seriesTitle}</p>
+                    <div className="flex items-center gap-1.5">
+                      <OriginFlag origin={getOriginFlag(alert)} series={alert} />
+                      <p className="truncate text-xs font-bold text-white">{alert.seriesTitle}</p>
+                    </div>
                     <p className="mt-0.5 text-[11px] font-medium text-[#6EA8FF]">
                       Cap. {alert.chapter} nuevo · {alert.groupName ?? 'Oficial'}
                     </p>
@@ -154,7 +158,10 @@ export function AgendaScreen({
                     >
                       <MangaCover url={r.coverUrl} title={r.seriesTitle} className="h-14 w-10" />
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-xs font-bold text-white">{r.seriesTitle}</p>
+                        <div className="flex items-center gap-1.5">
+                          <OriginFlag origin={getOriginFlag(r)} series={r} />
+                          <p className="truncate text-xs font-bold text-white">{r.seriesTitle}</p>
+                        </div>
                         <p className="mt-0.5 truncate text-[11px] text-[#8A93A6]">
                           Cap. {r.chapter ?? '-'}
                           {r.groupName ? ` · ${r.groupName}` : ''}

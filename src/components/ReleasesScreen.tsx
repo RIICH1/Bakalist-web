@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, Bookmark, RefreshCw, Search, SlidersHorizontal, Star, X } from 'lucide-react';
 import type { AccountSettings, ReleaseItem, ViewMode } from '../types';
+import { getOriginFlag } from '../origin';
 import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
 
 const TYPE_FILTERS = ['Todos', 'Manga', 'Manhwa', 'Manhua', 'Novel'];
@@ -267,7 +268,7 @@ export function ReleasesScreen({
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-1.5">
-                              <OriginFlag origin={release.origin} />
+                              <OriginFlag origin={getOriginFlag(release)} series={release} />
                               <h3 className="truncate text-[15px] font-bold text-white">{release.seriesTitle}</h3>
                             </div>
                             <span className="shrink-0 text-xs font-semibold text-[#6EA8FF]">

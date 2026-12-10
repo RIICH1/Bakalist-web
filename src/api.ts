@@ -12,6 +12,7 @@ import {
   saveOfflinePayload,
 } from './muClient';
 import { HttpStatusError, isNativeRuntime, requestJson } from './nativeHttp';
+import { getOriginFlag } from './origin';
 import type {
   AccountSettings,
   CatalogSourceItem,
@@ -209,23 +210,45 @@ export function rememberCover(seriesId: number, coverUrl: string | null | undefi
   return normalized;
 }
 
-function hydrateListCovers<T extends { seriesId: number; coverUrl: string | null }>(items: T[]): T[] {
+function hydrateListCovers<
+  T extends {
+    seriesId: number;
+    coverUrl: string | null;
+    type?: string | null;
+    publisher?: string | null;
+    publishers?: string[];
+    title?: string | null;
+    seriesTitle?: string | null;
+    alternativeTitles?: string[];
+    genres?: string[];
+    origin?: import('./types').MangaOrigin;
+  },
+>(items: T[]): T[] {
   const cache = readCoverCache();
   let dirty = false;
   const hydrated = items.map((item) => {
     const norm = normalizeCoverUrl(item.coverUrl);
+    let nextCover = item.coverUrl;
     if (norm && item.seriesId > 0) {
       if (cache[String(item.seriesId)] !== norm) {
         cache[String(item.seriesId)] = norm;
         dirty = true;
       }
-      return norm === item.coverUrl ? item : { ...item, coverUrl: norm };
+      nextCover = norm;
+    } else {
+      const cached = item.seriesId > 0 ? normalizeCoverUrl(cache[String(item.seriesId)]) : null;
+      nextCover = cached ?? norm;
     }
-    const cached = item.seriesId > 0 ? normalizeCoverUrl(cache[String(item.seriesId)]) : null;
-    if (cached) {
-      return { ...item, coverUrl: cached };
+
+    const nextOrigin = getOriginFlag(item);
+    if (nextCover === item.coverUrl && (!item.origin || nextOrigin === item.origin)) {
+      return item;
     }
-    return norm === item.coverUrl ? item : { ...item, coverUrl: norm };
+    return {
+      ...item,
+      coverUrl: nextCover,
+      ...(item.origin !== undefined ? { origin: nextOrigin } : {}),
+    };
   });
   if (dirty) {
     writeCoverCache(cache);
@@ -639,7 +662,11 @@ export async function fetchSeriesDetail(seriesId: number, titleHint?: string): P
       const detail = await muFetchSeriesDetailDirect(seriesId, cleanHint);
       const normalized = rememberCover(detail.seriesId, detail.coverUrl);
       const cachedCover = getCachedCover(detail.seriesId);
-      const finalDetail = { ...detail, coverUrl: normalized ?? cachedCover ?? null };
+      const finalDetail: SeriesDetail = {
+        ...detail,
+        origin: getOriginFlag(detail),
+        coverUrl: normalized ?? cachedCover ?? null,
+      };
       saveOfflinePayload(`${DETAIL_CACHE_PREFIX}${finalDetail.seriesId}`, finalDetail);
       return finalDetail;
     } catch (err) {
@@ -648,6 +675,7 @@ export async function fetchSeriesDetail(seriesId: number, titleHint?: string): P
         if (cached) {
           return {
             ...cached,
+            origin: getOriginFlag(cached),
             coverUrl: normalizeCoverUrl(cached.coverUrl) ?? getCachedCover(seriesId) ?? null,
           };
         }
@@ -661,8 +689,9 @@ export async function fetchSeriesDetail(seriesId: number, titleHint?: string): P
   if (data && data.seriesId) {
     const normalized = rememberCover(data.seriesId, data.coverUrl);
     const cached = getCachedCover(data.seriesId);
-    const finalDetail = {
+    const finalDetail: SeriesDetail = {
       ...data,
+      origin: getOriginFlag(data),
       coverUrl: normalized ?? cached ?? null,
     };
     saveOfflinePayload(`${DETAIL_CACHE_PREFIX}${finalDetail.seriesId}`, finalDetail);

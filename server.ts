@@ -2,6 +2,7 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getOriginFlag } from './src/origin.ts';
 import type {
   CatalogSourceItem,
   MangaOrigin,
@@ -45,18 +46,6 @@ function sanitizeBaseUrl(raw?: string): string {
 
 const UPSTREAM_BASE = sanitizeBaseUrl(process.env.API_BASE_URL);
 const PORT = 3000;
-
-const KR_PUBLISHERS = ['naver', 'lezhin', 'daum', 'toomics', 'mootoon', 'mrblue', "toyou's dream", 'bomtoon', 'kakao', 'line webtoon'];
-const JP_PUBLISHERS = ['shueisha', 'kodansha', 'shogakukan', 'takeshobo', 'akita shoten', 'leed', 'ohzora', 'wani magazine', 'square enix', 'futabasha'];
-const CN_PUBLISHERS = ['tencent', 'kuaikan', 'bilibili', 'yunchuang', 'xiaoxiang'];
-
-function inferOrigin(publisher?: string | null, extra: string[] = []): MangaOrigin {
-  const joined = [publisher ?? '', ...extra].join(' ').toLowerCase();
-  if (KR_PUBLISHERS.some((p) => joined.includes(p))) return 'KR';
-  if (JP_PUBLISHERS.some((p) => joined.includes(p))) return 'JP';
-  if (CN_PUBLISHERS.some((p) => joined.includes(p))) return 'CN';
-  return 'UNKNOWN';
-}
 
 function extractImageString(raw: unknown): string | null {
   if (!raw) return null;
@@ -565,18 +554,22 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
               s.publishers?.find((p) => p.type === 'Original')?.publisher_name ??
               s.publishers?.[0]?.publisher_name ??
               null;
+            const resolvedGenres = (s.genres ?? [])
+              .map((g) => (typeof g === 'string' ? g : g.genre))
+              .filter((g): g is string => Boolean(g));
+            const resolvedType = s.type?.trim() || 'Manga';
             const meta: CachedSeriesMeta = {
               coverUrl: resolveCoverUrl(s.image),
-              type: s.type ?? 'Manga',
-              genres: (s.genres ?? [])
-                .map((g) => (typeof g === 'string' ? g : g.genre))
-                .filter((g): g is string => Boolean(g)),
+              type: resolvedType,
+              genres: resolvedGenres,
               rating: typeof s.bayesian_rating === 'number' && s.bayesian_rating > 0 ? s.bayesian_rating : null,
               publisher,
-              origin: inferOrigin(
+              origin: getOriginFlag({
+                type: s.type ?? resolvedType,
                 publisher,
-                (s.publications ?? []).map((p) => p.publisher_name ?? ''),
-              ),
+                publications: (s.publications ?? []).map((p) => p.publisher_name ?? ''),
+                genres: resolvedGenres,
+              }),
               completed: Boolean(s.completed),
               cachedAt: Date.now(),
             };
@@ -616,14 +609,23 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
       if (updated.seriesId > 0) {
         const meta = seriesMetaCache.get(updated.seriesId);
         if (meta && now - meta.cachedAt < META_CACHE_TTL_MS) {
+          const finalType = meta.type || updated.type;
+          const finalPublisher = updated.publisher ?? meta.publisher;
+          const finalGenres = updated.genres.length > 0 ? updated.genres : meta.genres;
           updated = {
             ...updated,
             coverUrl: updated.coverUrl ?? meta.coverUrl,
-            type: updated.type === 'Manga' && meta.type ? meta.type : updated.type,
-            genres: updated.genres.length > 0 ? updated.genres : meta.genres,
+            type: finalType,
+            genres: finalGenres,
             rating: updated.rating ?? meta.rating,
-            publisher: updated.publisher ?? meta.publisher,
-            origin: updated.origin === 'UNKNOWN' ? meta.origin : updated.origin,
+            publisher: finalPublisher,
+            origin: getOriginFlag({
+              type: finalType,
+              publisher: finalPublisher,
+              title: updated.seriesTitle,
+              genres: finalGenres,
+              origin: meta.origin !== 'UNKNOWN' ? meta.origin : updated.origin,
+            }),
             completed: updated.completed || meta.completed,
           };
         }
@@ -691,15 +693,20 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
           ? new Date(ts > 1_000_000_000_000 ? ts : ts * 1000).toISOString()
           : rec.release_date || new Date().toISOString();
         const publisher = det.original_publisher ?? metaSeries.original_publisher ?? null;
-        const origin = inferOrigin(
-          publisher,
-          (det.serialized_in ?? []).map((x) => x.publisher_name ?? ''),
-        );
+        const rawType = (det.type ?? metaSeries.type)?.trim() || null;
         const genres = Array.isArray(det.genres)
           ? det.genres
           : Array.isArray(metaSeries.genres)
             ? metaSeries.genres
             : [];
+        const seriesTitle = metaSeries.title ?? rec.title ?? 'Sin título';
+        const origin = getOriginFlag({
+          type: rawType,
+          publisher,
+          publishers: (det.serialized_in ?? []).map((x) => x.publisher_name ?? ''),
+          title: seriesTitle,
+          genres,
+        });
         const resolvedSid =
           parseSeriesIdentifier(det.series_id) ??
           parseSeriesIdentifier(metaSeries.series_id) ??
@@ -710,12 +717,12 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
           id: rec.id ?? 10000 + idx + upstreamPage * 1000,
           seriesId: resolvedSid,
           title: rec.title ?? metaSeries.title ?? 'Sin título',
-          seriesTitle: metaSeries.title ?? rec.title ?? 'Sin título',
+          seriesTitle,
           chapter: rec.chapter ?? null,
           volume: rec.volume ?? null,
           publishedAt,
           origin,
-          type: det.type ?? metaSeries.type ?? 'Manga',
+          type: rawType ?? 'Manga',
           groupName: rec.groups?.[0]?.name ?? null,
           publisher,
           completed: Boolean(det.completed),
@@ -826,17 +833,24 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
           const alternativeTitles = (r.associated ?? [])
             .map((a) => a.title)
             .filter((t): t is string => Boolean(t));
+          const publisher = r.original_publisher ?? r.serialized_in?.[0]?.publisher_name ?? null;
+          const type = r.type ?? 'Manga';
+          const title = r.title ?? 'Sin título';
           return {
             seriesId: r.series_id,
-            title: r.title ?? 'Sin título',
+            title,
             coverUrl: resolveCoverUrl(img),
-            type: r.type ?? 'Manga',
-            origin: inferOrigin(
-              r.original_publisher,
-              (r.serialized_in ?? []).map((x) => x.publisher_name ?? ''),
-            ),
+            type,
+            origin: getOriginFlag({
+              type: r.type ?? null,
+              publisher,
+              publishers: (r.serialized_in ?? []).map((x) => x.publisher_name ?? ''),
+              title,
+              alternativeTitles,
+              genres,
+            }),
             year: r.year ?? null,
-            publisher: r.original_publisher ?? r.serialized_in?.[0]?.publisher_name ?? null,
+            publisher,
             genres,
             categories,
             latestChapter: r.latest_chapter != null ? String(r.latest_chapter) : null,
@@ -932,7 +946,12 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
           previousRank: r.previous_rank ?? null,
           title: r.title ?? 'Sin título',
           coverUrl: resolveCoverUrl(r.cover?.original ?? r.cover?.thumb),
-          origin: inferOrigin(r.publishers?.[0]),
+          origin: getOriginFlag({
+            type: r.type ?? null,
+            publishers: r.publishers ?? [],
+            title: r.title ?? null,
+            genres: r.genres ?? [],
+          }),
           isNovel: r.type === 'Novel',
           genres: r.genres ?? [],
           type: r.type ?? 'Manga',
@@ -1407,10 +1426,18 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
         title: s.title ?? 'Sin título',
         url: s.url ?? `https://www.mangaupdates.com/series.html?id=${s.series_id}`,
         coverUrl: resolveCoverUrl(s.image),
-        origin: inferOrigin(
-          s.original_publisher ?? originalPublishers[0] ?? s.publishers?.[0]?.publisher_name,
-          (s.publications ?? []).map((p) => p.publisher_name ?? ''),
-        ),
+        origin: getOriginFlag({
+          type: s.type ?? null,
+          publisher: s.original_publisher ?? originalPublishers[0] ?? s.publishers?.[0]?.publisher_name,
+          originalPublishers,
+          publishers: (s.publishers ?? []).map((p) => p.publisher_name ?? ''),
+          publications: (s.publications ?? []).map((p) => p.publisher_name ?? ''),
+          title: s.title ?? null,
+          alternativeTitles: (s.associated ?? []).map((a) => a.title ?? '').filter(Boolean),
+          genres: (s.genres ?? [])
+            .map((g) => (typeof g === 'string' ? g : g.genre))
+            .filter((g): g is string => Boolean(g)),
+        }),
         description: s.description ?? null,
         type: s.type ?? null,
         year: s.year ?? null,
@@ -1563,15 +1590,22 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
           const sid = s?.series_id ?? entry.record?.series?.id;
           if (!sid) continue;
           const imgRaw = typeof s?.image === 'string' ? s.image : s?.image?.url?.original ?? s?.image?.url?.thumb ?? null;
+          const myGenres = (s?.genres ?? []).map((g) => g.genre).filter((g): g is string => Boolean(g));
+          const myTitle = s?.title ?? entry.record?.series?.title ?? 'Sin título';
           items.push({
             id: `${l.list_id}-${sid}`,
             listId: l.list_id,
             seriesId: sid,
-            title: s?.title ?? entry.record?.series?.title ?? 'Sin título',
+            title: myTitle,
             coverUrl: resolveCoverUrl(imgRaw),
-            origin: inferOrigin(s?.original_publisher),
+            origin: getOriginFlag({
+              type: s?.type ?? null,
+              publisher: s?.original_publisher ?? null,
+              title: myTitle,
+              genres: myGenres,
+            }),
             type: s?.type ?? 'Manga',
-            genres: (s?.genres ?? []).map((g) => g.genre).filter((g): g is string => Boolean(g)),
+            genres: myGenres,
             ratingMangaUpdates: s?.bayesian_rating ?? null,
             myRating: entry.user_rating ?? null,
             statusInMyList: mapStatus(l.type),

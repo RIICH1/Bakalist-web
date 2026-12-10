@@ -21,6 +21,7 @@ import {
   verifySession,
 } from './api';
 import { isNativeRuntime } from './nativeHttp';
+import { getOriginFlag } from './origin';
 import { calculatePlayerDamage } from './rpg';
 import {
   autoCleanupResidualApksOnStartup,
@@ -408,7 +409,7 @@ export function App() {
       seriesId,
       title: foundRelease?.seriesTitle ?? foundSeries?.title ?? `Serie #${seriesId}`,
       coverUrl: foundRelease?.coverUrl ?? foundSeries?.coverUrl ?? null,
-      origin: foundRelease?.origin ?? foundSeries?.origin ?? 'UNKNOWN',
+      origin: getOriginFlag(foundRelease ?? foundSeries ?? { origin: 'UNKNOWN' }),
       type: foundRelease?.type ?? foundSeries?.type ?? 'Manga',
       genres: foundRelease?.genres ?? foundSeries?.genres ?? [],
       ratingMangaUpdates: foundRelease?.rating ?? foundSeries?.bayesianRating ?? null,
@@ -433,7 +434,7 @@ export function App() {
       seriesId: detail.seriesId,
       title: detail.title,
       coverUrl: detail.coverUrl,
-      origin: detail.origin,
+      origin: getOriginFlag(detail),
       type: detail.type ?? 'Manga',
       genres: detail.genres,
       ratingMangaUpdates: detail.bayesianRating,

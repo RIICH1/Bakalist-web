@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { fetchSeriesDetail, getCachedCover } from '../api';
+import { getOriginFlag } from '../origin';
 import type {
   AccountSettings,
   CatalogSourceItem,
@@ -158,7 +159,7 @@ export function SeriesDetailModal({
   const effectiveSeriesId = detail?.seriesId || seriesId;
   const effectiveTitle = detail?.title ?? preview?.title ?? (seriesId > 0 ? `Serie #${seriesId}` : 'Ficha de Serie');
   const effectiveCover = detail?.coverUrl ?? preview?.coverUrl ?? getCachedCover(effectiveSeriesId);
-  const effectiveOrigin = detail?.origin ?? preview?.origin ?? 'UNKNOWN';
+  const effectiveOrigin = getOriginFlag(detail ?? preview ?? { origin: 'UNKNOWN' });
   const cleanSearchTitle = /^Serie #\d+$/.test(effectiveTitle) ? '' : effectiveTitle;
 
   const recommendations = useMemo(() => {
@@ -178,7 +179,7 @@ export function SeriesDetailModal({
           <ArrowLeft className="h-5 w-5" />
         </button>
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <OriginFlag origin={effectiveOrigin} />
+          <OriginFlag origin={effectiveOrigin} series={detail ?? preview ?? undefined} />
           <h2 className="truncate text-base font-bold text-white">{effectiveTitle}</h2>
         </div>
         {effectiveSeriesId > 0 && (

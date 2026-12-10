@@ -1,4 +1,15 @@
-export type MangaOrigin = 'JP' | 'KR' | 'CN' | 'UNKNOWN';
+export type MangaOrigin =
+  | 'JP'
+  | 'KR'
+  | 'CN'
+  | 'TW'
+  | 'US'
+  | 'ES'
+  | 'FR'
+  | 'ID'
+  | 'TH'
+  | 'PH'
+  | 'UNKNOWN';
 
 export type ListStatus = 'READING' | 'TO_READ' | 'COMPLETED' | 'DROPPED' | 'ON_HOLD' | 'PLANNED';
 

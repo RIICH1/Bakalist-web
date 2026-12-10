@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, ArrowDown, ArrowUp, Minus, RefreshCw, SlidersHorizontal, Star, Trophy, X } from 'lucide-react';
 import type { AccountSettings, RankingItem, ViewMode } from '../types';
+import { getOriginFlag } from '../origin';
 import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
 
 const CATEGORY_GROUPS: Array<{ title: string; items: Array<{ id: string; label: string }> }> = [
@@ -266,7 +267,7 @@ export function RankingScreen({
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <OriginFlag origin={item.origin} />
+                      <OriginFlag origin={getOriginFlag(item)} series={item} />
                       <h3 className="truncate text-[15px] font-bold text-white">{item.title}</h3>
                     </div>
                     <p className="mt-0.5 truncate text-xs text-[#8A93A6]">{item.genres.slice(0, 4).join(', ')}</p>

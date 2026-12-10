@@ -1,40 +1,147 @@
 import React, { useEffect, useState } from 'react';
+import { getOriginFlag, getOriginLabel, type OriginSeriesInput } from '../origin';
 import type { MangaOrigin, ViewMode } from '../types';
 
-export function OriginFlag({ origin, className = '' }: { origin: MangaOrigin; className?: string }) {
-  const titleMap: Record<MangaOrigin, string> = {
-    JP: 'Japón (Manga)',
-    KR: 'Corea del Sur (Manhwa)',
-    CN: 'China (Manhua)',
-    UNKNOWN: 'Origen desconocido',
-  };
+export function OriginFlag({
+  origin,
+  series,
+  className = '',
+}: {
+  origin?: MangaOrigin;
+  series?: OriginSeriesInput;
+  className?: string;
+}) {
+  const resolved: MangaOrigin = series ? getOriginFlag(series) : origin ?? 'UNKNOWN';
+  const label = getOriginLabel(resolved);
+
   return (
     <svg
-      viewBox="0 0 20 14"
-      className={`inline-block h-3.5 w-5 shrink-0 rounded-[2px] border border-white/10 ${className}`}
-      aria-label={titleMap[origin]}
+      viewBox="0 0 24 16"
+      className={`inline-block h-3.5 w-[21px] shrink-0 rounded-[2px] border border-white/15 ${className}`}
+      aria-label={label}
       role="img"
     >
-      {origin === 'JP' && (
+      <title>{label}</title>
+      {resolved === 'JP' && (
         <>
-          <rect width="20" height="14" fill="#FFFFFF" />
-          <circle cx="10" cy="7" r="4" fill="#BC002D" />
+          <rect width="24" height="16" fill="#FFFFFF" />
+          <circle cx="12" cy="8" r="4.6" fill="#BC002D" />
         </>
       )}
-      {origin === 'KR' && (
+
+      {resolved === 'KR' && (
         <>
-          <rect width="20" height="14" fill="#FFFFFF" />
-          <circle cx="8.2" cy="7" r="3.4" fill="#CD2E3A" />
-          <circle cx="11.8" cy="7" r="3.4" fill="#0047A0" />
+          <rect width="24" height="16" fill="#FFFFFF" />
+          <g stroke="#111827" strokeWidth="0.9" strokeLinecap="butt">
+            <line x1="3.2" y1="4.4" x2="6.2" y2="2.4" />
+            <line x1="3.9" y1="5.4" x2="6.9" y2="3.4" />
+            <line x1="4.6" y1="6.4" x2="7.6" y2="4.4" />
+
+            <line x1="17.8" y1="2.4" x2="20.8" y2="4.4" />
+            <line x1="17.1" y1="3.4" x2="20.1" y2="5.4" />
+            <line x1="16.4" y1="4.4" x2="19.4" y2="6.4" />
+
+            <line x1="3.2" y1="11.6" x2="6.2" y2="13.6" />
+            <line x1="3.9" y1="10.6" x2="6.9" y2="12.6" />
+            <line x1="4.6" y1="9.6" x2="7.6" y2="11.6" />
+
+            <line x1="17.8" y1="13.6" x2="20.8" y2="11.6" />
+            <line x1="17.1" y1="12.6" x2="20.1" y2="10.6" />
+            <line x1="16.4" y1="11.6" x2="19.4" y2="9.6" />
+          </g>
+          <g transform="rotate(-34 12 8)">
+            <path d="M8,8 A4,4 0 0,1 16,8 A2,2 0 0,1 12,8 A2,2 0 0,0 8,8 Z" fill="#CD2E3A" />
+            <path d="M16,8 A4,4 0 0,1 8,8 A2,2 0 0,1 12,8 A2,2 0 0,0 16,8 Z" fill="#0047A0" />
+          </g>
         </>
       )}
-      {origin === 'CN' && (
+
+      {resolved === 'CN' && (
         <>
-          <rect width="20" height="14" fill="#DE2910" />
-          <circle cx="5" cy="4.5" r="1.8" fill="#FFDE00" />
+          <rect width="24" height="16" fill="#DE2910" />
+          <polygon points="5.2,2.2 5.9,4.2 8,4.2 6.3,5.4 6.9,7.4 5.2,6.2 3.5,7.4 4.1,5.4 2.4,4.2 4.5,4.2" fill="#FFDE00" />
+          <circle cx="9.6" cy="2.5" r="0.7" fill="#FFDE00" />
+          <circle cx="10.8" cy="4.2" r="0.7" fill="#FFDE00" />
+          <circle cx="10.8" cy="6.4" r="0.7" fill="#FFDE00" />
+          <circle cx="9.4" cy="7.9" r="0.7" fill="#FFDE00" />
         </>
       )}
-      {origin === 'UNKNOWN' && <rect width="20" height="14" fill="#5F6B80" />}
+
+      {resolved === 'TW' && (
+        <>
+          <rect width="24" height="16" fill="#FE0000" />
+          <rect width="12" height="8.5" fill="#000095" />
+          <circle cx="6" cy="4.25" r="2.1" fill="#FFFFFF" />
+        </>
+      )}
+
+      {resolved === 'US' && (
+        <>
+          <rect width="24" height="16" fill="#FFFFFF" />
+          <rect y="0" width="24" height="2.3" fill="#B22234" />
+          <rect y="4.6" width="24" height="2.3" fill="#B22234" />
+          <rect y="9.2" width="24" height="2.3" fill="#B22234" />
+          <rect y="13.7" width="24" height="2.3" fill="#B22234" />
+          <rect width="11" height="9.2" fill="#3C3B6E" />
+          <circle cx="2.8" cy="2.3" r="0.7" fill="#FFFFFF" />
+          <circle cx="5.5" cy="2.3" r="0.7" fill="#FFFFFF" />
+          <circle cx="8.2" cy="2.3" r="0.7" fill="#FFFFFF" />
+          <circle cx="4.1" cy="4.6" r="0.7" fill="#FFFFFF" />
+          <circle cx="6.9" cy="4.6" r="0.7" fill="#FFFFFF" />
+          <circle cx="2.8" cy="6.9" r="0.7" fill="#FFFFFF" />
+          <circle cx="5.5" cy="6.9" r="0.7" fill="#FFFFFF" />
+          <circle cx="8.2" cy="6.9" r="0.7" fill="#FFFFFF" />
+        </>
+      )}
+
+      {resolved === 'ES' && (
+        <>
+          <rect width="24" height="16" fill="#AA151B" />
+          <rect y="4" width="24" height="8" fill="#F1BF00" />
+          <rect x="6" y="5.6" width="2.6" height="4.8" rx="0.8" fill="#AA151B" />
+        </>
+      )}
+
+      {resolved === 'FR' && (
+        <>
+          <rect x="0" width="8" height="16" fill="#002395" />
+          <rect x="8" width="8" height="16" fill="#FFFFFF" />
+          <rect x="16" width="8" height="16" fill="#ED2939" />
+        </>
+      )}
+
+      {resolved === 'ID' && (
+        <>
+          <rect width="24" height="8" fill="#CE1126" />
+          <rect y="8" width="24" height="8" fill="#FFFFFF" />
+        </>
+      )}
+
+      {resolved === 'TH' && (
+        <>
+          <rect width="24" height="16" fill="#A51931" />
+          <rect y="2.7" width="24" height="10.6" fill="#F4F5F8" />
+          <rect y="5.3" width="24" height="5.4" fill="#2D2A4A" />
+        </>
+      )}
+
+      {resolved === 'PH' && (
+        <>
+          <rect width="24" height="8" fill="#0038A8" />
+          <rect y="8" width="24" height="8" fill="#CE1126" />
+          <polygon points="0,0 10.5,8 0,16" fill="#FFFFFF" />
+          <circle cx="4" cy="8" r="1.9" fill="#FCD116" />
+        </>
+      )}
+
+      {resolved === 'UNKNOWN' && (
+        <>
+          <rect width="24" height="16" fill="#1A2233" />
+          <circle cx="12" cy="8" r="5.2" fill="none" stroke="#6EA8FF" strokeWidth="1.2" />
+          <ellipse cx="12" cy="8" rx="2.5" ry="5.2" fill="none" stroke="#6EA8FF" strokeWidth="1" />
+          <line x1="6.8" y1="8" x2="17.2" y2="8" stroke="#6EA8FF" strokeWidth="1" />
+        </>
+      )}
     </svg>
   );
 }
