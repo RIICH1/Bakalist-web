@@ -164,3 +164,123 @@ export async function requestJson<T>(url: string, options: NativeRequestOptions 
     clearTimeout(timer);
   }
 }
+
+function decodeBase64ToBytes(b64: string): Uint8Array {
+  const clean = b64.replace(/\s+/g, '');
+  const binary = atob(clean);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function rawResponseToBytes(data: unknown): Uint8Array {
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  }
+  if (data && typeof data === 'object') {
+    return new TextEncoder().encode(JSON.stringify(data));
+  }
+  if (typeof data === 'string') {
+    const trimmed = data.trimStart();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('<')) {
+      return new TextEncoder().encode(data);
+    }
+    try {
+      const clean = data.replace(/\s+/g, '');
+      if (clean.length > 0 && clean.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(clean)) {
+        return decodeBase64ToBytes(clean);
+      }
+    } catch {
+      // Fall through to UTF-8 text encoding
+    }
+    return new TextEncoder().encode(data);
+  }
+  return new Uint8Array(0);
+}
+
+export async function requestBytes(
+  url: string,
+  options: NativeRequestOptions = {},
+): Promise<Uint8Array> {
+  const method = options.method || 'GET';
+  const timeoutMs = options.timeoutMs ?? 18000;
+  const headers: Record<string, string> = {
+    Accept: 'application/x-protobuf, application/octet-stream, application/json, text/plain, */*',
+    ...options.headers,
+  };
+
+  if (isNativeRuntime()) {
+    const nativeHeaders: Record<string, string> = {
+      'User-Agent':
+        'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+      ...headers,
+    };
+    const res = await CapacitorHttp.request({
+      url,
+      method,
+      headers: nativeHeaders,
+      responseType: 'arraybuffer',
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+    });
+
+    if (res.status < 200 || res.status >= 300) {
+      throw new HttpStatusError(extractMessageFromBody(res.data, res.status, url), res.status);
+    }
+
+    const bytes = rawResponseToBytes(res.data);
+    if (bytes.length === 0) {
+      throw new HttpStatusError(`Respuesta vacía desde ${url}.`, res.status);
+    }
+    const head = new TextDecoder().decode(bytes.subarray(0, 120));
+    if (/<!doctype|<html/i.test(head)) {
+      throw new HttpStatusError(
+        `El repositorio devolvió HTML (HTTP ${res.status}) en lugar de índice (${url}).`,
+        res.status,
+      );
+    }
+    return bytes;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method,
+      headers,
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new HttpStatusError(extractMessageFromBody(text, res.status, url), res.status);
+    }
+
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.length === 0) {
+      throw new HttpStatusError(`Respuesta vacía desde ${url}.`, res.status);
+    }
+    const head = new TextDecoder().decode(bytes.subarray(0, 120));
+    if (/<!doctype|<html/i.test(head)) {
+      throw new HttpStatusError(
+        `El repositorio devolvió HTML (HTTP ${res.status}) en lugar de índice (${url}).`,
+        res.status,
+      );
+    }
+    return bytes;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new HttpStatusError(
+        `Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s) al descargar ${url}.`,
+        408,
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}

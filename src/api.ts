@@ -1,4 +1,9 @@
 import {
+  DEFAULT_KEIYOUSHI_REPO,
+  fetchKeiyoushiCatalogDirect,
+  normalizeKeiyoushiRepoUrl,
+} from './keiyoushiClient';
+import {
   loadOfflinePayload,
   muFetchRankingDirect,
   muFetchReleasesDirect,
@@ -46,7 +51,7 @@ export const DEFAULT_SETTINGS: AccountSettings = {
   syncInterval: 'MANUAL',
   genrePrefs: {},
   keiyoushiRepoEnabled: true,
-  keiyoushiRepoUrl: 'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb',
+  keiyoushiRepoUrl: DEFAULT_KEIYOUSHI_REPO,
   autoUpdateExtensions: true,
   wifiOnly: true,
   extensionLang: 'Todos',
@@ -320,7 +325,9 @@ export function loadSettings(): AccountSettings {
       merged.keiyoushiRepoUrl.endsWith('/index.min.proto') ||
       merged.keiyoushiRepoUrl.endsWith('/index.min.json')
     ) {
-      merged.keiyoushiRepoUrl = DEFAULT_SETTINGS.keiyoushiRepoUrl;
+      merged.keiyoushiRepoUrl = DEFAULT_KEIYOUSHI_REPO;
+    } else {
+      merged.keiyoushiRepoUrl = normalizeKeiyoushiRepoUrl(merged.keiyoushiRepoUrl);
     }
     return merged;
   } catch {
@@ -861,35 +868,11 @@ export async function fetchSourcesCatalog(params: {
   refresh?: boolean;
   enabled?: boolean;
 }): Promise<CatalogResponse> {
-  const qs = new URLSearchParams();
-  if (params.repoUrl) qs.set('repo', params.repoUrl);
-  if (params.lang) qs.set('lang', params.lang);
-  if (params.query) qs.set('q', params.query);
-  if (params.refresh) qs.set('refresh', '1');
-  if (params.enabled === false) qs.set('enabled', '0');
-
-  try {
-    const res = await apiFetch<CatalogResponse>(`/api/sources/catalog?${qs.toString()}`);
-    return {
-      ...res,
-      items: hydrateCatalogIcons(res.items),
-    };
-  } catch {
-    return {
-      items: hydrateCatalogIcons([
-        { id: 'eternalmangas', name: 'EternalMangas', pkg: 'builtin.es.eternalmangas', lang: 'es', baseUrl: 'https://eternalmangas.org', repoOrigin: 'Adaptador integrado', nsfw: 'SFW', adapterSupported: true, adapterKind: 'dedicated' },
-        { id: 'mangasin', name: 'Mangas.in', pkg: 'builtin.es.mangasin', lang: 'es', baseUrl: 'https://m440.in', repoOrigin: 'Adaptador integrado', nsfw: 'SFW', adapterSupported: true, adapterKind: 'dedicated' },
-        { id: 'anzmanga', name: 'AnzManga', pkg: 'builtin.es.anzmanga', lang: 'es', baseUrl: 'https://www.anzmanga25.com', repoOrigin: 'Adaptador integrado', nsfw: 'SFW', adapterSupported: true, adapterKind: 'dedicated' },
-        { id: 'mangapill', name: 'MangaPill', pkg: 'builtin.en.mangapill', lang: 'en', baseUrl: 'https://mangapill.com', repoOrigin: 'Adaptador integrado', nsfw: 'SFW', adapterSupported: true, adapterKind: 'dedicated' },
-        { id: 'weebcentral', name: 'WeebCentral', pkg: 'builtin.en.weebcentral', lang: 'en', baseUrl: 'https://weebcentral.com', repoOrigin: 'Adaptador integrado', nsfw: 'SFW', adapterSupported: true, adapterKind: 'dedicated' },
-      ]),
-      total: 5,
-      fetchedAt: Date.now(),
-      repoUrl: params.repoUrl || DEFAULT_SETTINGS.keiyoushiRepoUrl,
-      offlineFallback: true,
-      warning: 'Sin conexión al servidor de fuentes. Verifica la URL del backend remoto.',
-    };
-  }
+  const res = await fetchKeiyoushiCatalogDirect(params);
+  return {
+    ...res,
+    items: hydrateCatalogIcons(res.items),
+  };
 }
 
 function readExtIconCache(): Record<string, string> {
@@ -1168,7 +1151,7 @@ export async function fetchReaderPages(params: {
       pages: (res.pages ?? []).map((p) => resolveApiUrl(p)),
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Sin conexión con el servidor';
+    const msg = err instanceof Error ? err.message : 'Error de red al obtener páginas de la fuente.';
     return {
       pages: [],
       sourceId: params.sourceId,

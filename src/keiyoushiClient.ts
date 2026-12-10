@@ -1,0 +1,583 @@
+import { HttpStatusError, requestBytes } from './nativeHttp';
+import type { CatalogSourceItem } from './types';
+
+export const DEFAULT_KEIYOUSHI_REPO =
+  'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb';
+
+const KEIYOUSHI_CACHE_KEY = 'bakalist_keiyoushi_catalog_v2';
+const CATALOG_TTL_MS = 15 * 60 * 1000;
+
+interface DedicatedSourceDef {
+  id: string;
+  name: string;
+  lang: 'es' | 'en' | 'all';
+  baseUrl: string;
+  hosts: string[];
+  note: string;
+}
+
+export const BUILTIN_SOURCES: DedicatedSourceDef[] = [
+  {
+    id: 'eternalmangas',
+    name: 'EternalMangas',
+    lang: 'es',
+    baseUrl: 'https://eternalmangas.org',
+    hosts: ['eternalmangas.org'],
+    note: 'Catálogo español completo con capítulos e imágenes directas WebP.',
+  },
+  {
+    id: 'mangasin',
+    name: 'Mangas.in',
+    lang: 'es',
+    baseUrl: 'https://m440.in',
+    hosts: ['m440.in', 'mangas.in', '3344386250058668000'],
+    note: 'Catálogo español myMangaReaderCMS con descifrado automático de capítulos y páginas.',
+  },
+  {
+    id: 'mangadex',
+    name: 'MangaDex',
+    lang: 'all',
+    baseUrl: 'https://mangadex.org',
+    hosts: ['mangadex.org', 'api.mangadex.org', '2499283573021220255'],
+    note: 'Consulta oficial vía API REST de MangaDex (evita bloqueos HTML 403).',
+  },
+  {
+    id: 'anzmanga',
+    name: 'AnzManga',
+    lang: 'es',
+    baseUrl: 'https://www.anzmanga25.com',
+    hosts: ['anzmanga25.com', 'anzmanga.com'],
+    note: 'Manga clásico y actual en español (catálogo myMangaReaderCMS).',
+  },
+  {
+    id: 'visormanga',
+    name: 'VisorManga',
+    lang: 'es',
+    baseUrl: 'https://visormanga.com',
+    hosts: ['visormanga.com'],
+    note: 'Catálogo y capítulos en español (el CDN de páginas puede requerir cabeceras/Cookie).',
+  },
+  {
+    id: 'mangapill',
+    name: 'MangaPill',
+    lang: 'en',
+    baseUrl: 'https://mangapill.com',
+    hosts: ['mangapill.com'],
+    note: 'Catálogo inglés estable con carga directa de páginas.',
+  },
+  {
+    id: 'weebcentral',
+    name: 'WeebCentral',
+    lang: 'en',
+    baseUrl: 'https://weebcentral.com',
+    hosts: ['weebcentral.com'],
+    note: 'Alta calidad en inglés con capítulos completos e imágenes PNG.',
+  },
+];
+
+function faviconUrl(baseUrl: string): string | null {
+  try {
+    const host = new URL(baseUrl).hostname;
+    return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`;
+  } catch {
+    return null;
+  }
+}
+
+function matchDedicatedSource(idOrUrl: string): DedicatedSourceDef | undefined {
+  const needle = idOrUrl.toLowerCase().trim();
+  if (!needle) return undefined;
+  const byId = BUILTIN_SOURCES.find((s) => s.id === needle);
+  if (byId) return byId;
+  return BUILTIN_SOURCES.find((s) => s.hosts.some((h) => needle.includes(h)));
+}
+
+export function buildBuiltinCatalogItems(): CatalogSourceItem[] {
+  return BUILTIN_SOURCES.map((s) => ({
+    id: s.id,
+    name: s.name,
+    pkg: `eu.kanade.tachiyomi.extension.${s.lang}.${s.id}`,
+    lang: s.lang,
+    baseUrl: s.baseUrl,
+    iconUrl: faviconUrl(s.baseUrl),
+    version: 'Web 1.0',
+    nsfw: 'SFW',
+    repoOrigin: 'Adaptador integrado',
+    adapterSupported: true,
+    adapterKind: 'dedicated',
+    note: s.note,
+  }));
+}
+
+export function normalizeKeiyoushiRepoUrl(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return DEFAULT_KEIYOUSHI_REPO;
+
+  // Convert github.com/<owner>/<repo>/raw/<branch>/<path> or /blob/ into raw.githubusercontent.com
+  const ghMatch = trimmed.match(
+    /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/(?:raw|blob)\/([^/]+)\/(.+)$/i,
+  );
+  let normalized = ghMatch
+    ? `https://raw.githubusercontent.com/${ghMatch[1]}/${ghMatch[2]}/${ghMatch[3]}/${ghMatch[4]}`
+    : trimmed;
+
+  if (normalized.endsWith('/index.min.proto')) {
+    normalized = normalized.replace(/\/index\.min\.proto$/, '/index.pb');
+  }
+  return normalized;
+}
+
+function buildCandidateRepoUrls(effectiveRepo: string): string[] {
+  const out = new Set<string>([effectiveRepo]);
+  if (effectiveRepo.endsWith('/index.min.json')) {
+    out.add(effectiveRepo.replace(/\/index\.min\.json$/, '/index.pb'));
+    out.add(effectiveRepo.replace(/\/index\.min\.json$/, '/index.json'));
+  } else if (effectiveRepo.endsWith('/index.pb')) {
+    out.add(effectiveRepo.replace(/\/index\.pb$/, '/index.json'));
+  } else if (effectiveRepo.endsWith('/index.json')) {
+    out.add(effectiveRepo.replace(/\/index\.json$/, '/index.pb'));
+  } else if (effectiveRepo.endsWith('/repo.json')) {
+    out.add(effectiveRepo.replace(/\/repo\.json$/, '/index.pb'));
+    out.add(effectiveRepo.replace(/\/repo\.json$/, '/index.json'));
+  }
+  return Array.from(out);
+}
+
+// ---------------- Pure Uint8Array Protobuf & Gzip Decoder ----------------
+
+const utf8Decoder = new TextDecoder('utf-8');
+
+function readVarintBig(bytes: Uint8Array, pos: number): [bigint, number] {
+  let res = 0n;
+  let shift = 0n;
+  let cursor = pos;
+  while (cursor < bytes.length) {
+    const b = BigInt(bytes[cursor++]);
+    res |= (b & 0x7fn) << shift;
+    if ((b & 0x80n) === 0n) break;
+    shift += 7n;
+    if (shift > 70n) break;
+  }
+  return [res, cursor];
+}
+
+function parseProtoMsg(bytes: Uint8Array): Record<number, Array<bigint | Uint8Array>> {
+  const out: Record<number, Array<bigint | Uint8Array>> = {};
+  let pos = 0;
+  while (pos < bytes.length) {
+    const [tagBig, p1] = readVarintBig(bytes, pos);
+    pos = p1;
+    const tag = Number(tagBig);
+    const field = tag >>> 3;
+    const wire = tag & 7;
+    if (field <= 0) break;
+
+    let val: bigint | Uint8Array;
+    if (wire === 0) {
+      [val, pos] = readVarintBig(bytes, pos);
+    } else if (wire === 2) {
+      const [lenBig, p2] = readVarintBig(bytes, pos);
+      const len = Number(lenBig);
+      pos = p2;
+      if (!Number.isFinite(len) || len < 0 || pos + len > bytes.length) break;
+      val = bytes.subarray(pos, pos + len);
+      pos += len;
+    } else if (wire === 1) {
+      if (pos + 8 > bytes.length) break;
+      val = bytes.subarray(pos, pos + 8);
+      pos += 8;
+    } else if (wire === 5) {
+      if (pos + 4 > bytes.length) break;
+      val = bytes.subarray(pos, pos + 4);
+      pos += 4;
+    } else {
+      break;
+    }
+    if (!out[field]) out[field] = [];
+    out[field].push(val);
+  }
+  return out;
+}
+
+function protoStr(msg: Record<number, Array<bigint | Uint8Array>>, field: number): string {
+  const v = msg[field]?.[0];
+  return v instanceof Uint8Array ? utf8Decoder.decode(v) : '';
+}
+
+async function maybeGunzip(bytes: Uint8Array): Promise<Uint8Array> {
+  if (bytes.length < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) {
+    return bytes;
+  }
+  if (typeof DecompressionStream !== 'undefined') {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const stream = new Blob([copy]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const ab = await new Response(stream).arrayBuffer();
+    return new Uint8Array(ab);
+  }
+  throw new Error('Este entorno no soporta descompresión gzip para index.pb.');
+}
+
+interface RawJsonSource {
+  id?: string | number;
+  name?: string;
+  lang?: string;
+  language?: string;
+  baseUrl?: string;
+  homeUrl?: string;
+}
+
+interface RawJsonExtension {
+  name?: string;
+  pkg?: string;
+  packageName?: string;
+  apk?: string;
+  lang?: string;
+  language?: string;
+  version?: string;
+  versionName?: string;
+  nsfw?: number;
+  hasNSFW?: boolean;
+  contentWarning?: string;
+  iconUrl?: string;
+  icon?: string;
+  resources?: {
+    apkUrl?: string;
+    iconUrl?: string;
+  };
+  sources?: RawJsonSource[];
+}
+
+function extractExtensionsArrayFromJson(parsed: unknown): RawJsonExtension[] {
+  if (Array.isArray(parsed)) return parsed as RawJsonExtension[];
+  if (!parsed || typeof parsed !== 'object') return [];
+  const obj = parsed as {
+    extensionList?: { extensions?: RawJsonExtension[] } | RawJsonExtension[];
+    extensions?: RawJsonExtension[];
+  };
+  if (Array.isArray(obj.extensions)) return obj.extensions;
+  if (Array.isArray(obj.extensionList)) return obj.extensionList;
+  if (obj.extensionList && Array.isArray(obj.extensionList.extensions)) {
+    return obj.extensionList.extensions;
+  }
+  return [];
+}
+
+function mapJsonNsfw(ext: RawJsonExtension): CatalogSourceItem['nsfw'] {
+  if (ext.contentWarning === 'CONTENT_WARNING_NSFW' || ext.hasNSFW === true) return '18+';
+  if (ext.contentWarning === 'CONTENT_WARNING_MIXED') return 'MIXED';
+  if (ext.contentWarning === 'CONTENT_WARNING_SAFE') return 'SFW';
+  if (ext.nsfw === 1 || ext.nsfw === 3) return '18+';
+  if (ext.nsfw === 2) return 'MIXED';
+  return 'SFW';
+}
+
+export async function parseKeiyoushiPayload(
+  bytes: Uint8Array,
+  sourceUrl: string,
+): Promise<{ items: CatalogSourceItem[]; outdatedStub?: boolean }> {
+  const raw = await maybeGunzip(bytes);
+  const headText = utf8Decoder.decode(raw.subarray(0, 64)).trimStart();
+  const looksJson =
+    headText.startsWith('[') || headText.startsWith('{') || sourceUrl.toLowerCase().endsWith('.json');
+
+  const parsedMap = new Map<string, CatalogSourceItem>();
+  for (const b of buildBuiltinCatalogItems()) {
+    parsedMap.set(b.id, b);
+  }
+
+  if (looksJson && (headText.startsWith('[') || headText.startsWith('{'))) {
+    const jsonParsed = JSON.parse(utf8Decoder.decode(raw)) as unknown;
+    const extList = extractExtensionsArrayFromJson(jsonParsed);
+    if (
+      extList.length > 0 &&
+      extList.length <= 3 &&
+      extList.some((e) => (e.name || '').toLowerCase().includes('outdated'))
+    ) {
+      return { items: [], outdatedStub: true };
+    }
+
+    for (const ext of extList) {
+      const nsfwTag = mapJsonNsfw(ext);
+      const pkg = (ext.packageName || ext.pkg || '').trim();
+      const version = (ext.versionName || ext.version || '').trim() || undefined;
+      const extIcon = (ext.resources?.iconUrl || ext.iconUrl || ext.icon || '').trim() || null;
+
+      for (const src of ext.sources ?? []) {
+        const baseUrl = (src.homeUrl || src.baseUrl || '').trim();
+        if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) continue;
+        const sName = (src.name || ext.name || 'Fuente').trim();
+        const lang = (src.language || src.lang || ext.language || ext.lang || 'all').toLowerCase();
+        const matched = matchDedicatedSource(baseUrl) || matchDedicatedSource(sName);
+        const sid = matched?.id ?? String(src.id || `${pkg || sName}:${lang}`).toLowerCase();
+        const resolvedIcon = extIcon || faviconUrl(baseUrl);
+        const existing = parsedMap.get(sid);
+
+        if (existing && matched) {
+          parsedMap.set(sid, {
+            ...existing,
+            iconUrl: resolvedIcon || existing.iconUrl,
+            version: version || existing.version,
+            nsfw: nsfwTag,
+            pkg: pkg || existing.pkg,
+            repoOrigin: 'Keiyoushi + Directo',
+          });
+        } else if (!existing) {
+          parsedMap.set(sid, {
+            id: sid,
+            name: sName,
+            pkg: pkg || sid,
+            lang,
+            baseUrl,
+            iconUrl: resolvedIcon,
+            version,
+            nsfw: nsfwTag,
+            repoOrigin: 'Keiyoushi',
+            adapterSupported: true,
+            adapterKind: matched ? 'dedicated' : 'generic',
+            note: matched?.note,
+          });
+        }
+      }
+    }
+
+    return { items: Array.from(parsedMap.values()) };
+  }
+
+  const root = parseProtoMsg(raw);
+  const first101 = root[101]?.[0];
+  const container = first101 instanceof Uint8Array ? parseProtoMsg(first101) : root;
+  const extBufs = (container[1] ?? []).filter((x): x is Uint8Array => x instanceof Uint8Array);
+
+  for (const eb of extBufs) {
+    const ext = parseProtoMsg(eb);
+    const extName = protoStr(ext, 1);
+    const pkg = protoStr(ext, 2);
+    const metaBuf = ext[3]?.[0];
+    const meta = metaBuf instanceof Uint8Array ? parseProtoMsg(metaBuf) : {};
+    const iconUrl = protoStr(meta, 2) || null;
+    const version = protoStr(ext, 6) || undefined;
+    const nsfwRaw = typeof ext[7]?.[0] === 'bigint' ? Number(ext[7][0]) : 1;
+    const nsfwTag: CatalogSourceItem['nsfw'] =
+      nsfwRaw === 3 ? '18+' : nsfwRaw === 2 ? 'MIXED' : 'SFW';
+
+    const sourceBufs = (ext[8] ?? []).filter((x): x is Uint8Array => x instanceof Uint8Array);
+    for (const sb of sourceBufs) {
+      const s = parseProtoMsg(sb);
+      const rawId = s[1]?.[0];
+      const sName = protoStr(s, 2) || extName || 'Fuente';
+      const lang = (protoStr(s, 3) || 'all').toLowerCase();
+      const baseUrl = protoStr(s, 4).trim();
+      if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) continue;
+      const matched = matchDedicatedSource(baseUrl) || matchDedicatedSource(sName);
+      const idStr =
+        typeof rawId === 'bigint'
+          ? rawId.toString()
+          : `${pkg}:${sName}`;
+      const sid = matched?.id ?? idStr;
+      const resolvedIcon = iconUrl || faviconUrl(baseUrl);
+      const existing = parsedMap.get(sid);
+
+      if (existing && matched) {
+        parsedMap.set(sid, {
+          ...existing,
+          iconUrl: resolvedIcon || existing.iconUrl,
+          version: version || existing.version,
+          nsfw: nsfwTag,
+          pkg: pkg || existing.pkg,
+          repoOrigin: 'Keiyoushi + Directo',
+        });
+      } else if (!existing) {
+        parsedMap.set(sid, {
+          id: sid,
+          name: sName,
+          pkg: pkg || sid,
+          lang,
+          baseUrl,
+          iconUrl: resolvedIcon,
+          version,
+          nsfw: nsfwTag,
+          repoOrigin: 'Keiyoushi',
+          adapterSupported: true,
+          adapterKind: matched ? 'dedicated' : 'generic',
+          note: matched?.note,
+        });
+      }
+    }
+  }
+
+  return { items: Array.from(parsedMap.values()) };
+}
+
+interface StoredKeiyoushiCache {
+  repoUrl: string;
+  fetchedAt: number;
+  items: CatalogSourceItem[];
+}
+
+function readStoredCatalogCache(): StoredKeiyoushiCache | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(KEIYOUSHI_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredKeiyoushiCache>;
+    if (!Array.isArray(parsed.items) || parsed.items.length === 0) return null;
+    return {
+      repoUrl: typeof parsed.repoUrl === 'string' ? parsed.repoUrl : DEFAULT_KEIYOUSHI_REPO,
+      fetchedAt: typeof parsed.fetchedAt === 'number' ? parsed.fetchedAt : 0,
+      items: parsed.items,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredCatalogCache(entry: StoredKeiyoushiCache) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(KEIYOUSHI_CACHE_KEY, JSON.stringify(entry));
+  } catch {
+    // Ignore quota limits
+  }
+}
+
+function formatDownloadFailure(err: unknown): string {
+  if (err instanceof HttpStatusError) {
+    return err.status === 408 ? err.message : `HTTP ${err.status}: ${err.message}`;
+  }
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return 'error de red';
+}
+
+export async function fetchKeiyoushiCatalogDirect(params: {
+  repoUrl?: string;
+  lang?: string;
+  query?: string;
+  refresh?: boolean;
+  enabled?: boolean;
+}): Promise<{
+  items: CatalogSourceItem[];
+  total: number;
+  fetchedAt: number;
+  repoUrl: string;
+  offlineFallback?: boolean;
+  warning?: string;
+}> {
+  const effectiveRepo = normalizeKeiyoushiRepoUrl(params.repoUrl);
+  const builtin = buildBuiltinCatalogItems();
+
+  let allItems: CatalogSourceItem[] = builtin;
+  let fetchedAt = Date.now();
+  let offlineFallback = false;
+  let warning: string | undefined;
+
+  if (params.enabled !== false) {
+    const cached = readStoredCatalogCache();
+    const cacheValid =
+      !params.refresh &&
+      cached &&
+      cached.repoUrl === effectiveRepo &&
+      Date.now() - cached.fetchedAt < CATALOG_TTL_MS;
+
+    if (cacheValid && cached) {
+      allItems = cached.items;
+      fetchedAt = cached.fetchedAt;
+    } else {
+      const candidates = buildCandidateRepoUrls(effectiveRepo);
+      let loadedItems: CatalogSourceItem[] | null = null;
+      let lastErrorMsg = '';
+      let usedFallbackUrl: string | null = null;
+
+      for (const candidateUrl of candidates) {
+        try {
+          const bytes = await requestBytes(candidateUrl, { timeoutMs: 20000 });
+          const parsed = await parseKeiyoushiPayload(bytes, candidateUrl);
+          if (parsed.outdatedStub) {
+            lastErrorMsg = `El índice ${candidateUrl} está marcado como obsoleto.`;
+            continue;
+          }
+          if (parsed.items.length > builtin.length) {
+            loadedItems = parsed.items;
+            if (candidateUrl !== effectiveRepo) {
+              usedFallbackUrl = candidateUrl;
+            }
+            break;
+          }
+          lastErrorMsg = `El índice ${candidateUrl} no contenía extensiones válidas.`;
+        } catch (err) {
+          lastErrorMsg = formatDownloadFailure(err);
+        }
+      }
+
+      if (loadedItems) {
+        allItems = loadedItems;
+        fetchedAt = Date.now();
+        writeStoredCatalogCache({
+          repoUrl: effectiveRepo,
+          fetchedAt,
+          items: loadedItems,
+        });
+        if (usedFallbackUrl) {
+          warning = `El enlace configurado devolvió formato obsoleto; cargado desde ${usedFallbackUrl}.`;
+        }
+      } else {
+        offlineFallback = true;
+        if (cached && cached.items.length > 0) {
+          allItems = cached.items;
+          fetchedAt = cached.fetchedAt;
+          warning = `No se pudo actualizar el repositorio Keiyoushi (${lastErrorMsg || 'sin red'}). Mostrando catálogo en caché local.`;
+        } else {
+          allItems = builtin;
+          warning = `No se pudo descargar el repositorio Keiyoushi (${lastErrorMsg || 'sin red'}). Mostrando fuentes integradas.`;
+        }
+      }
+    }
+  }
+
+  const langFilter = (params.lang || 'Todos').toLowerCase();
+  const q = (params.query || '').trim().toLowerCase();
+
+  const filtered = allItems.filter((item) => {
+    if (langFilter === 'español' || langFilter === 'es') {
+      if (item.lang !== 'es' && item.lang !== 'all') return false;
+    } else if (langFilter === 'english' || langFilter === 'en') {
+      if (item.lang !== 'en' && item.lang !== 'all') return false;
+    }
+    if (q) {
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.baseUrl.toLowerCase().includes(q) ||
+        item.pkg.toLowerCase().includes(q) ||
+        (item.version || '').toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  filtered.sort((a, b) => {
+    if (a.adapterKind !== b.adapterKind) return a.adapterKind === 'dedicated' ? -1 : 1;
+    const aPref =
+      (langFilter === 'español' && a.lang === 'es') ||
+      (langFilter === 'english' && a.lang === 'en')
+        ? 0
+        : 1;
+    const bPref =
+      (langFilter === 'español' && b.lang === 'es') ||
+      (langFilter === 'english' && b.lang === 'en')
+        ? 0
+        : 1;
+    if (aPref !== bPref) return aPref - bPref;
+    return a.name.localeCompare(b.name);
+  });
+
+  return {
+    items: filtered.slice(0, 350),
+    total: filtered.length,
+    fetchedAt,
+    repoUrl: effectiveRepo,
+    offlineFallback,
+    warning,
+  };
+}

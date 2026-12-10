@@ -688,40 +688,83 @@ export async function getKeiyoushiCatalog(options: {
           buf.subarray(0, 20).toString('utf8').trimStart().startsWith('{');
 
         if (isJson) {
-          const jsonData = JSON.parse(buf.toString('utf8')) as Array<{
+          type BackendJsonSource = {
+            name?: string;
+            lang?: string;
+            language?: string;
+            id?: string | number;
+            baseUrl?: string;
+            homeUrl?: string;
+          };
+          type BackendJsonExtension = {
             name?: string;
             pkg?: string;
+            packageName?: string;
             lang?: string;
+            language?: string;
             version?: string;
+            versionName?: string;
             nsfw?: number;
-            sources?: Array<{ name?: string; lang?: string; id?: string | number; baseUrl?: string }>;
-          }>;
-          if (Array.isArray(jsonData) && jsonData.length <= 3 && jsonData.some((e) => (e.name || '').includes('Outdated'))) {
+            hasNSFW?: boolean;
+            contentWarning?: string;
+            iconUrl?: string;
+            icon?: string;
+            resources?: { iconUrl?: string };
+            sources?: BackendJsonSource[];
+          };
+          const parsedJson = JSON.parse(buf.toString('utf8')) as
+            | BackendJsonExtension[]
+            | {
+                extensions?: BackendJsonExtension[];
+                extensionList?: BackendJsonExtension[] | { extensions?: BackendJsonExtension[] };
+              };
+          const jsonData: BackendJsonExtension[] = Array.isArray(parsedJson)
+            ? parsedJson
+            : Array.isArray(parsedJson?.extensions)
+              ? parsedJson.extensions
+              : Array.isArray(parsedJson?.extensionList)
+                ? parsedJson.extensionList
+                : Array.isArray(parsedJson?.extensionList?.extensions)
+                  ? parsedJson.extensionList.extensions
+                  : [];
+          if (jsonData.length > 0 && jsonData.length <= 3 && jsonData.some((e) => (e.name || '').includes('Outdated'))) {
             warning = 'El índice .json heredado está obsoleto; usando index.pb / adaptadores integrados.';
-          } else if (Array.isArray(jsonData)) {
+          } else {
             for (const ext of jsonData) {
-              const nsfwTag: CatalogSourceItem['nsfw'] = ext.nsfw === 1 ? '18+' : 'SFW';
+              const nsfwTag: CatalogSourceItem['nsfw'] =
+                ext.contentWarning === 'CONTENT_WARNING_NSFW' || ext.hasNSFW === true || ext.nsfw === 1 || ext.nsfw === 3
+                  ? '18+'
+                  : ext.contentWarning === 'CONTENT_WARNING_MIXED' || ext.nsfw === 2
+                    ? 'MIXED'
+                    : 'SFW';
+              const pkg = (ext.packageName || ext.pkg || '').trim();
+              const version = (ext.versionName || ext.version || '').trim() || undefined;
+              const extIcon = (ext.resources?.iconUrl || ext.iconUrl || ext.icon || '').trim() || null;
               for (const src of ext.sources ?? []) {
-                const baseUrl = (src.baseUrl ?? '').trim();
+                const baseUrl = (src.homeUrl || src.baseUrl || '').trim();
                 if (!baseUrl) continue;
-                const matched = matchDedicatedSource(baseUrl) || matchDedicatedSource(src.name ?? '');
-                const sid = matched?.id ?? String(src.id || `${ext.pkg}-${src.lang}`).toLowerCase();
+                const sName = (src.name || ext.name || 'Fuente').trim();
+                const lang = (src.language || src.lang || ext.language || ext.lang || 'all').toLowerCase();
+                const matched = matchDedicatedSource(baseUrl) || matchDedicatedSource(sName);
+                const sid = matched?.id ?? String(src.id || `${pkg || sName}-${lang}`).toLowerCase();
                 if (!parsedMap.has(sid)) {
-                  let fallbackIcon: string | null = null;
-                  try {
-                    const host = new URL(baseUrl).hostname;
-                    fallbackIcon = makeProxyImageUrl(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`);
-                  } catch {
-                    fallbackIcon = null;
+                  let resolvedIcon: string | null = extIcon ? makeProxyImageUrl(extIcon, 'https://cdn.jsdelivr.net/') : null;
+                  if (!resolvedIcon) {
+                    try {
+                      const host = new URL(baseUrl).hostname;
+                      resolvedIcon = makeProxyImageUrl(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`);
+                    } catch {
+                      resolvedIcon = null;
+                    }
                   }
                   parsedMap.set(sid, {
                     id: sid,
-                    name: src.name || ext.name || 'Fuente',
-                    pkg: ext.pkg || sid,
-                    lang: (src.lang || ext.lang || 'all').toLowerCase(),
+                    name: sName,
+                    pkg: pkg || sid,
+                    lang,
                     baseUrl,
-                    iconUrl: fallbackIcon,
-                    version: ext.version,
+                    iconUrl: resolvedIcon,
+                    version,
                     nsfw: nsfwTag,
                     repoOrigin: 'Keiyoushi',
                     adapterSupported: true,

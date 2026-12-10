@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { fetchSourcesCatalog } from '../api';
+import { normalizeKeiyoushiRepoUrl } from '../keiyoushiClient';
 import type { AccountSettings, CatalogSourceItem, SourceCustomHeaders } from '../types';
 import { ExtensionIcon } from './Common';
 
@@ -64,11 +65,11 @@ export function SourcesManagerModal({
   const installedIds = useMemo(() => new Set(installedSources.map((s) => s.id)), [installedSources]);
 
   const loadCatalog = useCallback(
-    async (refresh = false) => {
+    async (refresh = false, repoUrlOverride?: string) => {
       setCatalogLoading(true);
       try {
         const res = await fetchSourcesCatalog({
-          repoUrl: settings.keiyoushiRepoUrl,
+          repoUrl: repoUrlOverride ?? settings.keiyoushiRepoUrl,
           lang: settings.extensionLang,
           query: catalogFilter,
           refresh,
@@ -139,7 +140,7 @@ export function SourcesManagerModal({
       loadCatalog(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, settings.extensionLang, settings.keiyoushiRepoUrl, settings.keiyoushiRepoEnabled]);
+  }, [activeTab, settings.extensionLang, settings.keiyoushiRepoUrl, settings.keiyoushiRepoEnabled, catalogFilter]);
 
   function openHeaderEditor(sourceId: string) {
     if (editingHeadersFor === sourceId) {
@@ -166,12 +167,21 @@ export function SourcesManagerModal({
   }
 
   const filteredCatalog = useMemo(() => {
+    const q = catalogFilter.trim().toLowerCase();
     return catalog.filter((src) => {
       if (contentFilter === 'SFW' && src.nsfw === '18+') return false;
       if (contentFilter === 'DIRECT' && src.adapterKind !== 'dedicated') return false;
+      if (q) {
+        return (
+          src.name.toLowerCase().includes(q) ||
+          src.baseUrl.toLowerCase().includes(q) ||
+          src.pkg.toLowerCase().includes(q) ||
+          (src.version || '').toLowerCase().includes(q)
+        );
+      }
       return true;
     });
-  }, [catalog, contentFilter]);
+  }, [catalog, contentFilter, catalogFilter]);
 
   function renderNsfwBadge(nsfw?: CatalogSourceItem['nsfw']) {
     if (nsfw === '18+') {
@@ -442,7 +452,15 @@ export function SourcesManagerModal({
                     />
                     <button
                       type="button"
-                      onClick={() => onUpdateSettings({ ...settings, keiyoushiRepoUrl: repoUrlDraft.trim() })}
+                      onClick={() => {
+                        const nextUrl = normalizeKeiyoushiRepoUrl(repoUrlDraft);
+                        setRepoUrlDraft(nextUrl);
+                        if (nextUrl === settings.keiyoushiRepoUrl) {
+                          loadCatalog(true, nextUrl);
+                        } else {
+                          onUpdateSettings({ ...settings, keiyoushiRepoUrl: nextUrl });
+                        }
+                      }}
                       className="rounded-lg bg-[#2D5BFF] px-3 py-1.5 text-[11px] font-semibold text-white"
                     >
                       Aplicar
