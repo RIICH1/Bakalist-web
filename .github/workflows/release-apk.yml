@@ -59,7 +59,7 @@ jobs:
 
       - name: Preparar proyecto Android con Capacitor
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/app @capacitor/filesystem @capacitor/local-notifications @capacitor-community/file-opener
+          npm install @capacitor/core@^7.6.11 @capacitor/cli@^7.6.11 @capacitor/android@^7.6.11 @capacitor/app@^7.1.2 @capacitor/filesystem@^7.1.9 @capacitor/local-notifications@^7.0.7 @capacitor-community/file-opener@^7.0.1
           if [ ! -d "android" ]; then
             npx cap add android
           fi
