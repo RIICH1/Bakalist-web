@@ -1,11 +1,24 @@
-import { HttpStatusError, requestBytes } from './nativeHttp';
+import { Directory, Filesystem } from '@capacitor/filesystem';
+import { HttpStatusError, isNativeRuntime, requestBytes } from './nativeHttp';
+import { classifySensitiveLabel } from './sensitive';
 import type { CatalogSourceItem } from './types';
 
 export const DEFAULT_KEIYOUSHI_REPO =
   'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb';
 
 const KEIYOUSHI_CACHE_KEY = 'bakalist_keiyoushi_catalog_v2';
+const KNOWN_CACHED_EXTENSIONS_KEY = 'bakalist_cached_extensions_v1';
+const EXT_ICON_CACHE_KEY = 'bakalist_ext_icon_cache';
 const CATALOG_TTL_MS = 15 * 60 * 1000;
+
+export function isSensitiveExtension(
+  src: Pick<CatalogSourceItem, 'nsfw' | 'name' | 'pkg' | 'note'>,
+): boolean {
+  if (src.nsfw === '18+') return true;
+  if (classifySensitiveLabel(src.name) !== null) return true;
+  if (classifySensitiveLabel(src.pkg) !== null) return true;
+  return false;
+}
 
 interface DedicatedSourceDef {
   id: string;
@@ -580,4 +593,269 @@ export async function fetchKeiyoushiCatalogDirect(params: {
     offlineFallback,
     warning,
   };
+}
+
+function readKnownCachedExtensions(): CatalogSourceItem[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(KNOWN_CACHED_EXTENSIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is CatalogSourceItem =>
+        Boolean(item && typeof item === 'object' && typeof (item as CatalogSourceItem).id === 'string'),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function rememberCachedExtension(item: CatalogSourceItem): void {
+  try {
+    if (typeof localStorage === 'undefined' || !item?.id) return;
+    const current = readKnownCachedExtensions().filter((x) => x.id !== item.id);
+    const next = [{ ...item }, ...current].slice(0, 150);
+    localStorage.setItem(KNOWN_CACHED_EXTENSIONS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function readCachedIconKeys(): string[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(EXT_ICON_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return parsed && typeof parsed === 'object' ? Object.keys(parsed) : [];
+  } catch {
+    return [];
+  }
+}
+
+function readLegacyCachedExtensions(): Array<Partial<CatalogSourceItem> & { id?: string; pkg?: string }> {
+  const out: Array<Partial<CatalogSourceItem> & { id?: string; pkg?: string }> = [];
+  if (typeof localStorage === 'undefined') return out;
+  for (const key of ['bakalist_downloaded_extensions', 'keiyoushi_installed_extensions', 'tachiyomi_extensions']) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed) {
+          if (entry && typeof entry === 'object') {
+            out.push(entry as Partial<CatalogSourceItem> & { id?: string; pkg?: string });
+          } else if (typeof entry === 'string' && entry.trim()) {
+            out.push({ pkg: entry.trim(), id: entry.trim() });
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed legacy keys
+    }
+  }
+  return out;
+}
+
+async function scanNativeExtensionFiles(): Promise<string[]> {
+  if (!isNativeRuntime()) return [];
+  const discoveredNames: string[] = [];
+  const dirs = [Directory.Cache, Directory.ExternalCache, Directory.Data];
+  const paths = ['', 'extensions', 'keiyoushi', 'updates'];
+
+  for (const directory of dirs) {
+    for (const relPath of paths) {
+      try {
+        const res = await Filesystem.readdir({ directory, path: relPath });
+        for (const entry of res.files) {
+          const name = entry.name || '';
+          const lower = name.toLowerCase();
+          if (
+            entry.type === 'file' &&
+            lower.endsWith('.apk') &&
+            !lower.startsWith('bakalist')
+          ) {
+            discoveredNames.push(name);
+          }
+        }
+      } catch {
+        // Directory does not exist or not readable
+      }
+    }
+  }
+  return discoveredNames;
+}
+
+function synthesizeFromApkFilename(filename: string): CatalogSourceItem | null {
+  const clean = filename.replace(/\.apk$/i, '').trim();
+  if (!clean) return null;
+  const pkgMatch = clean.match(/(eu\.kanade\.tachiyomi\.extension\.[a-z0-9_.-]+|keiyoushi\.[a-z0-9_.-]+)/i);
+  const pkg = pkgMatch ? pkgMatch[1] : clean;
+  const parts = pkg.split('.');
+  const rawName = parts[parts.length - 1] || clean;
+  const langCandidate = parts.length >= 2 && /^[a-z]{2,3}$/i.test(parts[parts.length - 2])
+    ? parts[parts.length - 2].toLowerCase()
+    : 'all';
+  const prettyName = rawName
+    .replace(/[-_]+/g, ' ')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+  return {
+    id: pkg.toLowerCase(),
+    name: prettyName,
+    pkg,
+    lang: langCandidate,
+    baseUrl: `https://${rawName.toLowerCase()}.org`,
+    repoOrigin: 'APK detectado en almacenamiento',
+    nsfw: 'SFW',
+    adapterSupported: true,
+    adapterKind: 'generic',
+    note: `Detectado localmente (${filename})`,
+  };
+}
+
+export interface DetectedExtensionsResult {
+  items: CatalogSourceItem[];
+  fromStorageCount: number;
+}
+
+export async function detectCachedAndInstalledExtensions(params: {
+  activeInstalled: CatalogSourceItem[];
+  catalogItems?: CatalogSourceItem[];
+  sourceHeaders?: Record<string, unknown>;
+  preferredSourceId?: string;
+  allowSensitive: boolean;
+  includeCatalogCacheFallback?: boolean;
+}): Promise<DetectedExtensionsResult> {
+  const activeIds = new Set(params.activeInstalled.map((s) => s.id.toLowerCase()));
+  const activePkgs = new Set(
+    params.activeInstalled.map((s) => s.pkg.toLowerCase()).filter(Boolean),
+  );
+
+  const catalogById = new Map<string, CatalogSourceItem>();
+  const catalogByPkg = new Map<string, CatalogSourceItem>();
+
+  const registerCatalog = (list: CatalogSourceItem[]) => {
+    for (const item of list) {
+      if (!item?.id) continue;
+      if (!catalogById.has(item.id.toLowerCase())) {
+        catalogById.set(item.id.toLowerCase(), item);
+      }
+      if (item.pkg && !catalogByPkg.has(item.pkg.toLowerCase())) {
+        catalogByPkg.set(item.pkg.toLowerCase(), item);
+      }
+    }
+  };
+
+  registerCatalog(buildBuiltinCatalogItems());
+  const cachedCatalog = readStoredCatalogCache();
+  if (cachedCatalog?.items) registerCatalog(cachedCatalog.items);
+  if (params.catalogItems) registerCatalog(params.catalogItems);
+
+  const detectedMap = new Map<string, CatalogSourceItem>();
+  const addCandidate = (item: CatalogSourceItem | undefined | null) => {
+    if (!item || !item.id) return;
+    if (!params.allowSensitive && isSensitiveExtension(item)) return;
+    const idKey = item.id.toLowerCase();
+    const pkgKey = (item.pkg || '').toLowerCase();
+    if (activeIds.has(idKey) || (pkgKey && activePkgs.has(pkgKey))) return;
+    if (!detectedMap.has(idKey)) {
+      detectedMap.set(idKey, item);
+    }
+  };
+
+  // 1. Extensions previously cached/downloaded in persistent app history
+  for (const known of readKnownCachedExtensions()) {
+    const resolved = catalogById.get(known.id.toLowerCase()) || known;
+    addCandidate({
+      ...resolved,
+      repoOrigin: resolved.repoOrigin || 'Guardada en caché local',
+    });
+  }
+
+  // 2. Cached icons, custom headers, or previous preferred source
+  const referencedIds = new Set<string>(readCachedIconKeys());
+  if (params.sourceHeaders) {
+    for (const key of Object.keys(params.sourceHeaders)) {
+      referencedIds.add(key);
+    }
+  }
+  if (params.preferredSourceId) {
+    referencedIds.add(params.preferredSourceId);
+  }
+  for (const refId of referencedIds) {
+    const match = catalogById.get(refId.toLowerCase()) || catalogByPkg.get(refId.toLowerCase());
+    if (match) {
+      addCandidate({
+        ...match,
+        repoOrigin: match.repoOrigin || 'Detectada en caché local',
+      });
+    }
+  }
+
+  // 3. Legacy extension keys
+  for (const legacy of readLegacyCachedExtensions()) {
+    const match =
+      (legacy.id && catalogById.get(legacy.id.toLowerCase())) ||
+      (legacy.pkg && catalogByPkg.get(legacy.pkg.toLowerCase()));
+    if (match) {
+      addCandidate(match);
+    } else if (legacy.id && legacy.name && legacy.baseUrl) {
+      addCandidate({
+        id: legacy.id,
+        name: legacy.name,
+        pkg: legacy.pkg || legacy.id,
+        lang: (legacy.lang || 'all').toLowerCase(),
+        baseUrl: legacy.baseUrl,
+        iconUrl: legacy.iconUrl || null,
+        version: legacy.version,
+        nsfw: legacy.nsfw || 'SFW',
+        repoOrigin: 'Almacenamiento local',
+        adapterSupported: true,
+        adapterKind: legacy.adapterKind || 'generic',
+      });
+    }
+  }
+
+  // 4. Native Android APK files in app cache/files folders
+  const apkFiles = await scanNativeExtensionFiles();
+  for (const filename of apkFiles) {
+    const lowerFile = filename.toLowerCase();
+    let matched: CatalogSourceItem | undefined;
+    for (const [pkg, item] of catalogByPkg.entries()) {
+      if (pkg && lowerFile.includes(pkg)) {
+        matched = item;
+        break;
+      }
+    }
+    if (!matched) {
+      matched = synthesizeFromApkFilename(filename) ?? undefined;
+    }
+    if (matched) {
+      addCandidate({
+        ...matched,
+        repoOrigin: 'APK en caché local',
+      });
+    }
+  }
+
+  const fromStorageCount = detectedMap.size;
+
+  // 5. When manually triggered ("Detectar instaladas"), also surface cached ready-to-use extensions if none were flagged yet
+  if (params.includeCatalogCacheFallback && detectedMap.size === 0) {
+    const fallbackPool = [
+      ...(cachedCatalog?.items ?? []),
+      ...buildBuiltinCatalogItems(),
+    ].filter((item) => item.adapterKind === 'dedicated');
+    for (const item of fallbackPool) {
+      addCandidate({
+        ...item,
+        repoOrigin: item.repoOrigin || 'Catálogo en caché',
+      });
+    }
+  }
+
+  const items = Array.from(detectedMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+  return { items, fromStorageCount };
 }

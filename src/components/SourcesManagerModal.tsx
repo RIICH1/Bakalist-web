@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   Download,
+  FolderSearch,
   Globe,
   KeyRound,
   Pin,
@@ -14,16 +15,28 @@ import {
   X,
 } from 'lucide-react';
 import { fetchSourcesCatalog } from '../api';
-import { normalizeKeiyoushiRepoUrl } from '../keiyoushiClient';
-import type { AccountSettings, CatalogSourceItem, SourceCustomHeaders } from '../types';
+import {
+  detectCachedAndInstalledExtensions,
+  isSensitiveExtension,
+  normalizeKeiyoushiRepoUrl,
+} from '../keiyoushiClient';
+import { resolveEffectiveSensitivePolicy } from '../sensitive';
+import type {
+  AccountSettings,
+  CatalogSourceItem,
+  SourceCustomHeaders,
+  UserProfile,
+} from '../types';
 import { ExtensionIcon } from './Common';
 
 export function SourcesManagerModal({
   installedSources,
   settings,
+  user,
   initialTab = 'installed',
   onClose,
   onInstall,
+  onInstallBatch,
   onUninstall,
   onTogglePin,
   onUpdateInstalled,
@@ -32,9 +45,11 @@ export function SourcesManagerModal({
 }: {
   installedSources: CatalogSourceItem[];
   settings: AccountSettings;
+  user?: UserProfile | null;
   initialTab?: 'installed' | 'catalog';
   onClose: () => void;
   onInstall: (src: CatalogSourceItem) => void;
+  onInstallBatch?: (items: CatalogSourceItem[]) => void;
   onUninstall: (sourceId: string) => void;
   onTogglePin?: (sourceId: string) => void;
   onUpdateInstalled: (items: CatalogSourceItem[]) => void;
@@ -53,6 +68,19 @@ export function SourcesManagerModal({
 
   const [editingHeadersFor, setEditingHeadersFor] = useState<string | null>(null);
   const [headerDraft, setHeaderDraft] = useState<SourceCustomHeaders>({});
+
+  const [detectedPending, setDetectedPending] = useState<CatalogSourceItem[]>([]);
+  const [detectingExtensions, setDetectingExtensions] = useState(false);
+  const [detectFeedback, setDetectFeedback] = useState<string | null>(null);
+  const [confirmQueue, setConfirmQueue] = useState<CatalogSourceItem[] | null>(null);
+  const [selectedConfirmIds, setSelectedConfirmIds] = useState<Set<string>>(new Set());
+  const [confirmOrigin, setConfirmOrigin] = useState<'detected' | 'catalog'>('detected');
+
+  const sensitivePolicy = useMemo(
+    () => resolveEffectiveSensitivePolicy(user, settings),
+    [user, settings],
+  );
+  const allowSensitive = !sensitivePolicy.mustBlockAllSensitive;
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -166,9 +194,108 @@ export function SourcesManagerModal({
     setEditingHeadersFor(null);
   }
 
+  const openConfirmDialog = useCallback(
+    (items: CatalogSourceItem[], origin: 'detected' | 'catalog') => {
+      const safeItems = allowSensitive
+        ? items
+        : items.filter((item) => !isSensitiveExtension(item));
+      if (safeItems.length === 0) return;
+      setConfirmOrigin(origin);
+      setConfirmQueue(safeItems);
+      setSelectedConfirmIds(new Set(safeItems.map((item) => item.id)));
+      setDetectFeedback(null);
+    },
+    [allowSensitive],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    detectCachedAndInstalledExtensions({
+      activeInstalled: installedSources,
+      catalogItems: catalog,
+      sourceHeaders: settings.sourceHeaders,
+      preferredSourceId: settings.preferredSourceId,
+      allowSensitive,
+      includeCatalogCacheFallback: false,
+    }).then((res) => {
+      if (!cancelled) {
+        setDetectedPending(res.items);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    installedSources,
+    catalog,
+    settings.sourceHeaders,
+    settings.preferredSourceId,
+    allowSensitive,
+  ]);
+
+  async function handleDetectInstalled() {
+    setDetectingExtensions(true);
+    setDetectFeedback(null);
+    try {
+      const res = await detectCachedAndInstalledExtensions({
+        activeInstalled: installedSources,
+        catalogItems: catalog,
+        sourceHeaders: settings.sourceHeaders,
+        preferredSourceId: settings.preferredSourceId,
+        allowSensitive,
+        includeCatalogCacheFallback: true,
+      });
+      if (res.items.length === 0) {
+        setDetectFeedback(
+          'No se detectaron extensiones descargadas o en caché pendientes de agregar.',
+        );
+      } else {
+        openConfirmDialog(res.items, 'detected');
+      }
+    } finally {
+      setDetectingExtensions(false);
+    }
+  }
+
+  function toggleConfirmSelection(id: string) {
+    setSelectedConfirmIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
+  function handleConfirmAdd() {
+    if (!confirmQueue) return;
+    const chosen = confirmQueue.filter(
+      (item) =>
+        selectedConfirmIds.has(item.id) && (allowSensitive || !isSensitiveExtension(item)),
+    );
+    if (chosen.length === 0) {
+      setConfirmQueue(null);
+      return;
+    }
+    if (onInstallBatch) {
+      onInstallBatch(chosen);
+    } else {
+      for (const item of chosen) {
+        onInstall(item);
+      }
+    }
+    const chosenIds = new Set(chosen.map((item) => item.id));
+    setDetectedPending((prev) => prev.filter((item) => !chosenIds.has(item.id)));
+    setConfirmQueue(null);
+    setSelectedConfirmIds(new Set());
+  }
+
   const filteredCatalog = useMemo(() => {
     const q = catalogFilter.trim().toLowerCase();
     return catalog.filter((src) => {
+      if (!allowSensitive && isSensitiveExtension(src)) return false;
       if (contentFilter === 'SFW' && src.nsfw === '18+') return false;
       if (contentFilter === 'DIRECT' && src.adapterKind !== 'dedicated') return false;
       if (q) {
@@ -181,7 +308,7 @@ export function SourcesManagerModal({
       }
       return true;
     });
-  }, [catalog, contentFilter, catalogFilter]);
+  }, [catalog, contentFilter, catalogFilter, allowSensitive]);
 
   function renderNsfwBadge(nsfw?: CatalogSourceItem['nsfw']) {
     if (nsfw === '18+') {
@@ -242,11 +369,52 @@ export function SourcesManagerModal({
           </button>
         </div>
 
+        {(detectedPending.length > 0 || detectFeedback) && (
+          <div className="space-y-2 border-b border-white/[0.06] bg-[#0B0F1A]/40 px-4 py-2.5 text-xs">
+            {detectedPending.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#2D5BFF]/35 bg-[#2D5BFF]/10 px-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <p className="font-semibold text-white">
+                    {detectedPending.length}{' '}
+                    {detectedPending.length === 1
+                      ? 'extensión guardada detectada en caché'
+                      : 'extensiones guardadas detectadas en caché'}
+                  </p>
+                  <p className="truncate text-[11px] text-[#A3AFC4]">
+                    Revisa y confirma cuáles deseas añadir a tus fuentes activas.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openConfirmDialog(detectedPending, 'detected')}
+                  className="shrink-0 rounded-lg bg-[#2D5BFF] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#1E46D9]"
+                >
+                  Revisar y agregar
+                </button>
+              </div>
+            )}
+            {detectFeedback && (
+              <div className="rounded-xl border border-white/[0.06] bg-[#0B0F1A] px-3 py-2 text-[11px] text-[#8A93A6]">
+                {detectFeedback}
+              </div>
+            )}
+          </div>
+        )}
+
         {activeTab === 'installed' ? (
           <div className="flex-1 space-y-2.5 overflow-y-auto p-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-[#0B0F1A] px-3 py-2 text-[11px] text-[#8A93A6]">
               <span>Solo las extensiones instaladas aquí se usan para buscar y leer capítulos.</span>
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleDetectInstalled}
+                  disabled={detectingExtensions}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#1A2233] px-2.5 py-1 font-semibold text-[#C7D0E0] hover:text-white disabled:opacity-50"
+                >
+                  <FolderSearch className="h-3 w-3 text-[#6EA8FF]" />
+                  {detectingExtensions ? 'Buscando...' : 'Detectar instaladas'}
+                </button>
                 {onOpenGlobalSearch && installedSources.length > 0 && (
                   <button
                     type="button"
@@ -511,9 +679,18 @@ export function SourcesManagerModal({
                 className="rounded-lg border border-white/10 bg-[#0B0F1A] px-2.5 py-1.5 text-xs font-medium text-white"
               >
                 <option value="ALL">Todas</option>
-                <option value="SFW">Sin 18+</option>
+                {allowSensitive && <option value="SFW">Sin 18+</option>}
                 <option value="DIRECT">Solo Directas</option>
               </select>
+              <button
+                type="button"
+                onClick={handleDetectInstalled}
+                disabled={detectingExtensions}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#0B0F1A] px-3 py-1.5 font-semibold text-[#C7D0E0] hover:text-white disabled:opacity-50"
+              >
+                <FolderSearch className="h-3.5 w-3.5 text-[#6EA8FF]" />
+                Detectar
+              </button>
               <button
                 type="button"
                 onClick={() => loadCatalog(true)}
@@ -579,7 +756,9 @@ export function SourcesManagerModal({
                       </div>
                       <button
                         type="button"
-                        onClick={() => (isInstalled ? onUninstall(src.id) : onInstall(src))}
+                        onClick={() =>
+                          isInstalled ? onUninstall(src.id) : openConfirmDialog([src], 'catalog')
+                        }
                         className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-bold transition ${
                           isInstalled
                             ? 'bg-[#00D68F]/15 text-[#00D68F] hover:bg-[#EF4444]/15 hover:text-[#F87171]'
@@ -606,6 +785,117 @@ export function SourcesManagerModal({
           </div>
         )}
       </div>
+
+      {confirmQueue && (
+        <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/80 sm:items-center sm:p-4">
+          <div className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-t-2xl border border-white/10 bg-[#1A2233] sm:rounded-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
+              <div>
+                <h4 className="text-sm font-bold text-white">
+                  {confirmOrigin === 'detected'
+                    ? 'Extensiones detectadas en caché / almacenamiento'
+                    : 'Confirmar extensión a agregar'}
+                </h4>
+                <p className="mt-0.5 text-[11px] text-[#8A93A6]">
+                  Selecciona las extensiones que quieres activar en tus fuentes de BakaList.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmQueue(null)}
+                className="rounded-lg p-1 text-[#8A93A6] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between border-b border-white/[0.06] bg-[#0B0F1A]/60 px-5 py-2 text-[11px]">
+              <span className="text-[#8A93A6]">
+                {selectedConfirmIds.size} de {confirmQueue.length} seleccionadas
+              </span>
+              {confirmQueue.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedConfirmIds.size === confirmQueue.length) {
+                      setSelectedConfirmIds(new Set());
+                    } else {
+                      setSelectedConfirmIds(new Set(confirmQueue.map((item) => item.id)));
+                    }
+                  }}
+                  className="font-semibold text-[#6EA8FF] hover:underline"
+                >
+                  {selectedConfirmIds.size === confirmQueue.length
+                    ? 'Deseleccionar todas'
+                    : 'Seleccionar todas'}
+                </button>
+              )}
+            </div>
+
+            <div className="flex-1 space-y-2 overflow-y-auto p-4 text-xs">
+              {confirmQueue.map((item) => {
+                const checked = selectedConfirmIds.has(item.id);
+                return (
+                  <label
+                    key={item.id}
+                    className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${
+                      checked
+                        ? 'border-[#2D5BFF]/60 bg-[#0B0F1A]'
+                        : 'border-white/[0.06] bg-[#0B0F1A]/60 opacity-75'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleConfirmSelection(item.id)}
+                      className="mt-1 h-4 w-4 shrink-0 accent-[#2D5BFF]"
+                    />
+                    <ExtensionIcon iconUrl={item.iconUrl} name={item.name} sourceId={item.id} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-bold text-white">{item.name}</span>
+                        <span className="rounded bg-[#1A2233] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#6EA8FF]">
+                          {item.lang}
+                        </span>
+                        {item.version && (
+                          <span className="rounded bg-[#1A2233] px-1.5 py-0.5 text-[10px] text-[#B8C0D2]">
+                            v{item.version}
+                          </span>
+                        )}
+                        {allowSensitive && renderNsfwBadge(item.nsfw)}
+                      </div>
+                      <p className="mt-1 truncate font-mono text-[10px] text-[#8A93A6]">
+                        {item.pkg || item.id}
+                      </p>
+                      <p className="mt-0.5 truncate text-[10px] text-[#6EA8FF]/80">
+                        {item.repoOrigin || 'Keiyoushi'} · {item.baseUrl}
+                      </p>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-white/[0.06] px-5 py-3.5">
+              <button
+                type="button"
+                onClick={() => setConfirmQueue(null)}
+                className="rounded-xl bg-[#0B0F1A] px-4 py-2 text-xs font-semibold text-[#C7D0E0] hover:text-white"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={selectedConfirmIds.size === 0}
+                onClick={handleConfirmAdd}
+                className="rounded-xl bg-[#2D5BFF] px-4 py-2 text-xs font-bold text-white hover:bg-[#1E46D9] disabled:opacity-45"
+              >
+                Confirmar y agregar ({selectedConfirmIds.size})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -505,7 +505,7 @@ export function AccountScreen({
                   ) : (
                     <a
                       href={safeExternalUrl(releaseCheck.downloadUrl)}
-                      target="_blank"
+                      download={releaseCheck.assetName || 'BakaList-web.apk'}
                       rel="noopener noreferrer"
                       className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#2D5BFF] py-2.5 text-xs font-bold text-white hover:bg-[#254CE0]"
                     >

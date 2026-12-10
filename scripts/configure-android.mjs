@@ -28,17 +28,52 @@ if (fs.existsSync(capacitorConfigPath)) {
 
 const rawTag = (process.argv[2] || process.env.VITE_APP_VERSION || '1.0.0').trim();
 const versionMatch = rawTag.match(/(\d+(?:\.\d+)*)/);
-const versionName = (versionMatch ? versionMatch[1] : rawTag.replace(/^v/i, '') || '1.0.0').trim();
+const cleanRawTag = rawTag.replace(/^v/i, '').trim();
+const versionName = (cleanRawTag || (versionMatch ? versionMatch[1] : '1.0.0')).trim();
 
-const versionCodeArg = Number.parseInt(
+const VERSION_CODE_BASE = 1_000_000;
+const parts = (versionMatch ? versionMatch[1] : '1.0.0')
+  .split('.')
+  .map((n) => Number.parseInt(n, 10) || 0);
+const semverNumericCode = (parts[0] || 1) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0);
+
+function readExistingVersionCode() {
+  let maxExisting = 0;
+  for (const gradleName of ['build.gradle', 'build.gradle.kts']) {
+    const p = path.join(androidDir, 'app', gradleName);
+    if (!fs.existsSync(p)) continue;
+    const content = fs.readFileSync(p, 'utf8');
+    const match = content.match(/versionCode\s*=?\s*(\d+)/);
+    if (match) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed > maxExisting) {
+        maxExisting = parsed;
+      }
+    }
+  }
+  return maxExisting;
+}
+
+const existingVersionCode = readExistingVersionCode();
+const explicitBuildArg = Number.parseInt(
   process.argv[3] || process.env.GITHUB_RUN_NUMBER || process.env.VITE_APP_BUILD || '',
   10,
 );
-let versionCode = Number.isFinite(versionCodeArg) && versionCodeArg > 0 ? versionCodeArg : 0;
-if (!versionCode) {
-  const parts = versionName.split('.').map((n) => Number.parseInt(n, 10) || 0);
-  versionCode = (parts[0] || 1) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0);
-  if (versionCode <= 0) versionCode = 1;
+
+let versionCode;
+if (Number.isFinite(explicitBuildArg) && explicitBuildArg > 0) {
+  const buildBackedCode =
+    explicitBuildArg >= VERSION_CODE_BASE ? explicitBuildArg : VERSION_CODE_BASE + explicitBuildArg;
+  versionCode = Math.max(
+    buildBackedCode,
+    semverNumericCode,
+    existingVersionCode >= VERSION_CODE_BASE ? existingVersionCode + 1 : 0,
+  );
+} else {
+  versionCode = Math.max(
+    VERSION_CODE_BASE + semverNumericCode,
+    existingVersionCode > 1 ? existingVersionCode + 1 : 1,
+  );
 }
 
 // 1. Ensure root android/build.gradle defines kotlin_version and kotlin-gradle-plugin
@@ -189,6 +224,8 @@ for (const gradleName of ['build.gradle', 'build.gradle.kts']) {
                 storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
                 keyAlias System.getenv("ANDROID_KEY_ALIAS")
                 keyPassword(System.getenv("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD"))
+                enableV1Signing true
+                enableV2Signing true
             }
         }
     }`;
@@ -213,6 +250,8 @@ for (const gradleName of ['build.gradle', 'build.gradle.kts']) {
                 storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS")
                 keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                enableV1Signing = true
+                enableV2Signing = true
             }
         }
     }`;

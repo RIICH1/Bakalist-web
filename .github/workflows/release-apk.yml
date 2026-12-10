@@ -26,10 +26,12 @@ jobs:
             TAG="v1.0.${{ github.run_number }}"
           fi
           CLEAN_VER="${TAG#v}"
+          VERSION_CODE=$((1000000 + ${{ github.run_number }}))
           BUILD_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
           echo "build=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
 
       - name: Configurar Node.js
@@ -46,7 +48,7 @@ jobs:
       - name: Instalar dependencias y compilar web
         env:
           VITE_APP_VERSION: ${{ steps.meta.outputs.version }}
-          VITE_APP_BUILD: ${{ steps.meta.outputs.build }}
+          VITE_APP_BUILD: ${{ steps.meta.outputs.version_code }}
           VITE_APP_BUILD_DATE: ${{ steps.meta.outputs.build_date }}
           VITE_GITHUB_REPO: RIICH1/Bakalist-web
         run: |
@@ -82,6 +84,8 @@ jobs:
         with:
           path: ~/.android/debug.keystore
           key: android-debug-keystore-${{ github.repository }}-v1
+          restore-keys: |
+            android-debug-keystore-${{ github.repository }}-
 
       - name: Preparar proyecto Android con Capacitor
         env:
@@ -92,7 +96,7 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
-          node scripts/configure-android.mjs "${{ steps.meta.outputs.tag }}" "${{ steps.meta.outputs.build }}"
+          node scripts/configure-android.mjs "${{ steps.meta.outputs.tag }}" "${{ steps.meta.outputs.version_code }}"
 
       - name: Compilar APK firmado
         env:
@@ -126,6 +130,8 @@ jobs:
             BADGING="$("$AAPT2_BIN" dump badging BakaList-web.apk | grep -E '^package:' || true)"
             echo "$BADGING"
             echo "$BADGING" | grep -q "name='com.riichi.bakalist.web'"
+            echo "$BADGING" | grep -q "versionCode='${{ steps.meta.outputs.version_code }}'"
+            echo "$BADGING" | grep -q "versionName='${{ steps.meta.outputs.version }}'"
           fi
           if [ -n "$APKSIGNER_BIN" ]; then
             "$APKSIGNER_BIN" verify --print-certs BakaList-web.apk

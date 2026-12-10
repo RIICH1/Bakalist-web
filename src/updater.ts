@@ -311,7 +311,7 @@ export async function autoCleanupResidualApksOnStartup(): Promise<number> {
           for (const entry of listing.files) {
             if (entry.type === 'file' && entry.name.toLowerCase().endsWith('.apk')) {
               const ageMs = now - (entry.mtime || 0);
-              if (!entry.mtime || ageMs > 6 * 3600_000) {
+              if (!entry.mtime || ageMs > 2 * 3600_000) {
                 await Filesystem.deleteFile({
                   directory: dir,
                   path: `${UPDATES_SUBDIR}/${entry.name}`,
@@ -329,7 +329,7 @@ export async function autoCleanupResidualApksOnStartup(): Promise<number> {
 
     const parsed = JSON.parse(rawMeta) as { version?: string; downloadedAt?: number };
     const installed = await getInstalledAppMeta();
-    const expired = parsed.downloadedAt ? Date.now() - parsed.downloadedAt > 12 * 3600_000 : true;
+    const expired = parsed.downloadedAt ? Date.now() - parsed.downloadedAt > 6 * 3600_000 : true;
     const alreadyApplied = parsed.version
       ? compareVersions(installed.version, parsed.version) >= 0
       : false;
@@ -342,6 +342,50 @@ export async function autoCleanupResidualApksOnStartup(): Promise<number> {
     // Non-fatal startup cleanup
   }
   return 0;
+}
+
+function formatUpdaterError(err: unknown, phase: 'download' | 'install'): string {
+  const rawMsg =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+        ? err
+        : 'Error inesperado durante la actualización.';
+  const lower = rawMsg.toLowerCase();
+
+  if (phase === 'install') {
+    if (
+      lower.includes('unknown') ||
+      lower.includes('permission') ||
+      lower.includes('request_install_packages') ||
+      lower.includes('install_packages') ||
+      lower.includes('securityexception') ||
+      lower.includes('denied') ||
+      lower.includes('desconocid')
+    ) {
+      return 'Falta el permiso "Instalar aplicaciones desconocidas". Actívalo para BakaList-web en Ajustes de Android y vuelve a pulsar Descargar actualización.';
+    }
+    if (
+      lower.includes('conflict') ||
+      lower.includes('incompatible') ||
+      lower.includes('signature') ||
+      lower.includes('downgrade')
+    ) {
+      return 'Conflicto de paquete al instalar: la compilación previa tiene una firma o versionCode incompatible.';
+    }
+    if (lower.includes('activity') || lower.includes('no application') || lower.includes('not found')) {
+      return 'No se pudo abrir el instalador nativo de Android para el archivo APK.';
+    }
+    return `No se pudo iniciar el instalador de Android (${rawMsg}). Verifica el permiso "Instalar aplicaciones desconocidas".`;
+  }
+
+  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('abort')) {
+    return 'Tiempo de espera agotado al descargar el APK desde GitHub. Revisa tu conexión e inténtalo de nuevo.';
+  }
+  if (lower.includes('unable to resolve host') || lower.includes('failed to connect') || lower.includes('network')) {
+    return 'Sin conexión de red al descargar el APK desde GitHub Releases.';
+  }
+  return `No se pudo descargar el APK (${rawMsg}).`;
 }
 
 export async function downloadAndLaunchApkInstaller(params: {
@@ -401,14 +445,17 @@ export async function downloadAndLaunchApkInstaller(params: {
       connectTimeout: 20000,
       readTimeout: 120000,
     });
+  } catch (err) {
+    void cleanupResidualApks();
+    throw new Error(formatUpdaterError(err, 'download'));
   } finally {
-    await handle.remove();
+    await handle.remove().catch(() => undefined);
   }
 
-  const stat = await Filesystem.stat({ directory: Directory.Cache, path: relPath });
+  const stat = await Filesystem.stat({ directory: Directory.Cache, path: relPath }).catch(() => null);
   if (!stat || stat.size < 100_000) {
-    await cleanupResidualApks();
-    throw new Error('El archivo descargado no parece un APK válido.');
+    void cleanupResidualApks();
+    throw new Error('El archivo descargado no parece un APK válido o quedó incompleto.');
   }
 
   const uriRes = await Filesystem.getUri({
@@ -423,11 +470,15 @@ export async function downloadAndLaunchApkInstaller(params: {
 
   onProgress?.(100, 'Abriendo instalador de Android...');
 
-  await FileOpener.open({
-    filePath: uriRes.uri,
-    contentType: 'application/vnd.android.package-archive',
-    openWithDefault: true,
-  });
+  try {
+    await FileOpener.open({
+      filePath: uriRes.uri,
+      contentType: 'application/vnd.android.package-archive',
+      openWithDefault: true,
+    });
+  } catch (err) {
+    throw new Error(formatUpdaterError(err, 'install'));
+  }
 
   return { filePath: uriRes.uri };
 }

@@ -21,6 +21,7 @@ import {
   updateEntryRemote,
   verifySession,
 } from './api';
+import { isSensitiveExtension, rememberCachedExtension } from './keiyoushiClient';
 import { isNativeRuntime } from './nativeHttp';
 import { getOriginFlag } from './origin';
 import { calculatePlayerDamage } from './rpg';
@@ -577,33 +578,59 @@ export function App() {
     saveInstalledSources(items);
   }, []);
 
-  const handleInstallSource = useCallback(
-    (src: CatalogSourceItem) => {
-      const entry: CatalogSourceItem = { ...src, installedAt: Date.now() };
+  const handleInstallSourcesBatch = useCallback(
+    (items: CatalogSourceItem[]) => {
+      const allowed = sensitivePolicy.mustBlockAllSensitive
+        ? items.filter((item) => !isSensitiveExtension(item))
+        : items;
+      if (allowed.length === 0) return;
+
+      const now = Date.now();
+      const entries = allowed.map((src) => {
+        const entry: CatalogSourceItem = { ...src, installedAt: now };
+        rememberCachedExtension(entry);
+        return entry;
+      });
+
       setInstalledSources((prev) => {
-        const filtered = prev.filter((item) => item.id !== src.id);
-        const next = [entry, ...filtered];
+        const incomingIds = new Set(entries.map((e) => e.id));
+        const filtered = prev.filter((item) => !incomingIds.has(item.id));
+        const next = [...entries, ...filtered];
         saveInstalledSources(next);
         return next;
       });
 
       if (!settings.preferredSourceId || !installedSources.some((item) => item.id === settings.preferredSourceId)) {
-        handleUpdateSettings({ ...settings, preferredSourceId: src.id });
+        handleUpdateSettings({ ...settings, preferredSourceId: entries[0].id });
       }
-      showToast(`Extensión instalada: ${src.name}`);
+      showToast(
+        entries.length === 1
+          ? `Extensión instalada: ${entries[0].name}`
+          : `${entries.length} extensiones agregadas a tus fuentes`,
+      );
 
-      if (src.iconUrl) {
+      for (const src of entries) {
+        if (!src.iconUrl) continue;
         cacheExtensionIcon(src.id, src.iconUrl).then((cachedDataUrl) => {
           if (!cachedDataUrl || cachedDataUrl === src.iconUrl) return;
           setInstalledSources((prev) => {
-            const next = prev.map((item) => (item.id === src.id ? { ...item, iconUrl: cachedDataUrl } : item));
+            const next = prev.map((item) =>
+              item.id === src.id ? { ...item, iconUrl: cachedDataUrl } : item,
+            );
             saveInstalledSources(next);
             return next;
           });
         });
       }
     },
-    [installedSources, settings, handleUpdateSettings, showToast],
+    [installedSources, settings, sensitivePolicy.mustBlockAllSensitive, handleUpdateSettings, showToast],
+  );
+
+  const handleInstallSource = useCallback(
+    (src: CatalogSourceItem) => {
+      handleInstallSourcesBatch([src]);
+    },
+    [handleInstallSourcesBatch],
   );
 
   const handleUninstallSource = useCallback(
@@ -718,7 +745,7 @@ export function App() {
                 ) : (
                   <a
                     href={safeExternalUrl(releaseCheck.downloadUrl)}
-                    target="_blank"
+                    download={releaseCheck.assetName || 'BakaList-web.apk'}
                     rel="noopener noreferrer"
                     className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#2D5BFF] px-3 py-2 text-xs font-bold text-white hover:bg-[#254CE0]"
                   >
@@ -925,9 +952,11 @@ export function App() {
         <SourcesManagerModal
           installedSources={installedSources}
           settings={settings}
+          user={user}
           initialTab={sourcesManagerState.tab}
           onClose={() => setSourcesManagerState((prev) => ({ ...prev, open: false }))}
           onInstall={handleInstallSource}
+          onInstallBatch={handleInstallSourcesBatch}
           onUninstall={handleUninstallSource}
           onTogglePin={handleTogglePinSource}
           onUpdateInstalled={handleUpdateInstalledSources}
