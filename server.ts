@@ -109,17 +109,12 @@ async function fetchUpstream(pathname: string, init?: RequestInit, timeoutMs = 8
 async function startServer() {
   const app = express();
 
+  const allowedOriginRe =
+    /^(?:https?:\/\/(?:localhost|127\.0\.0\.1)|(?:capacitor|ionic):\/\/localhost)(?::\d{1,5})?$/;
+
   app.use('/api', (req, res, next) => {
     const origin = req.headers.origin;
-    if (
-      origin &&
-      (origin === 'https://localhost' ||
-        origin === 'http://localhost' ||
-        origin.startsWith('http://localhost:') ||
-        origin.startsWith('http://127.0.0.1') ||
-        origin.startsWith('capacitor://') ||
-        origin.startsWith('ionic://'))
-    ) {
+    if (origin && allowedOriginRe.test(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept');

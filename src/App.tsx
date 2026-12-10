@@ -12,6 +12,7 @@ import {
   loadLocalMyList,
   loadRpgState,
   loadSettings,
+  safeExternalUrl,
   saveInstalledSources,
   saveLocalMyList,
   saveRpgState,
@@ -658,7 +659,7 @@ export function App() {
               </div>
             )}
 
-            {releaseCheck.downloadUrl && (
+            {safeExternalUrl(releaseCheck.downloadUrl) && (
               <div className="mt-2.5 flex items-center gap-2">
                 {isNativeRuntime() ? (
                   <button
@@ -674,9 +675,9 @@ export function App() {
                   </button>
                 ) : (
                   <a
-                    href={releaseCheck.downloadUrl}
+                    href={safeExternalUrl(releaseCheck.downloadUrl)}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#2D5BFF] px-3 py-2 text-xs font-bold text-white hover:bg-[#254CE0]"
                   >
                     <Download className="h-3.5 w-3.5" />

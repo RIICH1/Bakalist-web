@@ -9,11 +9,31 @@ if (!fs.existsSync(androidDir)) {
   process.exit(1);
 }
 
+let expectedAppId = 'com.riichi.bakalist.web';
+let expectedAppName = 'BakaList-web';
+const capacitorConfigPath = path.join(root, 'capacitor.config.json');
+if (fs.existsSync(capacitorConfigPath)) {
+  try {
+    const capCfg = JSON.parse(fs.readFileSync(capacitorConfigPath, 'utf8'));
+    if (typeof capCfg.appId === 'string' && capCfg.appId.trim()) {
+      expectedAppId = capCfg.appId.trim();
+    }
+    if (typeof capCfg.appName === 'string' && capCfg.appName.trim()) {
+      expectedAppName = capCfg.appName.trim();
+    }
+  } catch {
+    // Keep default expectedAppId / expectedAppName
+  }
+}
+
 const rawTag = (process.argv[2] || process.env.VITE_APP_VERSION || '1.0.0').trim();
 const versionMatch = rawTag.match(/(\d+(?:\.\d+)*)/);
 const versionName = (versionMatch ? versionMatch[1] : rawTag.replace(/^v/i, '') || '1.0.0').trim();
 
-const versionCodeArg = Number.parseInt(process.argv[3] || process.env.VITE_APP_BUILD || '', 10);
+const versionCodeArg = Number.parseInt(
+  process.argv[3] || process.env.GITHUB_RUN_NUMBER || process.env.VITE_APP_BUILD || '',
+  10,
+);
 let versionCode = Number.isFinite(versionCodeArg) && versionCodeArg > 0 ? versionCodeArg : 0;
 if (!versionCode) {
   const parts = versionName.split('.').map((n) => Number.parseInt(n, 10) || 0);
@@ -112,65 +132,136 @@ const filePathsXml = `<?xml version="1.0" encoding="utf-8"?>
 fs.writeFileSync(path.join(xmlDir, 'file_paths.xml'), filePathsXml, 'utf8');
 console.log('Configured res/xml/file_paths.xml.');
 
-// 4. Ensure strings.xml uses BakaList-web
+// 4. Ensure strings.xml uses appName from capacitor.config.json (BakaList-web)
 const stringsPath = path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'strings.xml');
 if (fs.existsSync(stringsPath)) {
   let stringsXml = fs.readFileSync(stringsPath, 'utf8');
   stringsXml = stringsXml
-    .replace(/<string name="app_name">.*?<\/string>/, '<string name="app_name">BakaList-web</string>')
+    .replace(/<string name="app_name">.*?<\/string>/, `<string name="app_name">${expectedAppName}</string>`)
     .replace(
       /<string name="title_activity_main">.*?<\/string>/,
-      '<string name="title_activity_main">BakaList-web</string>',
+      `<string name="title_activity_main">${expectedAppName}</string>`,
     );
   fs.writeFileSync(stringsPath, stringsXml, 'utf8');
-  console.log('Updated strings.xml app_name to BakaList-web.');
+  console.log(`Updated strings.xml app_name to ${expectedAppName}.`);
 }
 
-// 5. Sync versionCode, versionName, and Kotlin plugin/Java 21 in android/app/build.gradle(.kts)
+// 5. Sync applicationId, namespace, versionCode, versionName, signingConfigs, and Kotlin/Java 21
 for (const gradleName of ['build.gradle', 'build.gradle.kts']) {
   const appGradlePath = path.join(androidDir, 'app', gradleName);
-  if (fs.existsSync(appGradlePath)) {
-    let gradle = fs.readFileSync(appGradlePath, 'utf8');
+  if (!fs.existsSync(appGradlePath)) continue;
 
-    if (!gradleName.endsWith('.kts')) {
-      if (!gradle.includes('kotlin-android') && !gradle.includes('org.jetbrains.kotlin.android')) {
-        gradle = gradle.replace(
-          /(apply\s+plugin:\s*['"]com\.android\.application['"])/,
-          "$1\napply plugin: 'kotlin-android'",
-        );
-      }
-      if (!gradle.includes('compileOptions')) {
-        gradle = gradle.replace(
-          /(android\s*\{)/,
-          `$1
+  const isKts = gradleName.endsWith('.kts');
+  let gradle = fs.readFileSync(appGradlePath, 'utf8');
+
+  if (!isKts) {
+    if (!gradle.includes('kotlin-android') && !gradle.includes('org.jetbrains.kotlin.android')) {
+      gradle = gradle.replace(
+        /(apply\s+plugin:\s*['"]com\.android\.application['"])/,
+        "$1\napply plugin: 'kotlin-android'",
+      );
+    }
+    if (!gradle.includes('compileOptions')) {
+      gradle = gradle.replace(
+        /(android\s*\{)/,
+        `$1
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21
         targetCompatibility JavaVersion.VERSION_21
     }`,
-        );
-      }
-      if (!gradle.includes('kotlinOptions') && !gradle.includes('jvmToolchain')) {
-        gradle = gradle.replace(
-          /(android\s*\{)/,
-          `$1
+      );
+    }
+    if (!gradle.includes('kotlinOptions') && !gradle.includes('jvmToolchain')) {
+      gradle = gradle.replace(
+        /(android\s*\{)/,
+        `$1
     kotlinOptions {
         jvmTarget = '21'
     }`,
-        );
-      }
-    }
-
-    gradle = gradle
-      .replace(
-        /versionCode\s*=?\s*\d+/,
-        gradleName.endsWith('.kts') ? `versionCode = ${versionCode}` : `versionCode ${versionCode}`,
-      )
-      .replace(
-        /versionName\s*=?\s*"[^"]*"/,
-        gradleName.endsWith('.kts') ? `versionName = "${versionName}"` : `versionName "${versionName}"`,
       );
-
-    fs.writeFileSync(appGradlePath, gradle, 'utf8');
-    console.log(`Updated ${gradleName} -> versionName=${versionName}, versionCode=${versionCode}`);
+    }
+    if (!gradle.includes('signingConfigs')) {
+      const signingBlock = `    signingConfigs {
+        release {
+            def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            if (ksPath) {
+                storeFile file(ksPath)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword(System.getenv("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD"))
+            }
+        }
+    }`;
+      gradle = gradle.replace(/(buildTypes\s*\{)/, `${signingBlock}\n$1`);
+    }
+    if (!gradle.includes('signingConfig signingConfigs.release')) {
+      gradle = gradle.replace(
+        /(buildTypes\s*\{[\s\S]*?release\s*\{)/,
+        `$1
+            if (System.getenv("ANDROID_KEYSTORE_PATH")) {
+                signingConfig signingConfigs.release
+            }`,
+      );
+    }
+  } else {
+    if (!gradle.includes('signingConfigs')) {
+      const signingBlockKts = `    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            }
+        }
+    }`;
+      gradle = gradle.replace(/(buildTypes\s*\{)/, `${signingBlockKts}\n$1`);
+    }
+    if (!gradle.includes('signingConfigs.getByName("release")')) {
+      gradle = gradle.replace(
+        /(buildTypes\s*\{[\s\S]*?release\s*\{)/,
+        `$1
+            if (!System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }`,
+      );
+    }
   }
+
+  // Enforce constant namespace & applicationId
+  const nsAssignment = isKts ? `namespace = "${expectedAppId}"` : `namespace "${expectedAppId}"`;
+  if (/namespace\s*=?\s*['"][^'"]*['"]/.test(gradle)) {
+    gradle = gradle.replace(/namespace\s*=?\s*['"][^'"]*['"]/g, nsAssignment);
+  } else {
+    gradle = gradle.replace(/(android\s*\{)/, `$1\n    ${nsAssignment}`);
+  }
+
+  const appIdAssignment = isKts ? `applicationId = "${expectedAppId}"` : `applicationId "${expectedAppId}"`;
+  if (/applicationId\s*=?\s*['"][^'"]*['"]/.test(gradle)) {
+    gradle = gradle.replace(/applicationId\s*=?\s*['"][^'"]*['"]/g, appIdAssignment);
+  } else {
+    gradle = gradle.replace(/(defaultConfig\s*\{)/, `$1\n        ${appIdAssignment}`);
+  }
+
+  // Enforce monotonic versionCode & release versionName
+  const vcAssignment = isKts ? `versionCode = ${versionCode}` : `versionCode ${versionCode}`;
+  if (/versionCode\s*=?\s*\d+/.test(gradle)) {
+    gradle = gradle.replace(/versionCode\s*=?\s*\d+/, vcAssignment);
+  } else {
+    gradle = gradle.replace(/(defaultConfig\s*\{)/, `$1\n        ${vcAssignment}`);
+  }
+
+  const vnAssignment = isKts ? `versionName = "${versionName}"` : `versionName "${versionName}"`;
+  if (/versionName\s*=?\s*['"][^'"]*['"]/.test(gradle)) {
+    gradle = gradle.replace(/versionName\s*=?\s*['"][^'"]*['"]/, vnAssignment);
+  } else {
+    gradle = gradle.replace(/(defaultConfig\s*\{)/, `$1\n        ${vnAssignment}`);
+  }
+
+  fs.writeFileSync(appGradlePath, gradle, 'utf8');
+  console.log(
+    `Updated ${gradleName} -> applicationId=${expectedAppId}, versionName=${versionName}, versionCode=${versionCode}`,
+  );
 }
+

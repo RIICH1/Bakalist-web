@@ -15,7 +15,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { fetchSeriesDetail, getCachedCover } from '../api';
+import { fetchSeriesDetail, getCachedCover, safeExternalUrl } from '../api';
 import { getOriginFlag } from '../origin';
 import type {
   AccountSettings,
@@ -184,9 +184,12 @@ export function SeriesDetailModal({
         </div>
         {effectiveSeriesId > 0 && (
           <a
-            href={detail?.url || `https://www.mangaupdates.com/series.html?id=${effectiveSeriesId}`}
+            href={
+              safeExternalUrl(detail?.url) ||
+              `https://www.mangaupdates.com/series.html?id=${effectiveSeriesId}`
+            }
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="rounded-lg p-1.5 text-[#8A93A6] hover:text-white"
             aria-label="Abrir en MangaUpdates"
           >
@@ -419,9 +422,12 @@ export function SeriesDetailModal({
                     <p className="text-[#8A93A6]">
                       Forum:{' '}
                       <a
-                        href={detail.forum.url || `https://www.mangaupdates.com/forum/${detail.forum.id}`}
+                        href={
+                          safeExternalUrl(detail.forum.url) ||
+                          `https://www.mangaupdates.com/forum/${detail.forum.id}`
+                        }
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="text-[#6EA8FF] hover:underline"
                       >
                         {detail.forum.name || `Foro de la serie (#${detail.forum.id})`}

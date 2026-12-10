@@ -21,6 +21,7 @@ import {
 import {
   fetchSourceChapters,
   resolveAlternativeTitles,
+  safeExternalUrl,
   searchInSource,
 } from '../api';
 import type {
@@ -1057,11 +1058,11 @@ export function SourcesWorkspace({
                 <span className="text-xs font-bold text-[#6EA8FF]">
                   {linkedManga?.sourceName || selectedSourceMeta?.name || selectedSourceId}
                 </span>
-                {linkedManga?.url && (
+                {safeExternalUrl(linkedManga?.url) && (
                   <a
-                    href={linkedManga.url}
+                    href={safeExternalUrl(linkedManga?.url)}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="inline-flex items-center gap-0.5 text-[10px] text-[#8A93A6] hover:text-white"
                   >
                     <ExternalLink className="h-3 w-3" />

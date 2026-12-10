@@ -2,17 +2,37 @@ node_modules/
 build/
 dist/
 coverage/
+.vite/
 .DS_Store
 *.log
-.env*
+.env
+.env.*
 !.env.example
 
 # Referencias locales / IDE (no van al repo)
 mihon-main/
 .idea/
+.vscode/
 
-# Keystores / firmas / builds APK (nunca al repo)
+# Keystores / certificados / credenciales / builds móviles (nunca al repo)
 *.keystore
 *.jks
 *.b64
+*.pem
+*.p12
+*.mobileprovision
 *.apk
+*.aab
+google-services.json
+GoogleService-Info.plist
+key.properties
+
+# Artefactos locales de Android y bases de datos
+android/.gradle/
+android/local.properties
+android/app/build/
+android/build/
+android/app/release/
+*.db
+*.sqlite
+*.sqlite3

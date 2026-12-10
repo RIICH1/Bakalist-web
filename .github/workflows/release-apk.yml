@@ -57,7 +57,35 @@ jobs:
           fi
           npm run build
 
+      - name: Preparar firma persistente para actualizaciones Android
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ]; then
+            KEYSTORE_FILE="${{ runner.temp }}/bakalist-release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_FILE"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
+            echo "Usando firma release permanente desde GitHub Secrets."
+          else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            echo "Secrets de firma no configurados: usando debug.keystore persistido en caché."
+          fi
+
+      - name: Persistir debug.keystore en caché (respaldo)
+        if: steps.signing.outputs.mode == 'debug'
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-${{ github.repository }}-v1
+
       - name: Preparar proyecto Android con Capacitor
+        env:
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: |
           npm install @capacitor/core@^7.6.11 @capacitor/cli@^7.6.11 @capacitor/android@^7.6.11 @capacitor/app@^7.1.2 @capacitor/filesystem@^7.1.9 @capacitor/local-notifications@^7.0.7 @capacitor-community/file-opener@^7.0.1
           if [ ! -d "android" ]; then
@@ -66,15 +94,50 @@ jobs:
           npx cap sync android
           node scripts/configure-android.mjs "${{ steps.meta.outputs.tag }}" "${{ steps.meta.outputs.build }}"
 
-      - name: Compilar Debug APK
+      - name: Compilar APK firmado
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          if [ "${{ steps.signing.outputs.mode }}" = "release" ]; then
+            ./gradlew assembleRelease
+          else
+            ./gradlew assembleDebug
+          fi
 
-      - name: Renombrar APK a BakaList-web.apk
+      - name: Renombrar APK a BakaList-web.apk y verificar firma/versionCode
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk BakaList-web.apk
+          if [ "${{ steps.signing.outputs.mode }}" = "release" ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk BakaList-web.apk
+          else
+            cp android/app/build/outputs/apk/debug/app-debug.apk BakaList-web.apk
+          fi
+          rm -f "${{ steps.signing.outputs.keystore_path }}"
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          AAPT2_BIN="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -name aapt2 2>/dev/null | sort -V | tail -n1 || true)"
+          APKSIGNER_BIN="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n1 || true)"
+
+          if [ -n "$AAPT2_BIN" ]; then
+            BADGING="$("$AAPT2_BIN" dump badging BakaList-web.apk | grep -E '^package:' || true)"
+            echo "$BADGING"
+            echo "$BADGING" | grep -q "name='com.riichi.bakalist.web'"
+          fi
+          if [ -n "$APKSIGNER_BIN" ]; then
+            "$APKSIGNER_BIN" verify --print-certs BakaList-web.apk
+          fi
+
+          if [ "${{ steps.signing.outputs.mode }}" = "debug" ]; then
+            {
+              echo "### Aviso de firma Android"
+              echo "Este APK se firmó con \`debug.keystore\` guardado en caché de GitHub Actions (válida 7 días sin uso)."
+              echo "Para actualizaciones permanentes que nunca pierdan la firma aunque pasen meses, agrega los secrets \`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\` y \`ANDROID_KEY_PASSWORD\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Publicar APK en GitHub Releases
         uses: softprops/action-gh-release@v2
@@ -82,7 +145,7 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: BakaList-web ${{ steps.meta.outputs.tag }}
           body: |
-            Compilación automática de **BakaList-web** para Android (`${{ steps.meta.outputs.tag }}`).
+            Compilación automática de **BakaList-web** para Android (`${{ steps.meta.outputs.tag }}`, build `#${{ steps.meta.outputs.build }}`).
             Descarga e instala el archivo `BakaList-web.apk`.
           files: BakaList-web.apk
           draft: false

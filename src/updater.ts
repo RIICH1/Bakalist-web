@@ -134,6 +134,29 @@ function pickBestRelease(list: GithubReleaseApi[]): GithubReleaseApi | null {
   return withApk ?? published[0];
 }
 
+const TRUSTED_DOWNLOAD_HOSTS = new Set([
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'github-releases.githubusercontent.com',
+]);
+
+export function isTrustedGithubDownloadUrl(raw?: string | null): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!TRUSTED_DOWNLOAD_HOSTS.has(host)) return false;
+    if (host === 'github.com') {
+      return parsed.pathname.toLowerCase().startsWith(`/${GITHUB_REPO.toLowerCase()}/`);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function checkGithubLatestRelease(): Promise<ReleaseCheckResult> {
   const installed = await getInstalledAppMeta();
   const headers = {
@@ -169,6 +192,9 @@ export async function checkGithubLatestRelease(): Promise<ReleaseCheckResult> {
     (release.assets ?? []).find((a) => /BakaList.*\.apk$/i.test(a.name || '')) ??
     (release.assets ?? []).find((a) => /\.apk$/i.test(a.name || ''));
 
+  const rawDownloadUrl = apkAsset?.browser_download_url ?? null;
+  const downloadUrl = isTrustedGithubDownloadUrl(rawDownloadUrl) ? rawDownloadUrl : null;
+
   const latestClean = tagName.replace(/^v/i, '').trim();
   const hasUpdate = compareVersions(installed.version, latestClean) < 0;
 
@@ -180,7 +206,7 @@ export async function checkGithubLatestRelease(): Promise<ReleaseCheckResult> {
     releaseName: release.name || tagName,
     publishedAt: release.published_at ?? null,
     releaseNotes: release.body ?? '',
-    downloadUrl: apkAsset?.browser_download_url ?? null,
+    downloadUrl,
     assetName: apkAsset?.name ?? null,
     assetSizeBytes: typeof apkAsset?.size === 'number' ? apkAsset.size : null,
     hasUpdate,
@@ -330,6 +356,10 @@ export async function downloadAndLaunchApkInstaller(params: {
     throw new Error(
       'La descarga e instalación directa de APK solo está disponible dentro de la app Android (APK).',
     );
+  }
+
+  if (!isTrustedGithubDownloadUrl(downloadUrl)) {
+    throw new Error('La URL de descarga del APK no pertenece al repositorio oficial.');
   }
 
   onProgress?.(0, 'Preparando descarga...');

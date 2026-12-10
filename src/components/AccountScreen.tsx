@@ -19,6 +19,7 @@ import {
   Smartphone,
   Star,
 } from 'lucide-react';
+import { safeExternalUrl } from '../api';
 import { ALL_GENRES } from '../rpg';
 import {
   checkGithubLatestRelease,
@@ -434,7 +435,7 @@ export function AccountScreen({
                   <p className="text-[11px] text-[#00D68F]">{downloadStage}</p>
                 )}
 
-                {releaseCheck.downloadUrl ? (
+                {safeExternalUrl(releaseCheck.downloadUrl) ? (
                   appMeta?.isNative ? (
                     <button
                       type="button"
@@ -449,9 +450,9 @@ export function AccountScreen({
                     </button>
                   ) : (
                     <a
-                      href={releaseCheck.downloadUrl}
+                      href={safeExternalUrl(releaseCheck.downloadUrl)}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#2D5BFF] py-2.5 text-xs font-bold text-white hover:bg-[#254CE0]"
                     >
                       <Download className="h-4 w-4" />

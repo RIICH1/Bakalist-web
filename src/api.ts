@@ -101,6 +101,19 @@ export function resolveApiUrl(path: string): string {
   return cleanPath;
 }
 
+export function safeExternalUrl(raw?: string | null): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Reject malformed or dangerous schemes (javascript:, data:, file:, etc.)
+  }
+  return undefined;
+}
+
 function unwrapProxyImageUrl(trimmed: string): string | null {
   try {
     const parsed = new URL(trimmed, 'http://localhost');

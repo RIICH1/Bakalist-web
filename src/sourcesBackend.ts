@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
 import type {
@@ -140,6 +142,107 @@ export function makeProxyImageUrl(
   return `/api/image-proxy?${params.toString()}`;
 }
 
+function sanitizeHeaderValue(val?: string | null): string | undefined {
+  if (!val) return undefined;
+  const cleaned = val.replace(/[\r\n\0]+/g, ' ').trim();
+  return cleaned || undefined;
+}
+
+function isDisallowedIp(ipRaw: string): boolean {
+  const ip = ipRaw.trim().toLowerCase();
+  if (!ip || ip.includes('%')) return true;
+
+  if (ip.startsWith('::ffff:')) {
+    const mapped = ip.slice('::ffff:'.length);
+    if (net.isIPv4(mapped)) return isDisallowedIp(mapped);
+    const hexParts = mapped.split(':');
+    if (hexParts.length === 2) {
+      const hi = Number.parseInt(hexParts[0], 16);
+      const lo = Number.parseInt(hexParts[1], 16);
+      if (Number.isFinite(hi) && Number.isFinite(lo)) {
+        const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+        return isDisallowedIp(ipv4);
+      }
+    }
+    return true;
+  }
+
+  if (net.isIPv4(ip)) {
+    const parts = ip.split('.').map((n) => Number.parseInt(n, 10));
+    if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) {
+      return true;
+    }
+    const [a, b, c] = parts;
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a === 198 && b === 51 && c === 100) return true;
+    if (a === 203 && b === 0 && c === 113) return true;
+    return false;
+  }
+
+  if (net.isIPv6(ip)) {
+    if (ip === '::' || ip === '::1') return true;
+    const firstSegment = ip.split(':')[0] || '';
+    if (/^f[cd][0-9a-f]{2}$/i.test(firstSegment)) return true; // fc00::/7 ULA
+    if (/^fe[89ab][0-9a-f]$/i.test(firstSegment)) return true; // fe80::/10 link-local
+    if (/^ff[0-9a-f]{2}$/i.test(firstSegment)) return true; // ff00::/8 multicast
+    if (ip.startsWith('2001:db8:')) return true; // documentation
+    return false;
+  }
+
+  return true;
+}
+
+export async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('URL inválida');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Solo se permiten URLs http o https');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Credenciales incrustadas en la URL no permitidas');
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata'
+  ) {
+    throw new Error('Host interno o local no permitido');
+  }
+  if (net.isIP(host) !== 0) {
+    if (isDisallowedIp(host)) {
+      throw new Error('Dirección IP privada o reservada no permitida');
+    }
+    return parsed;
+  }
+  const resolved = await dns.lookup(host, { all: true });
+  if (!Array.isArray(resolved) || resolved.length === 0) {
+    const err = new Error(`ENOTFOUND: ${host}`) as Error & { code?: string };
+    err.code = 'ENOTFOUND';
+    throw err;
+  }
+  for (const entry of resolved) {
+    if (isDisallowedIp(entry.address)) {
+      throw new Error('El destino resuelve a una red privada o restringida');
+    }
+  }
+  return parsed;
+}
+
 function buildRequestHeaders(
   baseUrl?: string,
   custom?: SourceCustomHeaders,
@@ -147,8 +250,9 @@ function buildRequestHeaders(
   useAltUa = false,
   isXhr = false,
 ): Record<string, string> {
+  const cleanUa = sanitizeHeaderValue(custom?.userAgent);
   const headers: Record<string, string> = {
-    'User-Agent': custom?.userAgent?.trim() || (useAltUa ? ALT_UA : DEFAULT_UA),
+    'User-Agent': cleanUa || (useAltUa ? ALT_UA : DEFAULT_UA),
     Accept:
       extraAccept ||
       (isXhr
@@ -162,13 +266,14 @@ function buildRequestHeaders(
   if (!isXhr) {
     headers['Upgrade-Insecure-Requests'] = '1';
   }
-  const ref = custom?.referer?.trim() || (baseUrl ? `${baseUrl.replace(/\/+$/, '')}/` : undefined);
+  const ref = sanitizeHeaderValue(custom?.referer) || (baseUrl ? `${baseUrl.replace(/\/+$/, '')}/` : undefined);
   if (ref) headers.Referer = ref;
-  if (custom?.cookie?.trim()) headers.Cookie = custom.cookie.trim();
+  const cookie = sanitizeHeaderValue(custom?.cookie);
+  if (cookie) headers.Cookie = cookie;
   return headers;
 }
 
-const MANGADEX_API_UA = 'BakaList/1.0 (+https://github.com/RIICH1/Bakalist)';
+const MANGADEX_API_UA = 'BakaList/1.0 (+https://github.com/RIICH1/Bakalist-web)';
 
 async function fetchMangaDexApi(
   url: string,
@@ -176,11 +281,13 @@ async function fetchMangaDexApi(
   timeoutMs = 11000,
 ): Promise<Response> {
   const headers: Record<string, string> = {
-    'User-Agent': custom?.userAgent?.trim() || MANGADEX_API_UA,
+    'User-Agent': sanitizeHeaderValue(custom?.userAgent) || MANGADEX_API_UA,
     Accept: 'application/json',
   };
-  if (custom?.referer?.trim()) headers.Referer = custom.referer.trim();
-  if (custom?.cookie?.trim()) headers.Cookie = custom.cookie.trim();
+  const ref = sanitizeHeaderValue(custom?.referer);
+  const cookie = sanitizeHeaderValue(custom?.cookie);
+  if (ref) headers.Referer = ref;
+  if (cookie) headers.Cookie = cookie;
   return fetchWithTimeout(url, { headers }, timeoutMs);
 }
 
@@ -191,12 +298,39 @@ async function fetchWithTimeout(
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const maxRedirects = 5;
+  let currentUrl = url;
+  let currentInit: RequestInit = { ...init };
+
   try {
-    return await fetch(url, {
-      ...init,
-      redirect: 'follow',
-      signal: controller.signal,
-    });
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      const safeParsed = await assertSafePublicUrl(currentUrl);
+      const res = await fetch(safeParsed.toString(), {
+        ...currentInit,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        if (!location || hop === maxRedirects) {
+          return res;
+        }
+        await res.body?.cancel().catch(() => undefined);
+        const nextUrl = new URL(location, safeParsed);
+        if (nextUrl.origin !== safeParsed.origin && currentInit.headers) {
+          const nextHeaders = new Headers(currentInit.headers);
+          nextHeaders.delete('Cookie');
+          nextHeaders.delete('Authorization');
+          currentInit = { ...currentInit, headers: nextHeaders };
+        }
+        currentUrl = nextUrl.toString();
+        continue;
+      }
+
+      return res;
+    }
+    throw new Error('Demasiadas redirecciones');
   } finally {
     clearTimeout(timer);
   }
@@ -717,6 +851,23 @@ async function fetchMangasInKey(
   custom?: SourceCustomHeaders,
   forceRefresh = false,
 ): Promise<string | null> {
+  let safeHost = '';
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.protocol !== 'https:') return null;
+    safeHost = parsed.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  const isOfficialMangasInHost =
+    safeHost === 'm440.in' ||
+    safeHost.endsWith('.m440.in') ||
+    safeHost === 'mangas.in' ||
+    safeHost.endsWith('.mangas.in');
+  if (!isOfficialMangasInHost) {
+    return null;
+  }
+
   if (!forceRefresh && mangasinKeyCache && Date.now() - mangasinKeyCache.fetchedAt < MANGASIN_KEY_TTL_MS) {
     return mangasinKeyCache.key;
   }
@@ -742,7 +893,7 @@ async function fetchMangasInKey(
     const sanitizedScript = `${prefix}\n${helpers}\n${tail}`;
 
     let capturedKey = '';
-    const ctx = vm.createContext({
+    const sandbox = Object.assign(Object.create(null) as Record<string, unknown>, {
       UsaPoncho: '{"ct":"AA==","iv":"00000000000000000000000000000000","s":"0000000000000000"}',
       CryptoJS: {
         enc: {
@@ -759,6 +910,10 @@ async function fetchMangasInKey(
         },
       },
       console: { log: () => undefined, warn: () => undefined, error: () => undefined },
+    });
+
+    const ctx = vm.createContext(sandbox, {
+      codeGeneration: { strings: false, wasm: false },
     });
 
     vm.runInContext(sanitizedScript, ctx, { timeout: 600 });
@@ -915,7 +1070,24 @@ function resolveAdapterContext(
       ? BUILTIN_SOURCES.find((s) => s.id === 'mangadex')
       : undefined);
   const adapterId = dedicated?.id ?? sourceId;
-  const resolvedBase = (baseUrl || dedicated?.baseUrl || 'https://eternalmangas.org').replace(/\/+$/, '');
+  let resolvedBase = (dedicated?.baseUrl || 'https://eternalmangas.org').replace(/\/+$/, '');
+  if (baseUrl) {
+    try {
+      const parsedBase = new URL(baseUrl.trim());
+      if ((parsedBase.protocol === 'http:' || parsedBase.protocol === 'https:') && !parsedBase.username && !parsedBase.password) {
+        const host = parsedBase.hostname.toLowerCase();
+        const isAllowedForDedicated =
+          !dedicated ||
+          (parsedBase.protocol === 'https:' &&
+            dedicated.hosts.some((h) => !/^\d+$/.test(h) && (host === h || host.endsWith(`.${h}`))));
+        if (isAllowedForDedicated) {
+          resolvedBase = `${parsedBase.origin}${parsedBase.pathname}`.replace(/\/+$/, '');
+        }
+      }
+    } catch {
+      // Keep default or dedicated baseUrl when invalid
+    }
+  }
   const resolvedName =
     sourceNameOverride ||
     dedicated?.name ||
@@ -2557,8 +2729,19 @@ export async function proxyRemoteImage(params: {
     return { ok: false, status: 400, error: 'URL de imagen inválida' };
   }
 
+  try {
+    await assertSafePublicUrl(params.url);
+  } catch (err) {
+    return {
+      ok: false,
+      status: 400,
+      error: err instanceof Error ? err.message : 'URL de imagen no permitida',
+    };
+  }
+
+  const cleanRefererParam = sanitizeHeaderValue(params.referer);
   const custom = getEphemeralHeaders(params.hkey);
-  const cacheKey = !custom ? `${params.url}|${params.referer || ''}` : null;
+  const cacheKey = !custom ? `${params.url}|${cleanRefererParam || ''}` : null;
   if (cacheKey) {
     const cached = imageProxyCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
@@ -2591,13 +2774,14 @@ export async function proxyRemoteImage(params: {
 
   const headers: Record<string, string> = {
     'User-Agent':
-      custom?.userAgent?.trim() || (isMangaDexImg ? MANGADEX_API_UA : DEFAULT_UA),
+      sanitizeHeaderValue(custom?.userAgent) || (isMangaDexImg ? MANGADEX_API_UA : DEFAULT_UA),
     Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
     'Accept-Language': 'es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7',
-    Referer: custom?.referer?.trim() || params.referer || targetOrigin || '',
+    Referer: sanitizeHeaderValue(custom?.referer) || cleanRefererParam || targetOrigin || '',
   };
   if (!headers.Referer) delete headers.Referer;
-  if (custom?.cookie?.trim()) headers.Cookie = custom.cookie.trim();
+  const cleanCookie = sanitizeHeaderValue(custom?.cookie);
+  if (cleanCookie) headers.Cookie = cleanCookie;
 
   try {
     const res = await fetchWithTimeout(params.url, { headers }, 14000);
