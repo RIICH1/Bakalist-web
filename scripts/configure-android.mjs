@@ -9,9 +9,17 @@ if (!fs.existsSync(androidDir)) {
   process.exit(1);
 }
 
-const versionName = (process.argv[2] || process.env.VITE_APP_VERSION || '1.0.0').replace(/^v/i, '').trim();
-const versionCodeRaw = Number.parseInt(process.argv[3] || process.env.VITE_APP_BUILD || '1', 10);
-const versionCode = Number.isFinite(versionCodeRaw) && versionCodeRaw > 0 ? versionCodeRaw : 1;
+const rawTag = (process.argv[2] || process.env.VITE_APP_VERSION || '1.0.0').trim();
+const versionMatch = rawTag.match(/(\d+(?:\.\d+)*)/);
+const versionName = (versionMatch ? versionMatch[1] : rawTag.replace(/^v/i, '') || '1.0.0').trim();
+
+const versionCodeArg = Number.parseInt(process.argv[3] || process.env.VITE_APP_BUILD || '', 10);
+let versionCode = Number.isFinite(versionCodeArg) && versionCodeArg > 0 ? versionCodeArg : 0;
+if (!versionCode) {
+  const parts = versionName.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  versionCode = (parts[0] || 1) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0);
+  if (versionCode <= 0) versionCode = 1;
+}
 
 // 1. Update AndroidManifest.xml (permissions + cleartext + FileProvider check)
 const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
@@ -22,6 +30,7 @@ if (fs.existsSync(manifestPath)) {
     'android.permission.INTERNET',
     'android.permission.ACCESS_NETWORK_STATE',
     'android.permission.REQUEST_INSTALL_PACKAGES',
+    'android.permission.POST_NOTIFICATIONS',
   ];
 
   for (const perm of requiredPermissions) {
@@ -55,7 +64,7 @@ if (fs.existsSync(manifestPath)) {
   }
 
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('Updated AndroidManifest.xml with REQUEST_INSTALL_PACKAGES and FileProvider.');
+  console.log('Updated AndroidManifest.xml with permissions and FileProvider.');
 }
 
 // 2. Ensure res/xml/file_paths.xml covers cache, files, external_cache, external_files
@@ -87,13 +96,15 @@ if (fs.existsSync(stringsPath)) {
   console.log('Updated strings.xml app_name to BakaList-web.');
 }
 
-// 4. Sync versionCode & versionName in android/app/build.gradle so App.getInfo() matches GitHub Releases
-const appGradlePath = path.join(androidDir, 'app', 'build.gradle');
-if (fs.existsSync(appGradlePath)) {
-  let gradle = fs.readFileSync(appGradlePath, 'utf8');
-  gradle = gradle
-    .replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
-    .replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
-  fs.writeFileSync(appGradlePath, gradle, 'utf8');
-  console.log(`Updated build.gradle -> versionName=${versionName}, versionCode=${versionCode}`);
+// 4. Sync versionCode & versionName in android/app/build.gradle(.kts) so App.getInfo() matches GitHub Releases
+for (const gradleName of ['build.gradle', 'build.gradle.kts']) {
+  const appGradlePath = path.join(androidDir, 'app', gradleName);
+  if (fs.existsSync(appGradlePath)) {
+    let gradle = fs.readFileSync(appGradlePath, 'utf8');
+    gradle = gradle
+      .replace(/versionCode\s*=?\s*\d+/, gradleName.endsWith('.kts') ? `versionCode = ${versionCode}` : `versionCode ${versionCode}`)
+      .replace(/versionName\s*=?\s*"[^"]*"/, gradleName.endsWith('.kts') ? `versionName = "${versionName}"` : `versionName "${versionName}"`);
+    fs.writeFileSync(appGradlePath, gradle, 'utf8');
+    console.log(`Updated ${gradleName} -> versionName=${versionName}, versionCode=${versionCode}`);
+  }
 }

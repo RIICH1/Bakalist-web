@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Download, X } from 'lucide-react';
 import {
   cacheExtensionIcon,
   clearSession,
@@ -19,7 +20,17 @@ import {
   updateEntryRemote,
   verifySession,
 } from './api';
+import { isNativeRuntime } from './nativeHttp';
 import { calculatePlayerDamage } from './rpg';
+import {
+  autoCleanupResidualApksOnStartup,
+  checkGithubLatestRelease,
+  downloadAndLaunchApkInstaller,
+  formatVersionDisplay,
+  notifyUpdateAvailableLocal,
+  subscribeUpdateNotificationTap,
+  type ReleaseCheckResult,
+} from './updater';
 import type {
   AccountSettings,
   CatalogSourceItem,
@@ -67,17 +78,21 @@ export function App() {
   const [releasesPage, setReleasesPage] = useState(1);
   const [releasesHasMore, setReleasesHasMore] = useState(false);
   const [releasesOffline, setReleasesOffline] = useState(false);
+  const [releasesError, setReleasesError] = useState<string | null>(null);
 
   const [exploreSeries, setExploreSeries] = useState<SeriesItem[]>([]);
   const [exploreQuery, setExploreQuery] = useState('');
   const [explorePage, setExplorePage] = useState(1);
   const [exploreHasMore, setExploreHasMore] = useState(false);
   const [exploreOffline, setExploreOffline] = useState(false);
+  const [exploreError, setExploreError] = useState<string | null>(null);
   const [loadingExplore, setLoadingExplore] = useState(false);
 
   const [ranking, setRanking] = useState<RankingItem[]>([]);
   const [rankingMode, setRankingMode] = useState('weekly');
+  const [rankingError, setRankingError] = useState<string | null>(null);
   const [myList, setMyList] = useState<MyListItem[]>(() => loadLocalMyList());
+  const [myListError, setMyListError] = useState<string | null>(null);
   const [rpg, setRpg] = useState<RpgState>(() => loadRpgState());
 
   const [loadingReleases, setLoadingReleases] = useState(false);
@@ -85,6 +100,12 @@ export function App() {
   const [loadingRanking, setLoadingRanking] = useState(false);
   const [syncingList, setSyncingList] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [releaseCheck, setReleaseCheck] = useState<ReleaseCheckResult | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [bannerDownloading, setBannerDownloading] = useState(false);
+  const [bannerProgress, setBannerProgress] = useState(0);
+  const [bannerStage, setBannerStage] = useState<string | null>(null);
+  const [bannerError, setBannerError] = useState<string | null>(null);
 
   const [detailSeriesId, setDetailSeriesId] = useState<number | null>(null);
   const [clickedReleasePreview, setClickedReleasePreview] = useState<SeriesPreview | null>(null);
@@ -107,12 +128,14 @@ export function App() {
 
   const refreshReleases = useCallback(async (force = false) => {
     setLoadingReleases(true);
+    setReleasesError(null);
     try {
       const data = await fetchReleases(1, force);
       setReleases(data.results);
       setReleasesPage(data.page);
       setReleasesHasMore(data.hasMore);
       setReleasesOffline(Boolean(data.isOfflineFallback));
+      setReleasesError(data.error ?? null);
     } finally {
       setLoadingReleases(false);
     }
@@ -130,6 +153,7 @@ export function App() {
       });
       setReleasesPage(data.page);
       setReleasesHasMore(data.hasMore);
+      if (data.error) setReleasesError(data.error);
     } finally {
       setLoadingMoreReleases(false);
     }
@@ -138,12 +162,14 @@ export function App() {
   const searchExplore = useCallback(async (query: string) => {
     setExploreQuery(query);
     setLoadingExplore(true);
+    setExploreError(null);
     try {
       const data = await fetchExploreSeries(query, 1);
       setExploreSeries(data.results);
       setExplorePage(data.page);
       setExploreHasMore(data.hasMore);
       setExploreOffline(Boolean(data.isOfflineFallback));
+      setExploreError(data.error ?? null);
     } finally {
       setLoadingExplore(false);
     }
@@ -161,6 +187,7 @@ export function App() {
       });
       setExplorePage(data.page);
       setExploreHasMore(data.hasMore);
+      if (data.error) setExploreError(data.error);
     } finally {
       setLoadingExplore(false);
     }
@@ -168,9 +195,11 @@ export function App() {
 
   const refreshRanking = useCallback(async (mode: string) => {
     setLoadingRanking(true);
+    setRankingError(null);
     try {
       const data = await fetchRanking(mode);
-      setRanking(data);
+      setRanking(data.results);
+      setRankingError(data.error ?? null);
     } finally {
       setLoadingRanking(false);
     }
@@ -178,10 +207,12 @@ export function App() {
 
   const syncList = useCallback(async () => {
     setSyncingList(true);
+    setMyListError(null);
     try {
       const res = await syncMyListFromServer();
       setMyList(res.items);
       setSessionExpired(Boolean(res.sessionExpired));
+      setMyListError(res.error ?? null);
       const refreshedUser = getStoredUser();
       if (refreshedUser) {
         setUser({ ...refreshedUser, updatedAt: Date.now() });
@@ -190,6 +221,54 @@ export function App() {
       setSyncingList(false);
     }
   }, []);
+
+  useEffect(() => {
+    autoCleanupResidualApksOnStartup();
+    checkGithubLatestRelease()
+      .then((res) => {
+        setReleaseCheck(res);
+        if (res.hasUpdate) {
+          notifyUpdateAvailableLocal(res);
+        }
+      })
+      .catch(() => undefined);
+
+    let cleanupTap: () => void = () => {};
+    subscribeUpdateNotificationTap(() => {
+      setDest('account');
+      setAccountSection('main');
+      setUpdateBannerDismissed(false);
+    }).then((unsub) => {
+      cleanupTap = unsub;
+    });
+
+    return () => {
+      cleanupTap();
+    };
+  }, []);
+
+  const handleBannerDownloadUpdate = useCallback(async () => {
+    if (!releaseCheck?.downloadUrl) return;
+    setBannerDownloading(true);
+    setBannerProgress(0);
+    setBannerError(null);
+    try {
+      await downloadAndLaunchApkInstaller({
+        downloadUrl: releaseCheck.downloadUrl,
+        assetName: releaseCheck.assetName,
+        targetVersion: releaseCheck.latestVersion,
+        onProgress: (pct, stage) => {
+          setBannerProgress(pct);
+          setBannerStage(stage);
+        },
+      });
+      setBannerStage('Instalador abierto. Pulsa Instalar / Actualizar.');
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'No se pudo descargar el APK.');
+    } finally {
+      setBannerDownloading(false);
+    }
+  }, [releaseCheck]);
 
   useEffect(() => {
     if (!user) return;
@@ -536,6 +615,89 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[#0B0F1A] text-white">
+      {releaseCheck?.hasUpdate && !updateBannerDismissed && (
+        <div className="mx-auto max-w-4xl px-4 pt-3">
+          <div className="rounded-xl border border-[#2D5BFF]/40 bg-[#1A2233] p-3 shadow-lg">
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-[#EF4444]" />
+                  <p className="truncate text-xs font-bold text-white">
+                    Nueva actualización disponible ({formatVersionDisplay(releaseCheck.latestVersion)})
+                  </p>
+                </div>
+                <p className="mt-0.5 truncate text-[11px] text-[#8A93A6]">
+                  {bannerStage ||
+                    `${releaseCheck.assetName || 'BakaList-web.apk'}${
+                      releaseCheck.assetSizeBytes
+                        ? ` · ${(releaseCheck.assetSizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                        : ''
+                    }`}
+                </p>
+                {bannerError && (
+                  <p className="mt-1 text-[11px] text-[#FCA5A5]">{bannerError}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                aria-label="Ocultar aviso de actualización"
+                onClick={() => setUpdateBannerDismissed(true)}
+                className="rounded-lg p-1 text-[#8A93A6] hover:bg-white/5 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {bannerDownloading && (
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#0B0F1A]">
+                <div
+                  className="h-full rounded-full bg-[#2D5BFF] transition-all"
+                  style={{ width: `${Math.max(4, bannerProgress)}%` }}
+                />
+              </div>
+            )}
+
+            {releaseCheck.downloadUrl && (
+              <div className="mt-2.5 flex items-center gap-2">
+                {isNativeRuntime() ? (
+                  <button
+                    type="button"
+                    disabled={bannerDownloading}
+                    onClick={handleBannerDownloadUpdate}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#2D5BFF] px-3 py-2 text-xs font-bold text-white hover:bg-[#254CE0] disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {bannerDownloading
+                      ? `Descargando (${bannerProgress}%)...`
+                      : 'Descargar actualización'}
+                  </button>
+                ) : (
+                  <a
+                    href={releaseCheck.downloadUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#2D5BFF] px-3 py-2 text-xs font-bold text-white hover:bg-[#254CE0]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Descargar actualización
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountSection('main');
+                    setDest('account');
+                  }}
+                  className="rounded-lg bg-[#0B0F1A] px-3 py-2 text-xs font-semibold text-[#A3AFC4] hover:text-white"
+                >
+                  Novedades
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {dest === 'releases' && (
         <ReleasesScreen
           releases={releases}
@@ -544,6 +706,7 @@ export function App() {
           loadingMore={loadingMoreReleases}
           hasMore={releasesHasMore}
           isOfflineFallback={releasesOffline}
+          error={releasesError}
           settings={settings}
           username={user.username}
           onRefresh={() => refreshReleases(true)}
@@ -577,6 +740,7 @@ export function App() {
           loading={loadingExplore}
           hasMore={exploreHasMore}
           isOfflineFallback={exploreOffline}
+          error={exploreError}
           settings={settings}
           username={user.username}
           onSearchRemote={searchExplore}
@@ -591,6 +755,7 @@ export function App() {
           items={myList}
           syncing={syncingList}
           sessionExpired={sessionExpired}
+          syncError={myListError}
           settings={settings}
           username={user.username}
           onSync={syncList}
@@ -618,6 +783,7 @@ export function App() {
           items={ranking}
           loading={loadingRanking}
           mode={rankingMode}
+          error={rankingError}
           settings={settings}
           username={user.username}
           myListSeriesIds={myListSeriesIds}
@@ -651,6 +817,8 @@ export function App() {
           installedSources={installedSources}
           syncing={syncingList}
           section={accountSection}
+          initialReleaseCheck={releaseCheck}
+          onReleaseChecked={setReleaseCheck}
           onSectionChange={setAccountSection}
           onSync={syncList}
           onLogout={handleLogout}
@@ -663,6 +831,7 @@ export function App() {
 
       <BottomNav
         current={dest}
+        hasAppUpdate={Boolean(releaseCheck?.hasUpdate)}
         onSelect={(nextDest) => {
           if (nextDest === 'account' && dest === 'account') {
             setAccountSection('main');

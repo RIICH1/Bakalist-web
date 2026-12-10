@@ -50,7 +50,6 @@ export const DEFAULT_SETTINGS: AccountSettings = {
   extensionLang: 'Todos',
   preferredSourceId: 'eternalmangas',
   sourceHeaders: {},
-  githubRepo: (ENV_META.VITE_GITHUB_REPO || '').trim(),
 };
 
 const CLEAN_RPG_STATE: RpgState = {

@@ -219,7 +219,6 @@ export interface AccountSettings {
   extensionLang: string;
   preferredSourceId?: string;
   sourceHeaders?: Record<string, SourceCustomHeaders>;
-  githubRepo?: string;
 }
 
 export interface CatalogSourceItem {

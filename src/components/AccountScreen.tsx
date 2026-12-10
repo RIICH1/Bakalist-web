@@ -1,19 +1,34 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   CalendarDays,
   Check,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
+  Download,
   EyeOff,
+  FileText,
   LogOut,
   Puzzle,
   RefreshCw,
   Search,
   Settings,
   Shield,
+  Smartphone,
   Star,
 } from 'lucide-react';
 import { ALL_GENRES } from '../rpg';
+import {
+  checkGithubLatestRelease,
+  downloadAndLaunchApkInstaller,
+  formatBuildDateDisplay,
+  formatVersionDisplay,
+  getInstalledAppMeta,
+  type InstalledAppMeta,
+  type ReleaseCheckResult,
+} from '../updater';
 import type {
   AccountSettings,
   CatalogSourceItem,
@@ -30,6 +45,8 @@ export function AccountScreen({
   installedSources,
   syncing,
   section = 'main',
+  initialReleaseCheck = null,
+  onReleaseChecked,
   onSectionChange,
   onSync,
   onLogout,
@@ -43,6 +60,8 @@ export function AccountScreen({
   installedSources: CatalogSourceItem[];
   syncing: boolean;
   section?: 'main' | 'fuentes';
+  initialReleaseCheck?: ReleaseCheckResult | null;
+  onReleaseChecked?: (result: ReleaseCheckResult | null) => void;
   onSectionChange?: (section: 'main' | 'fuentes') => void;
   onSync: () => void;
   onLogout: () => void;
@@ -62,6 +81,85 @@ export function AccountScreen({
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [showBirthModal, setShowBirthModal] = useState(false);
   const [birthInput, setBirthInput] = useState(settings.birthDate);
+
+  const [appMeta, setAppMeta] = useState<InstalledAppMeta | null>(null);
+  const [releaseCheck, setReleaseCheck] = useState<ReleaseCheckResult | null>(initialReleaseCheck);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [showChangelog, setShowChangelog] = useState(false);
+  const [downloadingApk, setDownloadingApk] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState(0);
+  const [downloadStage, setDownloadStage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialReleaseCheck) {
+      setReleaseCheck(initialReleaseCheck);
+    }
+  }, [initialReleaseCheck]);
+
+  useEffect(() => {
+    let active = true;
+    getInstalledAppMeta().then((meta) => {
+      if (active) setAppMeta(meta);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleCheckRelease(): Promise<ReleaseCheckResult | null> {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    setDownloadStage(null);
+    try {
+      const result = await checkGithubLatestRelease();
+      setReleaseCheck(result);
+      onReleaseChecked?.(result);
+      return result;
+    } catch (err) {
+      setUpdateError(
+        err instanceof Error ? err.message : 'No se pudo comprobar actualizaciones en GitHub.',
+      );
+      return null;
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  async function handleToggleChangelog() {
+    const nextOpen = !showChangelog;
+    setShowChangelog(nextOpen);
+    if (nextOpen && !releaseCheck && !checkingUpdate) {
+      await handleCheckRelease();
+    }
+  }
+
+  async function handleDownloadUpdate() {
+    if (!releaseCheck?.downloadUrl) return;
+    setDownloadingApk(true);
+    setDownloadProgress(0);
+    setUpdateError(null);
+    try {
+      await downloadAndLaunchApkInstaller({
+        downloadUrl: releaseCheck.downloadUrl,
+        assetName: releaseCheck.assetName,
+        targetVersion: releaseCheck.latestVersion,
+        onProgress: (pct, stage) => {
+          setDownloadProgress(pct);
+          setDownloadStage(stage);
+        },
+      });
+      setDownloadStage(
+        'Instalador de Android abierto. Pulsa Instalar / Actualizar para completar.',
+      );
+    } catch (err) {
+      setUpdateError(
+        err instanceof Error ? err.message : 'No se pudo descargar o abrir el APK.',
+      );
+    } finally {
+      setDownloadingApk(false);
+    }
+  }
 
   function cycleGenrePref(genre: string) {
     const current = settings.genrePrefs[genre] ?? 'NEUTRAL';
@@ -166,6 +264,207 @@ export function AccountScreen({
               <LogOut className="h-3.5 w-3.5" />
               Cerrar sesión
             </button>
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <h2 className="text-sm font-bold text-white">Acerca de</h2>
+          <div className="overflow-hidden rounded-xl border border-white/[0.06] bg-[#1A2233]">
+            <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0B0F1A] text-[#6EA8FF]">
+                  <Smartphone className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <p className="text-sm font-bold text-white">Versión</p>
+                    <span
+                      title={
+                        releaseCheck
+                          ? releaseCheck.hasUpdate
+                            ? 'Nueva versión disponible'
+                            : 'Estás en la última versión'
+                          : 'Sin comprobar'
+                      }
+                      className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                        releaseCheck
+                          ? releaseCheck.hasUpdate
+                            ? 'bg-[#EF4444] shadow-[0_0_8px_rgba(239,68,68,0.85)]'
+                            : 'bg-[#00D68F] shadow-[0_0_8px_rgba(0,214,143,0.7)]'
+                          : 'bg-[#5F6B80]'
+                      }`}
+                    />
+                  </div>
+                  <p className="truncate text-xs text-[#8A93A6]">
+                    {formatVersionDisplay(appMeta?.version || '1.0.0')}
+                    {formatBuildDateDisplay(appMeta?.buildDate)
+                      ? ` · ${formatBuildDateDisplay(appMeta?.buildDate)}`
+                      : appMeta?.build
+                        ? ` · Build #${appMeta.build}`
+                        : ''}
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`shrink-0 text-[11px] font-semibold ${
+                  releaseCheck
+                    ? releaseCheck.hasUpdate
+                      ? 'text-[#FCA5A5]'
+                      : 'text-[#00D68F]'
+                    : 'text-[#8A93A6]'
+                }`}
+              >
+                {releaseCheck
+                  ? releaseCheck.hasUpdate
+                    ? `Disponible ${formatVersionDisplay(releaseCheck.latestVersion)}`
+                    : 'Al día'
+                  : 'RIICH1/Bakalist-web'}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              disabled={checkingUpdate || downloadingApk}
+              onClick={handleCheckRelease}
+              className="flex w-full items-center justify-between gap-3 border-t border-white/[0.06] px-4 py-3 text-left transition hover:bg-white/[0.03] disabled:opacity-50"
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0B0F1A] text-[#6EA8FF]">
+                  <RefreshCw className={`h-4 w-4 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-white">
+                    {checkingUpdate ? 'Buscando actualizaciones...' : 'Buscar actualizaciones'}
+                  </p>
+                  <p className="truncate text-xs text-[#8A93A6]">
+                    Consultar última versión en RIICH1/Bakalist-web
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="h-4 w-4 shrink-0 text-[#8A93A6]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleChangelog}
+              className="flex w-full items-center justify-between gap-3 border-t border-white/[0.06] px-4 py-3 text-left transition hover:bg-white/[0.03]"
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0B0F1A] text-[#6EA8FF]">
+                  <FileText className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-white">Novedades</p>
+                  <p className="truncate text-xs text-[#8A93A6]">
+                    {releaseCheck
+                      ? `${releaseCheck.releaseName}${
+                          formatBuildDateDisplay(releaseCheck.publishedAt)
+                            ? ` · ${formatBuildDateDisplay(releaseCheck.publishedAt)}`
+                            : ''
+                        }`
+                      : 'Ver notas de la última versión'}
+                  </p>
+                </div>
+              </div>
+              {showChangelog ? (
+                <ChevronUp className="h-4 w-4 shrink-0 text-[#8A93A6]" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0 text-[#8A93A6]" />
+              )}
+            </button>
+
+            {showChangelog && (
+              <div className="border-t border-white/[0.06] bg-[#0B0F1A]/70 px-4 py-3 text-xs text-[#C7D0E0]">
+                {checkingUpdate && !releaseCheck ? (
+                  <p className="text-[#8A93A6]">Cargando notas del release...</p>
+                ) : releaseCheck ? (
+                  <div className="space-y-1.5">
+                    <p className="font-bold text-white">
+                      {releaseCheck.releaseName} ({releaseCheck.tagName})
+                    </p>
+                    <p className="whitespace-pre-wrap leading-relaxed text-[#A3AFC4]">
+                      {releaseCheck.releaseNotes.trim() ||
+                        'Sin notas detalladas registradas en este lanzamiento.'}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-[#8A93A6]">
+                    Toca Buscar actualizaciones para consultar las novedades de GitHub Releases.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {updateError && (
+              <div className="flex items-start gap-2 border-t border-white/[0.06] bg-[#EF4444]/10 px-4 py-3 text-xs text-[#FCA5A5]">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EF4444]" />
+                <span>{updateError}</span>
+              </div>
+            )}
+
+            {releaseCheck?.hasUpdate && (
+              <div className="space-y-2.5 border-t border-[#EF4444]/30 bg-[#0B0F1A] px-4 py-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-bold text-white">
+                      Actualización disponible: {formatVersionDisplay(releaseCheck.latestVersion)}
+                    </p>
+                    <p className="text-[11px] text-[#8A93A6]">
+                      {releaseCheck.assetName || 'BakaList-web.apk'}
+                      {releaseCheck.assetSizeBytes
+                        ? ` · ${(releaseCheck.assetSizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+
+                {downloadingApk && (
+                  <div className="space-y-1">
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[#1A2233]">
+                      <div
+                        className="h-full rounded-full bg-[#2D5BFF] transition-all"
+                        style={{ width: `${Math.max(4, downloadProgress)}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] text-[#6EA8FF]">{downloadStage}</p>
+                  </div>
+                )}
+
+                {!downloadingApk && downloadStage && (
+                  <p className="text-[11px] text-[#00D68F]">{downloadStage}</p>
+                )}
+
+                {releaseCheck.downloadUrl ? (
+                  appMeta?.isNative ? (
+                    <button
+                      type="button"
+                      disabled={downloadingApk}
+                      onClick={handleDownloadUpdate}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#2D5BFF] py-2.5 text-xs font-bold text-white hover:bg-[#254CE0] disabled:opacity-50"
+                    >
+                      <Download className="h-4 w-4" />
+                      {downloadingApk
+                        ? `Descargando (${downloadProgress}%)...`
+                        : 'Descargar actualización'}
+                    </button>
+                  ) : (
+                    <a
+                      href={releaseCheck.downloadUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#2D5BFF] py-2.5 text-xs font-bold text-white hover:bg-[#254CE0]"
+                    >
+                      <Download className="h-4 w-4" />
+                      Descargar actualización
+                    </a>
+                  )
+                ) : (
+                  <p className="text-[11px] text-[#FFB800]">
+                    Este release aún no incluye un archivo .apk adjunto.
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

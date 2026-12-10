@@ -1,15 +1,22 @@
 import { App } from '@capacitor/app';
 import { Directory, Filesystem } from '@capacitor/filesystem';
+import { LocalNotifications } from '@capacitor/local-notifications';
 import { FileOpener } from '@capacitor-community/file-opener';
 import { isNativeRuntime, requestJson } from './nativeHttp';
 
 const ENV_META = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
 const LAST_DOWNLOAD_META_KEY = 'bakalist_apk_download_meta';
+const NOTIFIED_TAG_KEY = 'bakalist_last_notified_release';
 const UPDATES_SUBDIR = 'updates';
+const UPDATE_CHANNEL_ID = 'bakalist_updates';
+const UPDATE_NOTIFICATION_ID = 1001;
+
+export const GITHUB_REPO = 'RIICH1/Bakalist-web';
 
 export interface InstalledAppMeta {
   version: string;
   build: string;
+  buildDate: string | null;
   packageId: string;
   isNative: boolean;
 }
@@ -34,8 +41,19 @@ export interface ResidualFilesInfo {
   files: string[];
 }
 
-export function getDefaultGithubRepo(): string {
-  return (ENV_META.VITE_GITHUB_REPO || '').trim();
+interface GithubReleaseApi {
+  tag_name?: string;
+  name?: string;
+  published_at?: string;
+  body?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  assets?: Array<{
+    name?: string;
+    size?: number;
+    browser_download_url?: string;
+    content_type?: string;
+  }>;
 }
 
 export function normalizeVersionTuple(raw: string): number[] {
@@ -53,6 +71,17 @@ export function formatVersionDisplay(raw: string): string {
   return clean.startsWith('v') || clean.startsWith('V') ? clean : `v${clean}`;
 }
 
+export function formatBuildDateDisplay(isoDate: string | null | undefined): string | null {
+  if (!isoDate) return null;
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toLocaleDateString('es-ES', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
 export function compareVersions(installed: string, candidate: string): number {
   const a = normalizeVersionTuple(installed);
   const b = normalizeVersionTuple(candidate);
@@ -67,16 +96,18 @@ export function compareVersions(installed: string, candidate: string): number {
 }
 
 export async function getInstalledAppMeta(): Promise<InstalledAppMeta> {
-  const fallbackVersion = (ENV_META.VITE_APP_VERSION || '1.0.0').replace(/^v/i, '');
-  const fallbackBuild = ENV_META.VITE_APP_BUILD || '1';
+  const fallbackVersion = (ENV_META.VITE_APP_VERSION || '1.0.0').replace(/^v/i, '').trim();
+  const fallbackBuild = (ENV_META.VITE_APP_BUILD || '1').trim();
+  const buildDate = (ENV_META.VITE_APP_BUILD_DATE || '').trim() || null;
   const isNative = isNativeRuntime();
 
   if (isNative) {
     try {
       const info = await App.getInfo();
       return {
-        version: (info.version || fallbackVersion).replace(/^v/i, ''),
+        version: (info.version || fallbackVersion).replace(/^v/i, '').trim(),
         build: info.build || fallbackBuild,
+        buildDate,
         packageId: info.id || 'com.riichi.bakalist.web',
         isNative: true,
       };
@@ -88,48 +119,48 @@ export async function getInstalledAppMeta(): Promise<InstalledAppMeta> {
   return {
     version: fallbackVersion,
     build: fallbackBuild,
+    buildDate,
     packageId: 'com.riichi.bakalist.web',
     isNative,
   };
 }
 
-export async function checkGithubLatestRelease(repoInput: string): Promise<ReleaseCheckResult> {
-  const cleanRepo = repoInput
-    .trim()
-    .replace(/^https?:\/\/github\.com\//i, '')
-    .replace(/\.git$/i, '')
-    .replace(/^\/+|\/+$/g, '');
-
-  if (!/^[^/\s]+\/[^/\s]+$/.test(cleanRepo)) {
-    throw new Error('Ingresa el repositorio en formato usuario/repositorio (ej. tuusuario/BakaList-web).');
-  }
-
-  const installed = await getInstalledAppMeta();
-
-  interface GithubReleaseApi {
-    tag_name?: string;
-    name?: string;
-    published_at?: string;
-    body?: string;
-    assets?: Array<{
-      name?: string;
-      size?: number;
-      browser_download_url?: string;
-      content_type?: string;
-    }>;
-  }
-
-  const release = await requestJson<GithubReleaseApi>(
-    `https://api.github.com/repos/${cleanRepo}/releases/latest`,
-    {
-      headers: {
-        Accept: 'application/vnd.github+json',
-      },
-      timeoutMs: 12000,
-    },
+function pickBestRelease(list: GithubReleaseApi[]): GithubReleaseApi | null {
+  const published = list.filter((item) => !item.draft && Boolean(item.tag_name || item.name));
+  if (published.length === 0) return null;
+  const withApk = published.find((item) =>
+    (item.assets ?? []).some((a) => /\.apk$/i.test(a.name || '')),
   );
+  return withApk ?? published[0];
+}
 
-  const tagName = release.tag_name || release.name || '';
+export async function checkGithubLatestRelease(): Promise<ReleaseCheckResult> {
+  const installed = await getInstalledAppMeta();
+  const headers = {
+    Accept: 'application/vnd.github+json',
+  };
+
+  let release: GithubReleaseApi | null = null;
+
+  try {
+    release = await requestJson<GithubReleaseApi>(
+      `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`,
+      { headers, timeoutMs: 12000 },
+    );
+  } catch {
+    // Fallback to /releases when no release is explicitly marked as latest
+    const list = await requestJson<GithubReleaseApi[]>(
+      `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=10`,
+      { headers, timeoutMs: 12000 },
+    );
+    release = Array.isArray(list) ? pickBestRelease(list) : null;
+  }
+
+  if (!release) {
+    throw new Error('No se encontraron releases publicados en RIICH1/Bakalist-web.');
+  }
+
+  const tagName = (release.tag_name || release.name || '').trim();
   if (!tagName) {
     throw new Error('GitHub Releases no devolvió un tag de versión válido.');
   }
@@ -142,7 +173,7 @@ export async function checkGithubLatestRelease(repoInput: string): Promise<Relea
   const hasUpdate = compareVersions(installed.version, latestClean) < 0;
 
   return {
-    repo: cleanRepo,
+    repo: GITHUB_REPO,
     installedVersion: installed.version,
     latestVersion: latestClean,
     tagName,
@@ -156,29 +187,60 @@ export async function checkGithubLatestRelease(repoInput: string): Promise<Relea
   };
 }
 
-export async function listResidualApks(): Promise<ResidualFilesInfo> {
-  if (!isNativeRuntime()) {
-    return { count: 0, totalBytes: 0, files: [] };
-  }
+export async function notifyUpdateAvailableLocal(release: ReleaseCheckResult): Promise<void> {
+  if (!isNativeRuntime() || !release.hasUpdate) return;
+  try {
+    if (localStorage.getItem(NOTIFIED_TAG_KEY) === release.tagName) return;
 
-  const files: string[] = [];
-  let totalBytes = 0;
-
-  for (const dir of [Directory.Cache, Directory.ExternalCache]) {
-    try {
-      const res = await Filesystem.readdir({ directory: dir, path: UPDATES_SUBDIR });
-      for (const entry of res.files) {
-        if (entry.type === 'file' && entry.name.toLowerCase().endsWith('.apk')) {
-          files.push(`${UPDATES_SUBDIR}/${entry.name}`);
-          totalBytes += entry.size || 0;
-        }
-      }
-    } catch {
-      // Directory may not exist yet
+    let perm = await LocalNotifications.checkPermissions();
+    if (perm.display === 'prompt' || perm.display === 'prompt-with-rationale') {
+      perm = await LocalNotifications.requestPermissions();
     }
-  }
+    if (perm.display !== 'granted') return;
 
-  return { count: files.length, totalBytes, files };
+    await LocalNotifications.createChannel({
+      id: UPDATE_CHANNEL_ID,
+      name: 'Actualizaciones de BakaList-web',
+      description: 'Avisos cuando hay una nueva versión disponible en GitHub Releases',
+      importance: 4,
+      visibility: 1,
+    }).catch(() => undefined);
+
+    await LocalNotifications.schedule({
+      notifications: [
+        {
+          id: UPDATE_NOTIFICATION_ID,
+          title: `Nueva actualización disponible (${formatVersionDisplay(release.latestVersion)})`,
+          body: 'Toca para abrir Acerca de y descargar el nuevo APK.',
+          channelId: UPDATE_CHANNEL_ID,
+          extra: { action: 'update', tagName: release.tagName },
+        },
+      ],
+    });
+
+    localStorage.setItem(NOTIFIED_TAG_KEY, release.tagName);
+  } catch {
+    // Non-fatal if device disables notifications
+  }
+}
+
+export async function subscribeUpdateNotificationTap(onTap: () => void): Promise<() => void> {
+  if (!isNativeRuntime()) return () => undefined;
+  try {
+    const handle = await LocalNotifications.addListener(
+      'localNotificationActionPerformed',
+      (event) => {
+        if (event.notification?.id === UPDATE_NOTIFICATION_ID) {
+          onTap();
+        }
+      },
+    );
+    return () => {
+      handle.remove().catch(() => undefined);
+    };
+  } catch {
+    return () => undefined;
+  }
 }
 
 export async function cleanupResidualApks(): Promise<ResidualFilesInfo> {
@@ -215,7 +277,6 @@ export async function autoCleanupResidualApksOnStartup(): Promise<number> {
   try {
     const rawMeta = localStorage.getItem(LAST_DOWNLOAD_META_KEY);
     if (!rawMeta) {
-      // Clean any orphaned APKs older than 12 hours
       const now = Date.now();
       let removed = 0;
       for (const dir of [Directory.Cache, Directory.ExternalCache]) {
@@ -224,10 +285,11 @@ export async function autoCleanupResidualApksOnStartup(): Promise<number> {
           for (const entry of listing.files) {
             if (entry.type === 'file' && entry.name.toLowerCase().endsWith('.apk')) {
               const ageMs = now - (entry.mtime || 0);
-              if (!entry.mtime || ageMs > 12 * 3600_000) {
-                await Filesystem.deleteFile({ directory: dir, path: `${UPDATES_SUBDIR}/${entry.name}` }).catch(
-                  () => undefined,
-                );
+              if (!entry.mtime || ageMs > 6 * 3600_000) {
+                await Filesystem.deleteFile({
+                  directory: dir,
+                  path: `${UPDATES_SUBDIR}/${entry.name}`,
+                }).catch(() => undefined);
                 removed++;
               }
             }
@@ -241,7 +303,7 @@ export async function autoCleanupResidualApksOnStartup(): Promise<number> {
 
     const parsed = JSON.parse(rawMeta) as { version?: string; downloadedAt?: number };
     const installed = await getInstalledAppMeta();
-    const expired = parsed.downloadedAt ? Date.now() - parsed.downloadedAt > 24 * 3600_000 : true;
+    const expired = parsed.downloadedAt ? Date.now() - parsed.downloadedAt > 12 * 3600_000 : true;
     const alreadyApplied = parsed.version
       ? compareVersions(installed.version, parsed.version) >= 0
       : false;
@@ -266,11 +328,11 @@ export async function downloadAndLaunchApkInstaller(params: {
 
   if (!isNativeRuntime()) {
     throw new Error(
-      'La descarga e instalación directa de APK solo está disponible dentro de la app Android (APK). En navegador web puedes descargarla desde GitHub Releases.',
+      'La descarga e instalación directa de APK solo está disponible dentro de la app Android (APK).',
     );
   }
 
-  onProgress?.(0, 'Limpiando descargas anteriores...');
+  onProgress?.(0, 'Preparando descarga...');
   await cleanupResidualApks();
 
   const safeName = (assetName || `BakaList-web-${targetVersion}.apk`).replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -282,7 +344,7 @@ export async function downloadAndLaunchApkInstaller(params: {
     recursive: true,
   }).catch(() => undefined);
 
-  onProgress?.(2, 'Descargando APK desde GitHub Releases...');
+  onProgress?.(2, 'Descargando APK...');
 
   const handle = await Filesystem.addListener('progress', (ev) => {
     if (ev.url === downloadUrl || !ev.url) {
@@ -316,7 +378,7 @@ export async function downloadAndLaunchApkInstaller(params: {
   const stat = await Filesystem.stat({ directory: Directory.Cache, path: relPath });
   if (!stat || stat.size < 100_000) {
     await cleanupResidualApks();
-    throw new Error('El archivo descargado no parece un APK válido (tamaño insuficiente).');
+    throw new Error('El archivo descargado no parece un APK válido.');
   }
 
   const uriRes = await Filesystem.getUri({
