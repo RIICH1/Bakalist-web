@@ -10,12 +10,15 @@ import {
   genreStage,
   stageColor,
 } from '../rpg';
-import type { MyListItem, RpgState } from '../types';
+import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
+import type { AccountSettings, MyListItem, RpgState, UserProfile } from '../types';
 import { AppHeader, MangaCover } from './Common';
 
 export function RpgScreen({
   rpg,
   myList,
+  settings,
+  user,
   username,
   onStartCombat,
   onAttackMonster,
@@ -23,6 +26,8 @@ export function RpgScreen({
 }: {
   rpg: RpgState;
   myList: MyListItem[];
+  settings?: AccountSettings;
+  user?: UserProfile | null;
   username: string;
   onStartCombat: (item: MyListItem) => void;
   onAttackMonster: () => { damage: number; defeated: boolean; rewardXp: number; rewardGold: number };
@@ -34,6 +39,19 @@ export function RpgScreen({
   const [inCombatView, setInCombatView] = useState(false);
   const [lastHit, setLastHit] = useState<string | null>(null);
   const [victoryInfo, setVictoryInfo] = useState<{ xp: number; gold: number } | null>(null);
+
+  const sensitivePolicy = useMemo(
+    () => resolveEffectiveSensitivePolicy(user, settings),
+    [user, settings],
+  );
+
+  const activeMonster = useMemo(() => {
+    if (!rpg.activeMonster) return null;
+    if (isSeriesBlockedByPolicy({ genres: rpg.activeMonster.genres }, sensitivePolicy)) {
+      return null;
+    }
+    return rpg.activeMonster;
+  }, [rpg.activeMonster, sensitivePolicy]);
 
   const unlockedClasses = useMemo(() => evaluateUnlockedClasses(rpg), [rpg]);
   const unlockedClassIds = useMemo(() => new Set(unlockedClasses.map((c) => c.id)), [unlockedClasses]);
@@ -56,12 +74,13 @@ export function RpgScreen({
 
   const readingSeries = useMemo(() => {
     return myList
+      .filter((m) => !isSeriesBlockedByPolicy(m, sensitivePolicy))
       .filter((m) => m.statusInMyList === 'READING')
       .filter((m) => !dungeonQuery.trim() || m.title.toLowerCase().includes(dungeonQuery.toLowerCase()));
-  }, [myList, dungeonQuery]);
+  }, [myList, dungeonQuery, sensitivePolicy]);
 
-  if (inCombatView && (rpg.activeMonster || victoryInfo)) {
-    const monster = rpg.activeMonster;
+  if (inCombatView && (activeMonster || victoryInfo)) {
+    const monster = activeMonster;
     const hpPct = monster && monster.maxHp > 0 ? Math.max(0, Math.round((monster.hp / monster.maxHp) * 100)) : 0;
 
     return (
@@ -307,14 +326,14 @@ export function RpgScreen({
       </div>
 
       <div className="mx-4 mt-4">
-        {rpg.activeMonster ? (
+        {activeMonster ? (
           <div className="rounded-2xl border border-[#8B5CF6]/40 bg-[#1A2233] p-4">
             <div className="flex items-center gap-2">
               <ShieldAlert className="h-5 w-5 text-[#8B5CF6]" />
-              <h3 className="text-sm font-bold text-white">{rpg.activeMonster.title}</h3>
+              <h3 className="text-sm font-bold text-white">{activeMonster.title}</h3>
             </div>
             <p className="mt-1 text-xs text-[#8A93A6]">
-              HP: {rpg.activeMonster.hp} / {rpg.activeMonster.maxHp}
+              HP: {activeMonster.hp} / {activeMonster.maxHp}
             </p>
             <button
               type="button"

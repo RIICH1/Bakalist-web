@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Loader2, RefreshCw, Search, SlidersHorizontal, Star, X } from 'lucide-react';
-import type { AccountSettings, SeriesItem, ViewMode } from '../types';
+import type { AccountSettings, SeriesItem, UserProfile, ViewMode } from '../types';
 import { getOriginFlag } from '../origin';
+import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
 import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
 
 const TYPE_FILTERS = ['Todos', 'Solo Manga', 'Solo Manhwa', 'Solo Manhua', 'Solo OEL / Novel'];
@@ -54,6 +55,7 @@ export function ExploreScreen({
   isOfflineFallback,
   error,
   settings,
+  user,
   username,
   onSearchRemote,
   onLoadMore,
@@ -67,6 +69,7 @@ export function ExploreScreen({
   isOfflineFallback?: boolean;
   error?: string | null;
   settings: AccountSettings;
+  user?: UserProfile | null;
   username: string;
   onSearchRemote: (query: string) => void;
   onLoadMore: () => void;
@@ -96,7 +99,25 @@ export function ExploreScreen({
     return () => clearTimeout(timer);
   }, [searchInput, activeRemoteQuery, onSearchRemote]);
 
-  const hasLicenseData = useMemo(() => series.some((s) => s.licensed), [series]);
+  const sensitivePolicy = useMemo(
+    () => resolveEffectiveSensitivePolicy(user, settings),
+    [user, settings],
+  );
+
+  const allowedSeries = useMemo(
+    () => series.filter((s) => !isSeriesBlockedByPolicy(s, sensitivePolicy)),
+    [series, sensitivePolicy],
+  );
+
+  const visibleExcludeGenres = useMemo(
+    () =>
+      sensitivePolicy.mustBlockAllSensitive
+        ? EXCLUDE_GENRES.filter((g) => !['Gore', 'Adult', 'Ecchi', 'Smut', 'Hentai'].includes(g))
+        : EXCLUDE_GENRES,
+    [sensitivePolicy.mustBlockAllSensitive],
+  );
+
+  const hasLicenseData = useMemo(() => allowedSeries.some((s) => s.licensed), [allowedSeries]);
 
   const filtered = useMemo(() => {
     const pendingLocalQuery =
@@ -104,7 +125,7 @@ export function ExploreScreen({
         ? normalizeSearchText(searchInput)
         : '';
 
-    const out = series.filter((s) => {
+    const out = allowedSeries.filter((s) => {
       if (pendingLocalQuery) {
         const haystack = normalizeSearchText(
           [s.title, ...(s.alternativeTitles ?? []), ...s.genres, s.description ?? ''].join(' '),
@@ -160,7 +181,7 @@ export function ExploreScreen({
     }
     return out;
   }, [
-    series,
+    allowedSeries,
     searchInput,
     activeRemoteQuery,
     typeFilter,
@@ -300,7 +321,7 @@ export function ExploreScreen({
           <div>
             <p className="mb-1.5 text-xs font-medium text-[#8A93A6]">Excluir géneros (no mostrar)</p>
             <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
-              {EXCLUDE_GENRES.map((g) => (
+              {visibleExcludeGenres.map((g) => (
                 <FilterChip
                   key={g}
                   label={g}
@@ -324,7 +345,7 @@ export function ExploreScreen({
         </span>
         {isOfflineFallback && (
           <span className="rounded bg-[#FFB800]/15 px-2 py-0.5 text-[10px] font-semibold text-[#FFB800]">
-            {series.length > 0 ? 'Caché local' : 'Sin conexión'}
+            {allowedSeries.length > 0 ? 'Caché local' : 'Sin conexión'}
           </span>
         )}
       </div>

@@ -23,6 +23,9 @@ export interface UserProfile {
   id: number;
   username: string;
   avatarUrl?: string | null;
+  birthDate?: string | null;
+  muAge?: number | null;
+  ageVerifiedFromMu?: boolean;
   updatedAt: number;
 }
 
@@ -42,6 +45,7 @@ export interface ReleaseItem {
   rating: number | null;
   coverUrl: string | null;
   genres: string[];
+  categories?: string[];
   inMyList?: boolean;
   favorite?: boolean;
 }
@@ -76,6 +80,7 @@ export interface MyListItem {
   origin: MangaOrigin;
   type: string;
   genres: string[];
+  categories?: string[];
   ratingMangaUpdates: number | null;
   myRating: number | null;
   statusInMyList: ListStatus;
@@ -95,6 +100,7 @@ export interface RankingItem {
   origin: MangaOrigin;
   isNovel: boolean;
   genres: string[];
+  categories?: string[];
   type: string;
   publishers: string[];
   magazines: string[];
@@ -113,6 +119,7 @@ export interface SeriesPreview {
   type?: string | null;
   bayesianRating?: number | null;
   genres?: string[];
+  categories?: string[];
   latestChapter?: string | null;
 }
 

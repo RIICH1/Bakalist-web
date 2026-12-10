@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, Bookmark, RefreshCw, Search, SlidersHorizontal, Star, X } from 'lucide-react';
-import type { AccountSettings, ReleaseItem, ViewMode } from '../types';
+import type { AccountSettings, ReleaseItem, UserProfile, ViewMode } from '../types';
 import { getOriginFlag } from '../origin';
+import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
 import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
 
 const TYPE_FILTERS = ['Todos', 'Manga', 'Manhwa', 'Manhua', 'Novel'];
@@ -41,6 +42,7 @@ export function ReleasesScreen({
   isOfflineFallback,
   error,
   settings,
+  user,
   username,
   onRefresh,
   onLoadMore,
@@ -56,6 +58,7 @@ export function ReleasesScreen({
   isOfflineFallback?: boolean;
   error?: string | null;
   settings: AccountSettings;
+  user?: UserProfile | null;
   username: string;
   onRefresh: () => void;
   onLoadMore?: () => void;
@@ -72,11 +75,29 @@ export function ReleasesScreen({
   const [excludeGenres, setExcludeGenres] = useState<string[]>([]);
   const [hideCompleted, setHideCompleted] = useState(false);
 
+  const sensitivePolicy = useMemo(
+    () => resolveEffectiveSensitivePolicy(user, settings),
+    [user, settings],
+  );
+
+  const allowedReleases = useMemo(
+    () => releases.filter((r) => !isSeriesBlockedByPolicy(r, sensitivePolicy)),
+    [releases, sensitivePolicy],
+  );
+
+  const visibleExcludeGenres = useMemo(
+    () =>
+      sensitivePolicy.mustBlockAllSensitive
+        ? EXCLUDE_GENRES.filter((g) => !['Adult', 'Ecchi', 'Smut', 'Hentai'].includes(g))
+        : EXCLUDE_GENRES,
+    [sensitivePolicy.mustBlockAllSensitive],
+  );
+
   const filtered = useMemo(() => {
     const now = Date.now();
     const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     const q = norm(query.trim());
-    return releases.filter((r) => {
+    return allowedReleases.filter((r) => {
       if (q && !norm(`${r.title} ${r.seriesTitle} ${r.groupName ?? ''}`).includes(q)) {
         return false;
       }
@@ -93,19 +114,11 @@ export function ReleasesScreen({
       if (hideCompleted && r.completed) return false;
       if (demographics.length > 0 && !demographics.some((d) => r.genres.includes(d))) return false;
       if (excludeGenres.some((g) => r.genres.includes(g))) return false;
-      if (settings.sensitiveEnabled) {
-        if (settings.sensitiveLevel === 'HIDE_EXPLICIT' && r.genres.some((g) => ['Hentai', 'Smut'].includes(g))) {
-          return false;
-        }
-        if (settings.sensitiveLevel === 'HIDE_ALL' && r.genres.some((g) => ['Hentai', 'Smut', 'Adult', 'Ecchi'].includes(g))) {
-          return false;
-        }
-      }
       const hiddenByPref = r.genres.some((g) => settings.genrePrefs[g] === 'HIDDEN');
       if (hiddenByPref) return false;
       return true;
     });
-  }, [releases, query, typeFilter, timeFilter, hideCompleted, demographics, excludeGenres, settings, myListSeriesIds]);
+  }, [allowedReleases, query, typeFilter, timeFilter, hideCompleted, demographics, excludeGenres, settings.genrePrefs, myListSeriesIds]);
 
   const groups = useMemo(() => {
     const map = new Map<string, ReleaseItem[]>();
@@ -187,10 +200,10 @@ export function ReleasesScreen({
       </div>
 
       <div className="flex items-center justify-between px-4 pt-2 text-[11px] text-[#8A93A6]">
-        <span>{filtered.length} lanzamientos mostrados ({releases.length} cargados desde MangaUpdates)</span>
+        <span>{filtered.length} lanzamientos mostrados ({allowedReleases.length} disponibles)</span>
         {isOfflineFallback && (
           <span className="rounded bg-[#FFB800]/15 px-2 py-0.5 text-[10px] font-semibold text-[#FFB800]">
-            {releases.length > 0 ? 'Caché local' : 'Sin conexión'}
+            {allowedReleases.length > 0 ? 'Caché local' : 'Sin conexión'}
           </span>
         )}
       </div>
@@ -369,7 +382,7 @@ export function ReleasesScreen({
               <div>
                 <p className="mb-2 text-xs font-semibold text-[#8A93A6]">Excluir géneros</p>
                 <div className="flex flex-wrap gap-2">
-                  {EXCLUDE_GENRES.map((g) => (
+                  {visibleExcludeGenres.map((g) => (
                     <FilterChip
                       key={g}
                       label={g}

@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, ArrowDown, ArrowUp, Minus, RefreshCw, SlidersHorizontal, Star, Trophy, X } from 'lucide-react';
-import type { AccountSettings, RankingItem, ViewMode } from '../types';
+import type { AccountSettings, RankingItem, UserProfile, ViewMode } from '../types';
 import { getOriginFlag } from '../origin';
+import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
 import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
 
 const CATEGORY_GROUPS: Array<{ title: string; items: Array<{ id: string; label: string }> }> = [
@@ -44,6 +45,7 @@ export function RankingScreen({
   mode,
   error,
   settings,
+  user,
   username,
   myListSeriesIds,
   onSelectMode,
@@ -56,6 +58,7 @@ export function RankingScreen({
   mode: string;
   error?: string | null;
   settings: AccountSettings;
+  user?: UserProfile | null;
   username: string;
   myListSeriesIds: Set<number>;
   onSelectMode: (mode: string) => void;
@@ -68,15 +71,29 @@ export function RankingScreen({
   const [demographics, setDemographics] = useState<string[]>([]);
   const [excludeGenres, setExcludeGenres] = useState<string[]>([]);
 
+  const sensitivePolicy = useMemo(
+    () => resolveEffectiveSensitivePolicy(user, settings),
+    [user, settings],
+  );
+
+  const visibleExcludeGenres = useMemo(
+    () =>
+      sensitivePolicy.mustBlockAllSensitive
+        ? EXCLUDE_GENRES.filter((g) => !['Adult', 'Ecchi', 'Smut', 'Hentai'].includes(g))
+        : EXCLUDE_GENRES,
+    [sensitivePolicy.mustBlockAllSensitive],
+  );
+
   const filtered = useMemo(() => {
     return items.filter((item) => {
+      if (isSeriesBlockedByPolicy(item, sensitivePolicy)) return false;
       if (originFilter !== 'Todos' && item.type.toLowerCase() !== originFilter.toLowerCase()) return false;
       if (demographics.length > 0 && !demographics.some((d) => item.genres.includes(d))) return false;
       if (excludeGenres.some((g) => item.genres.includes(g))) return false;
       if (item.genres.some((g) => settings.genrePrefs[g] === 'HIDDEN')) return false;
       return true;
     });
-  }, [items, originFilter, demographics, excludeGenres, settings.genrePrefs]);
+  }, [items, sensitivePolicy, originFilter, demographics, excludeGenres, settings.genrePrefs]);
 
   const activeCategoryLabel =
     CATEGORY_GROUPS.flatMap((g) => g.items).find((c) => c.id === mode)?.label ?? 'Weekly';
@@ -167,7 +184,7 @@ export function RankingScreen({
           <div>
             <p className="mb-1.5 text-xs text-[#8A93A6]">Excluir géneros</p>
             <div className="flex flex-wrap gap-2">
-              {EXCLUDE_GENRES.map((g) => (
+              {visibleExcludeGenres.map((g) => (
                 <FilterChip
                   key={g}
                   label={g}

@@ -24,6 +24,7 @@ import {
 import { isNativeRuntime } from './nativeHttp';
 import { getOriginFlag } from './origin';
 import { calculatePlayerDamage } from './rpg';
+import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from './sensitive';
 import {
   autoCleanupResidualApksOnStartup,
   checkGithubLatestRelease,
@@ -211,9 +212,12 @@ export function App() {
     setSyncingList(true);
     setMyListError(null);
     try {
-      const res = await syncMyListFromServer();
+      const [res, sessionStatus] = await Promise.all([
+        syncMyListFromServer(),
+        verifySession().catch(() => ({ valid: true })),
+      ]);
       setMyList(res.items);
-      setSessionExpired(Boolean(res.sessionExpired));
+      setSessionExpired(Boolean(res.sessionExpired || sessionStatus.valid === false));
       setMyListError(res.error ?? null);
       const refreshedUser = getStoredUser();
       if (refreshedUser) {
@@ -289,6 +293,28 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
 
+  const sensitivePolicy = useMemo(
+    () => resolveEffectiveSensitivePolicy(user, settings),
+    [user, settings],
+  );
+
+  const blockedSeriesIds = useMemo(() => {
+    const blocked = new Set<number>();
+    for (const r of releases) {
+      if (r.seriesId > 0 && isSeriesBlockedByPolicy(r, sensitivePolicy)) blocked.add(r.seriesId);
+    }
+    for (const s of exploreSeries) {
+      if (s.seriesId > 0 && isSeriesBlockedByPolicy(s, sensitivePolicy)) blocked.add(s.seriesId);
+    }
+    for (const m of myList) {
+      if (m.seriesId > 0 && isSeriesBlockedByPolicy(m, sensitivePolicy)) blocked.add(m.seriesId);
+    }
+    for (const rk of ranking) {
+      if (rk.seriesId > 0 && isSeriesBlockedByPolicy(rk, sensitivePolicy)) blocked.add(rk.seriesId);
+    }
+    return blocked;
+  }, [releases, exploreSeries, myList, ranking, sensitivePolicy]);
+
   const myListSeriesIds = useMemo(() => new Set(myList.map((m) => m.seriesId)), [myList]);
 
   const detailPreview = useMemo<SeriesPreview | null>(() => {
@@ -306,6 +332,7 @@ export function App() {
         type: fromExplore.type,
         bayesianRating: fromExplore.bayesianRating,
         genres: fromExplore.genres,
+        categories: fromExplore.categories,
         latestChapter: fromExplore.latestChapter,
       };
     }
@@ -319,6 +346,7 @@ export function App() {
         type: fromMyList.type,
         bayesianRating: fromMyList.ratingMangaUpdates,
         genres: fromMyList.genres,
+        categories: fromMyList.categories,
         latestChapter: fromMyList.totalChapters ? String(fromMyList.totalChapters) : null,
       };
     }
@@ -332,6 +360,7 @@ export function App() {
         type: fromRelease.type,
         bayesianRating: fromRelease.rating,
         genres: fromRelease.genres,
+        categories: fromRelease.categories,
         latestChapter: fromRelease.chapter,
       };
     }
@@ -345,6 +374,7 @@ export function App() {
         type: fromRanking.type,
         bayesianRating: fromRanking.rating,
         genres: fromRanking.genres,
+        categories: fromRanking.categories,
         latestChapter: null,
       };
     }
@@ -398,12 +428,23 @@ export function App() {
   }
 
   function handleQuickAddSeries(seriesId: number) {
+    if (blockedSeriesIds.has(seriesId)) {
+      showToast('Serie no disponible');
+      return;
+    }
     if (myListSeriesIds.has(seriesId)) {
       setDetailSeriesId(seriesId);
       return;
     }
     const foundRelease = releases.find((r) => r.seriesId === seriesId);
     const foundSeries = exploreSeries.find((s) => s.seriesId === seriesId);
+    if (
+      isSeriesBlockedByPolicy(foundRelease, sensitivePolicy) ||
+      isSeriesBlockedByPolicy(foundSeries, sensitivePolicy)
+    ) {
+      showToast('Serie no disponible');
+      return;
+    }
     const newItem: MyListItem = {
       id: `1-${seriesId}`,
       listId: 1,
@@ -428,6 +469,7 @@ export function App() {
   }
 
   function handleAddFromDetail(detail: SeriesDetail) {
+    if (isSeriesBlockedByPolicy(detail, sensitivePolicy)) return;
     if (myListSeriesIds.has(detail.seriesId)) return;
     const newItem: MyListItem = {
       id: `1-${detail.seriesId}`,
@@ -710,6 +752,7 @@ export function App() {
           isOfflineFallback={releasesOffline}
           error={releasesError}
           settings={settings}
+          user={user}
           username={user.username}
           onRefresh={() => refreshReleases(true)}
           onLoadMore={loadMoreReleases}
@@ -724,6 +767,7 @@ export function App() {
                 type: rel.type,
                 bayesianRating: rel.rating,
                 genres: rel.genres,
+                categories: rel.categories,
                 latestChapter: rel.chapter,
               });
             } else {
@@ -744,6 +788,7 @@ export function App() {
           isOfflineFallback={exploreOffline}
           error={exploreError}
           settings={settings}
+          user={user}
           username={user.username}
           onSearchRemote={searchExplore}
           onLoadMore={loadMoreExplore}
@@ -759,6 +804,7 @@ export function App() {
           sessionExpired={sessionExpired}
           syncError={myListError}
           settings={settings}
+          user={user}
           username={user.username}
           onSync={syncList}
           onRelogin={handleLogout}
@@ -773,6 +819,8 @@ export function App() {
         <RpgScreen
           rpg={rpg}
           myList={myList}
+          settings={settings}
+          user={user}
           username={user.username}
           onStartCombat={handleStartCombat}
           onAttackMonster={handleAttackMonster}
@@ -787,6 +835,7 @@ export function App() {
           mode={rankingMode}
           error={rankingError}
           settings={settings}
+          user={user}
           username={user.username}
           myListSeriesIds={myListSeriesIds}
           onSelectMode={(m) => {
@@ -805,6 +854,7 @@ export function App() {
           myList={myList}
           loading={loadingReleases}
           settings={settings}
+          user={user}
           username={user.username}
           onRefresh={refreshReleases}
           onViewModeChange={handleViewModeChange}
@@ -850,6 +900,8 @@ export function App() {
           directSourceManga={directSourceManga}
           myListItem={myList.find((m) => m.seriesId === detailSeriesId)}
           settings={settings}
+          user={user}
+          blockedSeriesIds={blockedSeriesIds}
           installedSources={installedSources}
           onOpenSourcesManager={handleOpenSourcesManager}
           onTogglePin={handleTogglePinSource}

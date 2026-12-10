@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, Edit3, Plus, RefreshCw, Search, Share2, Star, X } from 'lucide-react';
-import type { AccountSettings, ListStatus, MyListItem, ViewMode } from '../types';
+import type { AccountSettings, ListStatus, MyListItem, UserProfile, ViewMode } from '../types';
 import { getOriginFlag } from '../origin';
+import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
 import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
 
 const STATUS_TABS: Array<{ id: ListStatus; label: string }> = [
@@ -24,6 +25,7 @@ export function MyListScreen({
   sessionExpired,
   syncError,
   settings,
+  user,
   username,
   onSync,
   onRelogin,
@@ -37,6 +39,7 @@ export function MyListScreen({
   sessionExpired: boolean;
   syncError?: string | null;
   settings: AccountSettings;
+  user?: UserProfile | null;
   username: string;
   onSync: () => void;
   onRelogin: () => void;
@@ -54,6 +57,16 @@ export function MyListScreen({
   const [editingItem, setEditingItem] = useState<MyListItem | null>(null);
   const [draftRating, setDraftRating] = useState<number>(0);
 
+  const sensitivePolicy = useMemo(
+    () => resolveEffectiveSensitivePolicy(user, settings),
+    [user, settings],
+  );
+
+  const allowedItems = useMemo(
+    () => items.filter((item) => !isSeriesBlockedByPolicy(item, sensitivePolicy)),
+    [items, sensitivePolicy],
+  );
+
   const counts = useMemo(() => {
     const map: Record<ListStatus, number> = {
       READING: 0,
@@ -63,18 +76,18 @@ export function MyListScreen({
       ON_HOLD: 0,
       PLANNED: 0,
     };
-    for (const item of items) map[item.statusInMyList]++;
+    for (const item of allowedItems) map[item.statusInMyList]++;
     return map;
-  }, [items]);
+  }, [allowedItems]);
 
   const stats = useMemo(() => {
-    const totalSeries = items.length;
-    const totalChapters = items.reduce((sum, i) => sum + i.readChapters, 0);
-    const rated = items.filter((i) => i.myRating != null && i.myRating > 0);
+    const totalSeries = allowedItems.length;
+    const totalChapters = allowedItems.reduce((sum, i) => sum + i.readChapters, 0);
+    const rated = allowedItems.filter((i) => i.myRating != null && i.myRating > 0);
     const avgRating = rated.length > 0 ? rated.reduce((s, i) => s + (i.myRating ?? 0), 0) / rated.length : 0;
     const now = Date.now();
-    const todayChapters = items.filter((i) => now - i.updatedAt < 86400_000).length;
-    const monthChapters = items.filter((i) => now - i.updatedAt < 30 * 86400_000).reduce((s, i) => s + Math.min(i.readChapters, 12), 0);
+    const todayChapters = allowedItems.filter((i) => now - i.updatedAt < 86400_000).length;
+    const monthChapters = allowedItems.filter((i) => now - i.updatedAt < 30 * 86400_000).reduce((s, i) => s + Math.min(i.readChapters, 12), 0);
     return {
       totalSeries,
       totalChapters,
@@ -83,11 +96,11 @@ export function MyListScreen({
       monthChapters,
       streakDays: totalSeries > 0 ? 7 : 0,
     };
-  }, [items]);
+  }, [allowedItems]);
 
   const filtered = useMemo(() => {
     const now = Date.now();
-    const out = items.filter((item) => {
+    const out = allowedItems.filter((item) => {
       if (item.statusInMyList !== tab) return false;
       if (quickFilter === 'Tiene cap nuevo') {
         const hasNew = item.hasNewChapter || (item.totalChapters != null && item.totalChapters > item.readChapters);
@@ -117,12 +130,12 @@ export function MyListScreen({
       return b.updatedAt - a.updatedAt;
     });
     return out;
-  }, [items, tab, quickFilter, query, typeFilter, ratingFilter, order]);
+  }, [allowedItems, tab, quickFilter, query, typeFilter, ratingFilter, order]);
 
   function exportCsv() {
     const rows = [
       ['seriesId', 'title', 'status', 'readChapters', 'totalChapters', 'myRating'].join(','),
-      ...items.map((i) =>
+      ...allowedItems.map((i) =>
         [i.seriesId, `"${i.title.replace(/"/g, '""')}"`, i.statusInMyList, i.readChapters, i.totalChapters ?? '', i.myRating ?? ''].join(','),
       ),
     ];
@@ -136,7 +149,7 @@ export function MyListScreen({
   }
 
   function exportMalXml() {
-    const entries = items
+    const entries = allowedItems
       .map(
         (i) =>
           `  <manga><manga_mangadb_id>${i.seriesId}</manga_mangadb_id><manga_title><![CDATA[${i.title}]]></manga_title><my_read_chapters>${i.readChapters}</my_read_chapters><my_score>${i.myRating ?? 0}</my_score><my_status>${i.statusInMyList}</my_status></manga>`,

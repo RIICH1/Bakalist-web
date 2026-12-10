@@ -2,8 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
-  CalendarDays,
-  Check,
+  Ban,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -15,12 +14,12 @@ import {
   RefreshCw,
   Search,
   Settings,
-  Shield,
   Smartphone,
   Star,
 } from 'lucide-react';
-import { safeExternalUrl } from '../api';
+import { normalizeCoverUrl, safeExternalUrl } from '../api';
 import { ALL_GENRES } from '../rpg';
+import { classifySensitiveLabel, resolveEffectiveSensitivePolicy } from '../sensitive';
 import {
   checkGithubLatestRelease,
   downloadAndLaunchApkInstaller,
@@ -34,7 +33,6 @@ import type {
   AccountSettings,
   CatalogSourceItem,
   GenrePref,
-  SensitiveLevel,
   UserProfile,
 } from '../types';
 import { AppHeader, ExtensionIcon } from './Common';
@@ -80,8 +78,8 @@ export function AccountScreen({
   }) => void;
 }) {
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
-  const [showBirthModal, setShowBirthModal] = useState(false);
-  const [birthInput, setBirthInput] = useState(settings.birthDate);
+
+  const sensitivePolicy = resolveEffectiveSensitivePolicy(user, settings);
 
   const [appMeta, setAppMeta] = useState<InstalledAppMeta | null>(null);
   const [releaseCheck, setReleaseCheck] = useState<ReleaseCheckResult | null>(initialReleaseCheck);
@@ -91,6 +89,23 @@ export function AccountScreen({
   const [downloadingApk, setDownloadingApk] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [downloadStage, setDownloadStage] = useState<string | null>(null);
+
+  const directAvatarSrc = user.avatarUrl || null;
+  const proxyAvatarSrc = normalizeCoverUrl(user.avatarUrl) || directAvatarSrc;
+  const [avatarStep, setAvatarStep] = useState<'direct' | 'proxy' | 'fallback'>(
+    directAvatarSrc ? 'direct' : 'fallback',
+  );
+
+  useEffect(() => {
+    setAvatarStep(directAvatarSrc ? 'direct' : 'fallback');
+  }, [directAvatarSrc, proxyAvatarSrc]);
+
+  const activeAvatarSrc =
+    avatarStep === 'direct'
+      ? directAvatarSrc
+      : avatarStep === 'proxy'
+        ? proxyAvatarSrc
+        : null;
 
   useEffect(() => {
     if (initialReleaseCheck) {
@@ -162,7 +177,12 @@ export function AccountScreen({
     }
   }
 
+  function isGenreLockedSensitive(genre: string): boolean {
+    return sensitivePolicy.mustBlockAllSensitive && classifySensitiveLabel(genre) !== null;
+  }
+
   function cycleGenrePref(genre: string) {
+    if (isGenreLockedSensitive(genre)) return;
     const current = settings.genrePrefs[genre] ?? 'NEUTRAL';
     const next: GenrePref =
       current === 'NEUTRAL' ? 'FAVORITE' : current === 'FAVORITE' ? 'HIDDEN' : 'NEUTRAL';
@@ -170,6 +190,20 @@ export function AccountScreen({
       ...settings,
       genrePrefs: { ...settings.genrePrefs, [genre]: next },
     });
+  }
+
+  function handleResetGenres() {
+    if (!sensitivePolicy.mustBlockAllSensitive) {
+      onUpdateSettings({ ...settings, genrePrefs: {} });
+      return;
+    }
+    const lockedPrefs: Record<string, GenrePref> = {};
+    for (const g of ALL_GENRES) {
+      if (classifySensitiveLabel(g) !== null) {
+        lockedPrefs[g] = 'HIDDEN';
+      }
+    }
+    onUpdateSettings({ ...settings, genrePrefs: lockedPrefs });
   }
 
   const activeDefaultSource =
@@ -231,8 +265,28 @@ export function AccountScreen({
       <div className="space-y-4 px-4 pt-2">
         <div className="rounded-2xl border border-white/[0.06] bg-[#1A2233] p-4">
           <div className="flex items-center gap-3.5">
-            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full border-2 border-[#6EA8FF] bg-[#0B0F1A] text-2xl font-bold text-white">
-              {user.username.slice(0, 1).toUpperCase()}
+            <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-[#6EA8FF] bg-[#0B0F1A] text-2xl font-bold text-white">
+              {activeAvatarSrc ? (
+                <img
+                  src={activeAvatarSrc}
+                  alt={user.username}
+                  referrerPolicy="no-referrer"
+                  onError={() => {
+                    if (
+                      avatarStep === 'direct' &&
+                      proxyAvatarSrc &&
+                      proxyAvatarSrc !== directAvatarSrc
+                    ) {
+                      setAvatarStep('proxy');
+                    } else {
+                      setAvatarStep('fallback');
+                    }
+                  }}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                user.username.slice(0, 1).toUpperCase()
+              )}
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -524,69 +578,6 @@ export function AccountScreen({
         </div>
 
         <div className="space-y-2">
-          <h2 className="text-sm font-bold text-white">Seguridad y Contenido</h2>
-          <div className="rounded-xl border border-white/[0.06] bg-[#1A2233] p-4">
-            <div className="flex items-center gap-2">
-              <CalendarDays className="h-4 w-4 text-[#6EA8FF]" />
-              <span className="text-sm font-bold text-white">Fecha de nacimiento</span>
-            </div>
-            <div className="mt-2 flex items-center gap-2 text-xs">
-              <Check className={`h-4 w-4 ${settings.isAdult ? 'text-[#00D68F]' : 'text-[#FF4D4D]'}`} />
-              <span className={settings.isAdult ? 'text-[#00D68F]' : 'text-[#FF4D4D]'}>
-                {settings.isAdult
-                  ? 'Mayor de 18 · Verificado en este dispositivo'
-                  : 'Menor de 18 · Filtro sensible forzado'}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowBirthModal(true)}
-              className="mt-3 rounded-lg bg-[#0B0F1A] px-3 py-1.5 text-xs font-medium text-white"
-            >
-              Cambiar fecha
-            </button>
-          </div>
-
-          <div className="rounded-xl border border-white/[0.06] bg-[#1A2233] p-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Shield className="h-4 w-4 text-[#6EA8FF]" />
-                <span className="text-sm font-bold text-white">Contenido sensible</span>
-              </div>
-              <input
-                type="checkbox"
-                checked={settings.sensitiveEnabled}
-                onChange={(e) => onUpdateSettings({ ...settings, sensitiveEnabled: e.target.checked })}
-                className="h-4 w-4 accent-[#2D5BFF]"
-              />
-            </div>
-            {settings.sensitiveEnabled && (
-              <div className="mt-3 space-y-1.5">
-                {(
-                  [
-                    ['SHOW_ALL', 'Mostrar todo'],
-                    ['HIDE_EXPLICIT', 'Ocultar solo lo explícito (recomendado)'],
-                    ['HIDE_ALL', 'Ocultar todo lo sensible'],
-                  ] as Array<[SensitiveLevel, string]>
-                ).map(([lvl, label]) => (
-                  <button
-                    key={lvl}
-                    type="button"
-                    disabled={!settings.isAdult && lvl === 'SHOW_ALL'}
-                    onClick={() => onUpdateSettings({ ...settings, sensitiveLevel: lvl })}
-                    className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs ${
-                      settings.sensitiveLevel === lvl ? 'bg-[#2D5BFF] text-white' : 'bg-[#0B0F1A] text-[#8A93A6]'
-                    } disabled:opacity-40`}
-                  >
-                    <span>{label}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="space-y-2">
           <h2 className="text-sm font-bold text-white">Preferencias de la App</h2>
           <div className="space-y-3 rounded-xl border border-white/[0.06] bg-[#1A2233] p-4">
             <div>
@@ -635,7 +626,7 @@ export function AccountScreen({
             </div>
             <button
               type="button"
-              onClick={() => onUpdateSettings({ ...settings, genrePrefs: {} })}
+              onClick={handleResetGenres}
               className="rounded-lg bg-[#1A2233] px-2.5 py-1 text-xs text-[#8A93A6] hover:text-white"
             >
               Restablecer
@@ -643,20 +634,31 @@ export function AccountScreen({
           </div>
           <div className="mt-2 max-h-72 space-y-1 overflow-y-auto rounded-xl border border-white/[0.06] bg-[#1A2233] p-2">
             {ALL_GENRES.map((g) => {
-              const pref = settings.genrePrefs[g] ?? 'NEUTRAL';
+              const locked = isGenreLockedSensitive(g);
+              const pref: GenrePref = locked ? 'HIDDEN' : (settings.genrePrefs[g] ?? 'NEUTRAL');
               return (
                 <button
                   key={g}
                   type="button"
+                  disabled={locked}
+                  aria-disabled={locked}
                   onClick={() => cycleGenrePref(g)}
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs hover:bg-[#0B0F1A]"
+                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs ${
+                    locked ? 'cursor-not-allowed opacity-70' : 'hover:bg-[#0B0F1A]'
+                  }`}
                 >
-                  <span className="font-medium text-white">{g}</span>
+                  <span className={`font-medium ${locked ? 'text-[#8A93A6]' : 'text-white'}`}>{g}</span>
                   <div className="flex items-center gap-2">
-                    <Star
-                      className={`h-4 w-4 ${pref === 'FAVORITE' ? 'fill-[#FFB800] text-[#FFB800]' : 'text-[#5F6B80]'}`}
-                    />
-                    <EyeOff className={`h-4 w-4 ${pref === 'HIDDEN' ? 'text-[#FF4D4D]' : 'text-[#5F6B80]'}`} />
+                    {locked ? (
+                      <Ban className="h-4 w-4 text-[#FF4D4D]" />
+                    ) : (
+                      <>
+                        <Star
+                          className={`h-4 w-4 ${pref === 'FAVORITE' ? 'fill-[#FFB800] text-[#FFB800]' : 'text-[#5F6B80]'}`}
+                        />
+                        <EyeOff className={`h-4 w-4 ${pref === 'HIDDEN' ? 'text-[#FF4D4D]' : 'text-[#5F6B80]'}`} />
+                      </>
+                    )}
                   </div>
                 </button>
               );
@@ -686,48 +688,6 @@ export function AccountScreen({
               <button
                 type="button"
                 onClick={() => setShowLogoutConfirm(false)}
-                className="flex-1 rounded-xl bg-[#0B0F1A] py-2 text-xs font-semibold text-white"
-              >
-                Cancelar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showBirthModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-white/10 bg-[#1A2233] p-5">
-            <h3 className="text-base font-bold text-white">Fecha de nacimiento</h3>
-            <input
-              type="date"
-              value={birthInput}
-              onChange={(e) => setBirthInput(e.target.value)}
-              className="mt-3 w-full rounded-xl border border-white/10 bg-[#0B0F1A] px-3 py-2 text-sm text-white"
-            />
-            <div className="mt-4 flex gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const dt = new Date(birthInput);
-                  const cutoff = new Date();
-                  cutoff.setFullYear(cutoff.getFullYear() - 18);
-                  const isAdult = !Number.isNaN(dt.getTime()) && dt <= cutoff;
-                  onUpdateSettings({
-                    ...settings,
-                    birthDate: birthInput,
-                    isAdult,
-                    sensitiveLevel: isAdult ? settings.sensitiveLevel : 'HIDE_ALL',
-                  });
-                  setShowBirthModal(false);
-                }}
-                className="flex-1 rounded-xl bg-[#2D5BFF] py-2 text-xs font-semibold text-white"
-              >
-                Guardar
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowBirthModal(false)}
                 className="flex-1 rounded-xl bg-[#0B0F1A] py-2 text-xs font-semibold text-white"
               >
                 Cancelar

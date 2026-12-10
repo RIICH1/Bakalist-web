@@ -1,7 +1,8 @@
 import React, { useMemo } from 'react';
 import { Bell, CalendarDays, RefreshCw } from 'lucide-react';
-import type { AccountSettings, MyListItem, ReleaseItem, ViewMode } from '../types';
+import type { AccountSettings, MyListItem, ReleaseItem, UserProfile, ViewMode } from '../types';
 import { getOriginFlag } from '../origin';
+import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
 import { AppHeader, MangaCover, OriginFlag, ViewToggle } from './Common';
 
 export function AgendaScreen({
@@ -9,6 +10,7 @@ export function AgendaScreen({
   myList,
   loading,
   settings,
+  user,
   username,
   onRefresh,
   onViewModeChange,
@@ -18,16 +20,33 @@ export function AgendaScreen({
   myList: MyListItem[];
   loading: boolean;
   settings: AccountSettings;
+  user?: UserProfile | null;
   username: string;
   onRefresh: () => void;
   onViewModeChange: (m: ViewMode) => void;
   onOpenSeries: (seriesId: number) => void;
 }) {
-  const myListMap = useMemo(() => new Map(myList.map((m) => [m.seriesId, m])), [myList]);
+  const sensitivePolicy = useMemo(
+    () => resolveEffectiveSensitivePolicy(user, settings),
+    [user, settings],
+  );
+
+  const myListMap = useMemo(
+    () =>
+      new Map(
+        myList
+          .filter((m) => !isSeriesBlockedByPolicy(m, sensitivePolicy))
+          .map((m) => [m.seriesId, m]),
+      ),
+    [myList, sensitivePolicy],
+  );
 
   const myReleases = useMemo(
-    () => releases.filter((r) => myListMap.has(r.seriesId)),
-    [releases, myListMap],
+    () =>
+      releases.filter(
+        (r) => myListMap.has(r.seriesId) && !isSeriesBlockedByPolicy(r, sensitivePolicy),
+      ),
+    [releases, myListMap, sensitivePolicy],
   );
 
   const alerts = useMemo(() => {

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { fetchSeriesDetail, getCachedCover, safeExternalUrl } from '../api';
 import { getOriginFlag } from '../origin';
+import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
 import type {
   AccountSettings,
   CatalogSourceItem,
@@ -24,6 +25,7 @@ import type {
   SeriesDetail,
   SeriesPreview,
   SourceMangaResult,
+  UserProfile,
 } from '../types';
 import { MangaCover, OriginFlag } from './Common';
 import { SourcesWorkspace } from './SourcesWorkspace';
@@ -59,6 +61,8 @@ export function SeriesDetailModal({
   directSourceManga,
   myListItem,
   settings,
+  user,
+  blockedSeriesIds,
   installedSources,
   onOpenSourcesManager,
   onTogglePin,
@@ -73,6 +77,8 @@ export function SeriesDetailModal({
   directSourceManga?: SourceMangaResult | null;
   myListItem?: MyListItem;
   settings: AccountSettings;
+  user?: UserProfile | null;
+  blockedSeriesIds?: Set<number>;
   installedSources: CatalogSourceItem[];
   onOpenSourcesManager?: (tab?: 'installed' | 'catalog') => void;
   onTogglePin?: (sourceId: string) => void;
@@ -97,11 +103,28 @@ export function SeriesDetailModal({
   const [tab, setTab] = useState<'info' | 'sources'>(directSourceManga ? 'sources' : 'info');
   const [sourcesChapterCount, setSourcesChapterCount] = useState<number | null>(null);
 
+  const sensitivePolicy = useMemo(
+    () => resolveEffectiveSensitivePolicy(user, settings),
+    [user, settings],
+  );
+
+  const previewBlocked = Boolean(
+    (preview && isSeriesBlockedByPolicy(preview, sensitivePolicy)) ||
+      (myListItem && isSeriesBlockedByPolicy(myListItem, sensitivePolicy)) ||
+      (seriesId > 0 && blockedSeriesIds?.has(seriesId)),
+  );
+
   useEffect(() => {
     let active = true;
-    setLoadingDetail(true);
     setDetail(null);
     setDetailError(null);
+
+    if (previewBlocked) {
+      setLoadingDetail(false);
+      return;
+    }
+
+    setLoadingDetail(true);
 
     if (directSourceManga) {
       const synthetic: SeriesDetail = {
@@ -154,23 +177,34 @@ export function SeriesDetailModal({
     return () => {
       active = false;
     };
-  }, [seriesId, directSourceManga, reloadNonce, preview?.title]);
+  }, [seriesId, directSourceManga, reloadNonce, preview?.title, previewBlocked]);
+
+  const detailBlocked = Boolean(detail && isSeriesBlockedByPolicy(detail, sensitivePolicy));
+  const isRestricted = previewBlocked || detailBlocked;
+  const isPendingVerification = loadingDetail && !detail && !preview && !directSourceManga && !isRestricted;
 
   const effectiveSeriesId = detail?.seriesId || seriesId;
   const effectiveTitle = detail?.title ?? preview?.title ?? (seriesId > 0 ? `Serie #${seriesId}` : 'Ficha de Serie');
-  const effectiveCover = detail?.coverUrl ?? preview?.coverUrl ?? getCachedCover(effectiveSeriesId);
+  const effectiveCover = isRestricted
+    ? null
+    : (detail?.coverUrl ?? preview?.coverUrl ?? getCachedCover(effectiveSeriesId));
   const effectiveOrigin = getOriginFlag(detail ?? preview ?? { origin: 'UNKNOWN' });
   const cleanSearchTitle = /^Serie #\d+$/.test(effectiveTitle) ? '' : effectiveTitle;
+
+  const visibleRelated = useMemo(
+    () => (detail?.related ?? []).filter((rel) => !blockedSeriesIds?.has(rel.id)),
+    [detail?.related, blockedSeriesIds],
+  );
 
   const recommendations = useMemo(() => {
     const merged = [...(detail?.categoryRecommendations ?? []), ...(detail?.recommendations ?? [])];
     const seen = new Set<number>();
     return merged.filter((r) => {
-      if (!r.id || seen.has(r.id)) return false;
+      if (!r.id || seen.has(r.id) || blockedSeriesIds?.has(r.id)) return false;
       seen.add(r.id);
       return true;
     });
-  }, [detail?.categoryRecommendations, detail?.recommendations]);
+  }, [detail?.categoryRecommendations, detail?.recommendations, blockedSeriesIds]);
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-[#0B0F1A]">
@@ -179,10 +213,18 @@ export function SeriesDetailModal({
           <ArrowLeft className="h-5 w-5" />
         </button>
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <OriginFlag origin={effectiveOrigin} series={detail ?? preview ?? undefined} />
-          <h2 className="truncate text-base font-bold text-white">{effectiveTitle}</h2>
+          {!isRestricted && !isPendingVerification && (
+            <OriginFlag origin={effectiveOrigin} series={detail ?? preview ?? undefined} />
+          )}
+          <h2 className="truncate text-base font-bold text-white">
+            {isRestricted
+              ? 'Serie no disponible'
+              : isPendingVerification
+                ? 'Cargando ficha...'
+                : effectiveTitle}
+          </h2>
         </div>
-        {effectiveSeriesId > 0 && (
+        {!isRestricted && !isPendingVerification && effectiveSeriesId > 0 && (
           <a
             href={
               safeExternalUrl(detail?.url) ||
@@ -201,29 +243,48 @@ export function SeriesDetailModal({
         </button>
       </header>
 
-      <div className="grid grid-cols-2 border-b border-white/[0.06] bg-[#0B0F1A]">
-        <button
-          type="button"
-          onClick={() => setTab('info')}
-          className={`py-2.5 text-xs font-semibold ${
-            tab === 'info' ? 'border-b-2 border-[#2D5BFF] text-white' : 'text-[#8A93A6]'
-          }`}
-        >
-          Información
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('sources')}
-          className={`py-2.5 text-xs font-semibold ${
-            tab === 'sources' ? 'border-b-2 border-[#2D5BFF] text-white' : 'text-[#8A93A6]'
-          }`}
-        >
-          {sourcesChapterCount != null ? `Fuentes (${sourcesChapterCount})` : 'Fuentes'}
-        </button>
-      </div>
+      {!isRestricted && !isPendingVerification && (
+        <div className="grid grid-cols-2 border-b border-white/[0.06] bg-[#0B0F1A]">
+          <button
+            type="button"
+            onClick={() => setTab('info')}
+            className={`py-2.5 text-xs font-semibold ${
+              tab === 'info' ? 'border-b-2 border-[#2D5BFF] text-white' : 'text-[#8A93A6]'
+            }`}
+          >
+            Información
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('sources')}
+            className={`py-2.5 text-xs font-semibold ${
+              tab === 'sources' ? 'border-b-2 border-[#2D5BFF] text-white' : 'text-[#8A93A6]'
+            }`}
+          >
+            {sourcesChapterCount != null ? `Fuentes (${sourcesChapterCount})` : 'Fuentes'}
+          </button>
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto p-4">
-        {loadingDetail && !detail ? (
+        {isRestricted ? (
+          <div className="mx-auto mt-8 max-w-md rounded-2xl border border-white/[0.08] bg-[#1A2233] p-6 text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-white/[0.06] text-[#8A93A6]">
+              <AlertTriangle className="h-6 w-6" />
+            </div>
+            <h3 className="mt-4 text-base font-bold text-white">Serie no disponible</h3>
+            <p className="mt-2 text-xs leading-relaxed text-[#8A93A6]">
+              Esta serie no está disponible en este momento.
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-5 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#2D5BFF] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#254CE0]"
+            >
+              Volver
+            </button>
+          </div>
+        ) : loadingDetail && !detail ? (
           <div className="flex flex-col items-center justify-center gap-2 py-16 text-center text-sm text-[#8A93A6]">
             <RefreshCw className="h-5 w-5 animate-spin text-[#6EA8FF]" />
             Cargando ficha completa de MangaUpdates{preview?.title ? `: ${preview.title}` : ''}...
@@ -563,13 +624,13 @@ export function SeriesDetailModal({
                 </div>
               )}
 
-              {detail.related.length > 0 && (
+              {visibleRelated.length > 0 && (
                 <div>
                   <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-[#8A93A6]">
-                    Related Series ({detail.related.length})
+                    Related Series ({visibleRelated.length})
                   </h4>
                   <div className="space-y-1.5">
-                    {detail.related.map((rel) => (
+                    {visibleRelated.map((rel) => (
                       <button
                         key={`${rel.id}-${rel.relation}`}
                         type="button"

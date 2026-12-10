@@ -13,6 +13,7 @@ import {
 } from './muClient';
 import { HttpStatusError, isNativeRuntime, requestJson } from './nativeHttp';
 import { getOriginFlag } from './origin';
+import { extractMuAvatarUrl } from './sensitive';
 import type {
   AccountSettings,
   CatalogSourceItem,
@@ -35,10 +36,10 @@ import type {
 const ENV_META = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
 
 export const DEFAULT_SETTINGS: AccountSettings = {
-  birthDate: '1998-05-14',
-  isAdult: true,
+  birthDate: '',
+  isAdult: false,
   sensitiveEnabled: true,
-  sensitiveLevel: 'HIDE_EXPLICIT',
+  sensitiveLevel: 'HIDE_ALL',
   theme: 'DARK',
   viewMode: 'LIST',
   language: 'ES',
@@ -307,7 +308,13 @@ export function loadSettings(): AccountSettings {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<AccountSettings>;
-    const merged: AccountSettings = { ...DEFAULT_SETTINGS, ...parsed };
+    const merged: AccountSettings = {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      // Fail-closed: never trust client-stored local birthdate or isAdult flag
+      birthDate: '',
+      isAdult: false,
+    };
     if (
       !merged.keiyoushiRepoUrl ||
       merged.keiyoushiRepoUrl.endsWith('/index.min.proto') ||
@@ -322,7 +329,14 @@ export function loadSettings(): AccountSettings {
 }
 
 export function saveSettings(settings: AccountSettings) {
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  localStorage.setItem(
+    SETTINGS_KEY,
+    JSON.stringify({
+      ...settings,
+      birthDate: '',
+      isAdult: false,
+    }),
+  );
 }
 
 export function loadLocalMyList(): MyListItem[] {
@@ -409,7 +423,15 @@ export async function loginWithCredentials(
   try {
     const res = await apiFetch<{
       sessionToken?: string;
-      user?: { user_id?: number; username?: string; avatar?: { url?: string | null } };
+      user?: {
+        user_id?: number;
+        username?: string;
+        avatar?: unknown;
+        avatarUrl?: string | null;
+        birth_date?: string | null;
+        mu_age?: number | null;
+        age_verified_from_mu?: boolean;
+      };
     }>('/api/auth/login', {
       method: 'POST',
       body: { username, password },
@@ -420,10 +442,21 @@ export async function loginWithCredentials(
       throw new Error('No se recibió una sesión real válida de MangaUpdates.');
     }
 
+    const muAge =
+      typeof res.user?.mu_age === 'number' && Number.isFinite(res.user.mu_age)
+        ? res.user.mu_age
+        : null;
+    const ageVerifiedFromMu = Boolean(
+      res.user?.age_verified_from_mu && muAge !== null && muAge >= 18,
+    );
+
     const user: UserProfile = {
       id: res.user?.user_id ?? 0,
       username: res.user?.username || username,
-      avatarUrl: res.user?.avatar?.url ?? null,
+      avatarUrl: extractMuAvatarUrl(res.user),
+      birthDate: res.user?.birth_date ?? null,
+      muAge,
+      ageVerifiedFromMu,
       updatedAt: Date.now(),
     };
     saveSession(res.sessionToken, user);
@@ -446,16 +479,23 @@ export async function verifySession(): Promise<{
   const token = getStoredToken();
   if (!token) return { valid: false };
 
+  const current = getStoredUser();
+
   if (isCapacitorNative()) {
-    const res = await muVerifySessionDirect(token);
+    const res = await muVerifySessionDirect(token, current?.id);
     if (res.valid && res.user) {
-      const current = getStoredUser();
       if (current) {
         saveSession(token, {
           ...current,
           id: res.user.id || current.id,
           username: res.user.username || current.username,
-          avatarUrl: res.user.avatarUrl ?? current.avatarUrl,
+          avatarUrl:
+            res.user.avatarUrl !== undefined
+              ? extractMuAvatarUrl(res.user.avatarUrl)
+              : current.avatarUrl,
+          birthDate: res.user.birthDate ?? null,
+          muAge: res.user.muAge ?? null,
+          ageVerifiedFromMu: Boolean(res.user.ageVerifiedFromMu),
           updatedAt: Date.now(),
         });
       }
@@ -464,18 +504,40 @@ export async function verifySession(): Promise<{
   }
 
   try {
+    const qs = current?.id && current.id > 0 ? `?uid=${encodeURIComponent(String(current.id))}` : '';
     const res = await apiFetch<{
       valid: boolean;
-      user?: { id?: number; username?: string; avatarUrl?: string | null };
-    }>('/api/auth/session');
-    if (res.valid) {
+      offline?: boolean;
+      user?: {
+        id?: number;
+        username?: string;
+        avatarUrl?: string | null;
+        birthDate?: string | null;
+        muAge?: number | null;
+        ageVerifiedFromMu?: boolean;
+      };
+    }>(`/api/auth/session${qs}`);
+    if (res.valid && res.user) {
       const current = getStoredUser();
       if (current) {
+        const muAge =
+          typeof res.user.muAge === 'number' && Number.isFinite(res.user.muAge)
+            ? res.user.muAge
+            : null;
+        const ageVerifiedFromMu = Boolean(
+          res.user.ageVerifiedFromMu && muAge !== null && muAge >= 18,
+        );
         const updated: UserProfile = {
           ...current,
-          id: res.user?.id || current.id,
-          username: res.user?.username || current.username,
-          avatarUrl: res.user?.avatarUrl ?? current.avatarUrl,
+          id: res.user.id || current.id,
+          username: res.user.username || current.username,
+          avatarUrl:
+            res.user.avatarUrl !== undefined
+              ? extractMuAvatarUrl(res.user.avatarUrl)
+              : current.avatarUrl,
+          birthDate: res.user.birthDate ?? null,
+          muAge,
+          ageVerifiedFromMu,
           updatedAt: Date.now(),
         };
         saveSession(token, updated);

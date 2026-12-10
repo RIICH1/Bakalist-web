@@ -1,5 +1,6 @@
 import { HttpStatusError, requestJson } from './nativeHttp';
 import { getOriginFlag } from './origin';
+import { extractMuAgeVerification, extractMuAvatarUrl } from './sensitive';
 import type {
   ListStatus,
   MangaOrigin,
@@ -80,6 +81,7 @@ interface DirectMetaEntry {
   coverUrl: string | null;
   type: string;
   genres: string[];
+  categories: string[];
   rating: number | null;
   publisher: string | null;
   origin: MangaOrigin;
@@ -109,6 +111,69 @@ export function loadOfflinePayload<T>(key: string): T | null {
   }
 }
 
+async function fetchMuAuthenticatedProfileDirect(
+  token: string,
+  knownUserId?: number,
+): Promise<{
+  id: number;
+  username?: string;
+  avatarUrl: string | null;
+  birthDate: string | null;
+  muAge: number | null;
+  ageVerifiedFromMu: boolean;
+}> {
+  const prof = await requestJson<Record<string, unknown>>(`${MU_API_BASE}/account/profile`, {
+    headers: { Authorization: `Bearer ${token}` },
+    timeoutMs: 9000,
+  });
+
+  const resolvedId =
+    typeof prof.user_id === 'number' && prof.user_id > 0
+      ? prof.user_id
+      : typeof knownUserId === 'number' && knownUserId > 0
+        ? knownUserId
+        : 0;
+  let resolvedUsername =
+    typeof prof.username === 'string' && prof.username ? prof.username : undefined;
+  let avatarUrl = extractMuAvatarUrl(prof);
+  let ageMeta = extractMuAgeVerification(prof);
+
+  if ((!avatarUrl || ageMeta.muAge === null) && resolvedId > 0) {
+    try {
+      const memberProf = await requestJson<Record<string, unknown>>(
+        `${MU_API_BASE}/members/${resolvedId}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          timeoutMs: 8000,
+        },
+      );
+      if (!resolvedUsername && typeof memberProf.username === 'string' && memberProf.username) {
+        resolvedUsername = memberProf.username;
+      }
+      if (!avatarUrl) {
+        avatarUrl = extractMuAvatarUrl(memberProf);
+      }
+      if (ageMeta.muAge === null) {
+        const memberAgeMeta = extractMuAgeVerification(memberProf);
+        if (memberAgeMeta.muAge !== null) {
+          ageMeta = memberAgeMeta;
+        }
+      }
+    } catch {
+      // Optional member endpoint fallback; keep profile values
+    }
+  }
+
+  return {
+    id: resolvedId,
+    username: resolvedUsername,
+    avatarUrl,
+    birthDate: ageMeta.birthDate,
+    muAge: ageMeta.muAge,
+    ageVerifiedFromMu: ageMeta.ageVerifiedFromMu,
+  };
+}
+
 export async function muLoginDirect(
   username: string,
   password: string,
@@ -129,21 +194,20 @@ export async function muLoginDirect(
   let resolvedUsername = username;
   let resolvedId = data.context?.uid ?? 0;
   let avatarUrl: string | null = null;
+  let birthDate: string | null = null;
+  let muAge: number | null = null;
+  let ageVerifiedFromMu = false;
 
   try {
-    const prof = await requestJson<{
-      user_id?: number;
-      username?: string;
-      avatar?: { url?: string | null };
-    }>(`${MU_API_BASE}/account/profile`, {
-      headers: { Authorization: `Bearer ${sessionToken}` },
-      timeoutMs: 8000,
-    });
-    if (prof.username) resolvedUsername = prof.username;
-    if (prof.user_id) resolvedId = prof.user_id;
-    avatarUrl = extractMuDirectCoverUrl(prof.avatar?.url ?? null);
+    const profile = await fetchMuAuthenticatedProfileDirect(sessionToken, resolvedId);
+    if (profile.username) resolvedUsername = profile.username;
+    if (profile.id > 0) resolvedId = profile.id;
+    avatarUrl = profile.avatarUrl;
+    birthDate = profile.birthDate;
+    muAge = profile.muAge;
+    ageVerifiedFromMu = profile.ageVerifiedFromMu;
   } catch {
-    // Optional profile enrichment
+    // Fail-closed: if profile could not be verified, age remains unverified
   }
 
   return {
@@ -152,30 +216,32 @@ export async function muLoginDirect(
       id: resolvedId,
       username: resolvedUsername,
       avatarUrl,
+      birthDate,
+      muAge,
+      ageVerifiedFromMu,
       updatedAt: Date.now(),
     },
   };
 }
 
-export async function muVerifySessionDirect(token: string): Promise<{
+export async function muVerifySessionDirect(
+  token: string,
+  knownUserId?: number,
+): Promise<{
   valid: boolean;
   user?: Partial<UserProfile>;
 }> {
   try {
-    const prof = await requestJson<{
-      user_id?: number;
-      username?: string;
-      avatar?: { url?: string | null };
-    }>(`${MU_API_BASE}/account/profile`, {
-      headers: { Authorization: `Bearer ${token}` },
-      timeoutMs: 9000,
-    });
+    const profile = await fetchMuAuthenticatedProfileDirect(token, knownUserId);
     return {
       valid: true,
       user: {
-        id: prof.user_id,
-        username: prof.username,
-        avatarUrl: extractMuDirectCoverUrl(prof.avatar?.url ?? null),
+        id: profile.id > 0 ? profile.id : undefined,
+        username: profile.username,
+        avatarUrl: profile.avatarUrl,
+        birthDate: profile.birthDate,
+        muAge: profile.muAge,
+        ageVerifiedFromMu: profile.ageVerifiedFromMu,
       },
     };
   } catch (err) {
@@ -265,22 +331,23 @@ export async function muFetchReleasesDirect(page = 1): Promise<{
     };
   });
 
-  // Enrich up to 24 distinct series IDs in parallel batches so Releases shows covers/genres/rating inside APK
+  // Enrich distinct series IDs (prioritizing missing genres first so NSFW filter never misses unenriched releases)
   const now = Date.now();
-  const needIds = Array.from(
-    new Set(
-      items
-        .map((x) => x.seriesId)
-        .filter((sid) => {
-          if (sid <= 0) return false;
-          const cached = directMetaCache.get(sid);
-          return !cached || now - cached.cachedAt >= META_TTL_MS;
-        }),
-    ),
-  ).slice(0, 24);
+  const orderedIds: number[] = [];
+  const seenNeedIds = new Set<number>();
+  const sortedForEnrich = [...items].sort((a, b) => Number(a.genres.length > 0) - Number(b.genres.length > 0));
+  for (const x of sortedForEnrich) {
+    if (x.seriesId <= 0 || seenNeedIds.has(x.seriesId)) continue;
+    const cached = directMetaCache.get(x.seriesId);
+    if (!cached || now - cached.cachedAt >= META_TTL_MS) {
+      seenNeedIds.add(x.seriesId);
+      orderedIds.push(x.seriesId);
+    }
+  }
+  const needIds = orderedIds.slice(0, 48);
 
-  for (let i = 0; i < needIds.length; i += 8) {
-    const batch = needIds.slice(i, i + 8);
+  for (let i = 0; i < needIds.length; i += 12) {
+    const batch = needIds.slice(i, i + 12);
     await Promise.all(
       batch.map(async (sid) => {
         try {
@@ -288,6 +355,7 @@ export async function muFetchReleasesDirect(page = 1): Promise<{
             image?: unknown;
             type?: string;
             genres?: Array<{ genre?: string } | string>;
+            categories?: Array<{ category?: string } | string>;
             bayesian_rating?: number;
             completed?: boolean;
             publishers?: Array<{ publisher_name?: string; type?: string }>;
@@ -302,11 +370,15 @@ export async function muFetchReleasesDirect(page = 1): Promise<{
           const resolvedGenres = (s.genres ?? [])
             .map((g) => (typeof g === 'string' ? g : g.genre))
             .filter((g): g is string => Boolean(g));
+          const resolvedCategories = (s.categories ?? [])
+            .map((c) => (typeof c === 'string' ? c : c.category))
+            .filter((c): c is string => Boolean(c));
           const resolvedType = s.type?.trim() || 'Manga';
           directMetaCache.set(sid, {
             coverUrl: extractMuDirectCoverUrl(s.image),
             type: resolvedType,
             genres: resolvedGenres,
+            categories: resolvedCategories,
             rating: typeof s.bayesian_rating === 'number' && s.bayesian_rating > 0 ? s.bayesian_rating : null,
             publisher,
             origin: getOriginFlag({
@@ -332,11 +404,14 @@ export async function muFetchReleasesDirect(page = 1): Promise<{
     const finalType = meta.type || item.type;
     const finalPublisher = item.publisher ?? meta.publisher;
     const finalGenres = item.genres.length > 0 ? item.genres : meta.genres;
+    const finalCategories =
+      item.categories && item.categories.length > 0 ? item.categories : meta.categories;
     return {
       ...item,
       coverUrl: item.coverUrl ?? meta.coverUrl,
       type: finalType,
       genres: finalGenres,
+      categories: finalCategories,
       rating: item.rating ?? meta.rating,
       publisher: finalPublisher,
       origin: getOriginFlag({
@@ -518,6 +593,7 @@ export async function muFetchRankingDirect(
     origin: s.origin,
     isNovel: s.type === 'Novel',
     genres: s.genres,
+    categories: s.categories,
     type: s.type,
     publishers: s.publisher ? [s.publisher] : [],
     magazines: [],
@@ -905,6 +981,7 @@ export async function muSyncMyListDirect(token: string): Promise<MyListItem[]> {
             image?: unknown;
             type?: string;
             genres?: Array<{ genre?: string }>;
+            categories?: Array<{ category?: string } | string>;
             latest_chapter?: string | number;
             bayesian_rating?: number;
             original_publisher?: string;
@@ -930,6 +1007,9 @@ export async function muSyncMyListDirect(token: string): Promise<MyListItem[]> {
       const sid = s?.series_id ?? entry.record?.series?.id;
       if (!sid) continue;
       const myGenres = (s?.genres ?? []).map((g) => g.genre).filter((g): g is string => Boolean(g));
+      const myCategories = (s?.categories ?? [])
+        .map((c) => (typeof c === 'string' ? c : c.category))
+        .filter((c): c is string => Boolean(c));
       const myType = s?.type ?? 'Manga';
       const myTitle = s?.title ?? entry.record?.series?.title ?? 'Sin título';
       items.push({
@@ -946,6 +1026,7 @@ export async function muSyncMyListDirect(token: string): Promise<MyListItem[]> {
         }),
         type: myType,
         genres: myGenres,
+        categories: myCategories,
         ratingMangaUpdates: s?.bayesian_rating ?? null,
         myRating: entry.user_rating ?? null,
         statusInMyList: mapStatus(l.type),

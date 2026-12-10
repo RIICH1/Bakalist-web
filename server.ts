@@ -3,6 +3,7 @@ import { createServer as createViteServer } from 'vite';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getOriginFlag } from './src/origin.ts';
+import { extractMuAgeVerification, extractMuAvatarUrl } from './src/sensitive.ts';
 import type {
   CatalogSourceItem,
   MangaOrigin,
@@ -276,31 +277,85 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
   }
 }
 
+  async function fetchMuAuthenticatedProfileServer(authHeader: string, knownUserId?: number): Promise<{
+    unauthorized?: boolean;
+    id: number;
+    username?: string;
+    avatarUrl: string | null;
+    birthDate: string | null;
+    muAge: number | null;
+    ageVerifiedFromMu: boolean;
+  } | null> {
+    const profRes = await fetchMuDirect('/account/profile', {
+      headers: { Authorization: authHeader },
+    }, 10000);
+
+    if (profRes.status === 401) {
+      return {
+        unauthorized: true,
+        id: 0,
+        avatarUrl: null,
+        birthDate: null,
+        muAge: null,
+        ageVerifiedFromMu: false,
+      };
+    }
+
+    if (!profRes.ok) return null;
+
+    const prof = (await profRes.json()) as Record<string, unknown>;
+    const resolvedId =
+      typeof prof.user_id === 'number' && prof.user_id > 0
+        ? prof.user_id
+        : typeof knownUserId === 'number' && knownUserId > 0
+          ? knownUserId
+          : 0;
+    let resolvedUsername =
+      typeof prof.username === 'string' && prof.username ? prof.username : undefined;
+    let avatarUrl = extractMuAvatarUrl(prof);
+    let ageMeta = extractMuAgeVerification(prof);
+
+    if ((!avatarUrl || ageMeta.muAge === null) && resolvedId > 0) {
+      try {
+        const memberRes = await fetchMuDirect(`/members/${resolvedId}`, {
+          headers: { Authorization: authHeader },
+        }, 8000);
+        if (memberRes.ok) {
+          const memberProf = (await memberRes.json()) as Record<string, unknown>;
+          if (!resolvedUsername && typeof memberProf.username === 'string' && memberProf.username) {
+            resolvedUsername = memberProf.username;
+          }
+          if (!avatarUrl) {
+            avatarUrl = extractMuAvatarUrl(memberProf);
+          }
+          if (ageMeta.muAge === null) {
+            const memberAgeMeta = extractMuAgeVerification(memberProf);
+            if (memberAgeMeta.muAge !== null) {
+              ageMeta = memberAgeMeta;
+            }
+          }
+        }
+      } catch {
+        // Optional fallback failed; keep /account/profile fields
+      }
+    }
+
+    return {
+      id: resolvedId,
+      username: resolvedUsername,
+      avatarUrl,
+      birthDate: ageMeta.birthDate,
+      muAge: ageMeta.muAge,
+      ageVerifiedFromMu: ageMeta.ageVerifiedFromMu,
+    };
+  }
+
   app.post('/api/auth/login', async (req, res) => {
     const username = String(req.body?.username ?? '').trim();
     const password = String(req.body?.password ?? '');
     if (!username || !password) {
       res.status(400).json({ error: 'Usuario y contraseña requeridos.' });
       return;
-    }
-
-    try {
-      const upstream = await fetchUpstream(
-        '/api/auth/login',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password }),
-        },
-        15000,
-      );
-      const text = await upstream.text();
-      if (upstream.status < 500) {
-        res.status(upstream.status).type('application/json').send(text);
-        return;
-      }
-    } catch {
-      // Fallback to direct MangaUpdates v1 API login
     }
 
     try {
@@ -328,22 +383,22 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
       let resolvedUsername = username;
       let resolvedId = muData.context.uid ?? 0;
       let avatarUrl: string | null = null;
+      let birthDate: string | null = null;
+      let muAge: number | null = null;
+      let ageVerifiedFromMu = false;
+
       try {
-        const profRes = await fetchMuDirect('/account/profile', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (profRes.ok) {
-          const prof = (await profRes.json()) as {
-            user_id?: number;
-            username?: string;
-            avatar?: { url?: string | null };
-          };
-          if (prof.username) resolvedUsername = prof.username;
-          if (prof.user_id) resolvedId = prof.user_id;
-          avatarUrl = prof.avatar?.url ?? null;
+        const profile = await fetchMuAuthenticatedProfileServer(`Bearer ${token}`, resolvedId);
+        if (profile && !profile.unauthorized) {
+          if (profile.username) resolvedUsername = profile.username;
+          if (profile.id > 0) resolvedId = profile.id;
+          avatarUrl = profile.avatarUrl;
+          birthDate = profile.birthDate;
+          muAge = profile.muAge;
+          ageVerifiedFromMu = profile.ageVerifiedFromMu;
         }
       } catch {
-        // Ignore optional profile enrichment failure
+        // Fail-closed: if profile could not be verified, age remains unverified
       }
 
       res.json({
@@ -352,6 +407,10 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
           user_id: resolvedId,
           username: resolvedUsername,
           avatar: avatarUrl ? { url: avatarUrl } : null,
+          avatarUrl,
+          birth_date: birthDate,
+          mu_age: muAge,
+          age_verified_from_mu: ageVerifiedFromMu,
         },
       });
     } catch (err) {
@@ -367,26 +426,24 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
       res.status(401).json({ valid: false, error: 'Sin token de sesión' });
       return;
     }
+    const rawUid = Number(req.query.uid);
+    const knownUid = Number.isFinite(rawUid) && rawUid > 0 ? Math.trunc(rawUid) : undefined;
     try {
-      const profRes = await fetchMuDirect('/account/profile', {
-        headers: { Authorization: auth },
-      }, 10000);
-      if (profRes.status === 401) {
+      const profile = await fetchMuAuthenticatedProfileServer(auth, knownUid);
+      if (profile?.unauthorized) {
         res.status(401).json({ valid: false, error: 'Sesión expirada' });
         return;
       }
-      if (profRes.ok) {
-        const prof = (await profRes.json()) as {
-          user_id?: number;
-          username?: string;
-          avatar?: { url?: string | null };
-        };
+      if (profile) {
         res.json({
           valid: true,
           user: {
-            id: prof.user_id,
-            username: prof.username,
-            avatarUrl: prof.avatar?.url ?? null,
+            id: profile.id > 0 ? profile.id : undefined,
+            username: profile.username,
+            avatarUrl: profile.avatarUrl,
+            birthDate: profile.birthDate,
+            muAge: profile.muAge,
+            ageVerifiedFromMu: profile.ageVerifiedFromMu,
           },
         });
         return;
@@ -401,6 +458,7 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
     coverUrl: string | null;
     type: string;
     genres: string[];
+    categories: string[];
     rating: number | null;
     publisher: string | null;
     origin: MangaOrigin;
@@ -538,6 +596,7 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
               image?: unknown;
               type?: string;
               genres?: Array<{ genre?: string } | string>;
+              categories?: Array<{ category?: string } | string>;
               bayesian_rating?: number;
               completed?: boolean;
               publishers?: Array<{ publisher_name?: string; type?: string }>;
@@ -552,11 +611,15 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
             const resolvedGenres = (s.genres ?? [])
               .map((g) => (typeof g === 'string' ? g : g.genre))
               .filter((g): g is string => Boolean(g));
+            const resolvedCategories = (s.categories ?? [])
+              .map((c) => (typeof c === 'string' ? c : c.category))
+              .filter((c): c is string => Boolean(c));
             const resolvedType = s.type?.trim() || 'Manga';
             const meta: CachedSeriesMeta = {
               coverUrl: resolveCoverUrl(s.image),
               type: resolvedType,
               genres: resolvedGenres,
+              categories: resolvedCategories,
               rating: typeof s.bayesian_rating === 'number' && s.bayesian_rating > 0 ? s.bayesian_rating : null,
               publisher,
               origin: getOriginFlag({
@@ -607,11 +670,14 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
           const finalType = meta.type || updated.type;
           const finalPublisher = updated.publisher ?? meta.publisher;
           const finalGenres = updated.genres.length > 0 ? updated.genres : meta.genres;
+          const finalCategories =
+            updated.categories && updated.categories.length > 0 ? updated.categories : meta.categories;
           updated = {
             ...updated,
             coverUrl: updated.coverUrl ?? meta.coverUrl,
             type: finalType,
             genres: finalGenres,
+            categories: finalCategories,
             rating: updated.rating ?? meta.rating,
             publisher: finalPublisher,
             origin: getOriginFlag({
@@ -1516,6 +1582,7 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
           coverUrl: detail.coverUrl,
           type: detail.type ?? 'Manga',
           genres: detail.genres,
+          categories: detail.tags,
           rating: detail.bayesianRating,
           publisher: detail.originalPublishers?.[0] ?? detail.publishers[0] ?? null,
           origin: detail.origin,
@@ -1575,7 +1642,7 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
         if (!searchRes.ok) continue;
         const searchData = (await searchRes.json()) as {
           results?: Array<{
-            metadata?: { series?: { series_id: number; title?: string; image?: string | { url?: { original?: string; thumb?: string } }; type?: string; genres?: Array<{ genre?: string }>; latest_chapter?: string; bayesian_rating?: number; original_publisher?: string } };
+            metadata?: { series?: { series_id: number; title?: string; image?: string | { url?: { original?: string; thumb?: string } }; type?: string; genres?: Array<{ genre?: string }>; categories?: Array<{ category?: string } | string>; latest_chapter?: string; bayesian_rating?: number; original_publisher?: string } };
             record?: { series?: { id?: number; title?: string }; status?: { chapter?: string | number; volume?: string | number } };
             user_rating?: number;
           }>;
@@ -1586,6 +1653,9 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
           if (!sid) continue;
           const imgRaw = typeof s?.image === 'string' ? s.image : s?.image?.url?.original ?? s?.image?.url?.thumb ?? null;
           const myGenres = (s?.genres ?? []).map((g) => g.genre).filter((g): g is string => Boolean(g));
+          const myCategories = (s?.categories ?? [])
+            .map((c) => (typeof c === 'string' ? c : c.category))
+            .filter((c): c is string => Boolean(c));
           const myTitle = s?.title ?? entry.record?.series?.title ?? 'Sin título';
           items.push({
             id: `${l.list_id}-${sid}`,
@@ -1601,6 +1671,7 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
             }),
             type: s?.type ?? 'Manga',
             genres: myGenres,
+            categories: myCategories,
             ratingMangaUpdates: s?.bayesian_rating ?? null,
             myRating: entry.user_rating ?? null,
             statusInMyList: mapStatus(l.type),
