@@ -1,5 +1,10 @@
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import {
+  BUILTIN_SOURCES,
+  matchDedicatedSource,
+  type DedicatedSourceDef,
+} from './cmsExtractors';
+import {
   cleanExtensionAppLabel,
   getNativeInstalledExtensions,
   type NativeDetectedExtension,
@@ -7,6 +12,8 @@ import {
 import { HttpStatusError, isNativeRuntime, requestBytes } from './nativeHttp';
 import { classifySensitiveLabel } from './sensitive';
 import type { CatalogSourceItem } from './types';
+
+export { BUILTIN_SOURCES };
 
 export const DEFAULT_KEIYOUSHI_REPO =
   'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb';
@@ -25,74 +32,6 @@ export function isSensitiveExtension(
   return false;
 }
 
-interface DedicatedSourceDef {
-  id: string;
-  name: string;
-  lang: 'es' | 'en' | 'all';
-  baseUrl: string;
-  hosts: string[];
-  note: string;
-}
-
-export const BUILTIN_SOURCES: DedicatedSourceDef[] = [
-  {
-    id: 'eternalmangas',
-    name: 'EternalMangas',
-    lang: 'es',
-    baseUrl: 'https://eternalmangas.org',
-    hosts: ['eternalmangas.org'],
-    note: 'Catálogo español completo con capítulos e imágenes directas WebP.',
-  },
-  {
-    id: 'mangasin',
-    name: 'Mangas.in',
-    lang: 'es',
-    baseUrl: 'https://m440.in',
-    hosts: ['m440.in', 'mangas.in', '3344386250058668000'],
-    note: 'Catálogo español myMangaReaderCMS con descifrado automático de capítulos y páginas.',
-  },
-  {
-    id: 'mangadex',
-    name: 'MangaDex',
-    lang: 'all',
-    baseUrl: 'https://mangadex.org',
-    hosts: ['mangadex.org', 'api.mangadex.org', '2499283573021220255'],
-    note: 'Consulta oficial vía API REST de MangaDex (evita bloqueos HTML 403).',
-  },
-  {
-    id: 'anzmanga',
-    name: 'AnzManga',
-    lang: 'es',
-    baseUrl: 'https://www.anzmanga25.com',
-    hosts: ['anzmanga25.com', 'anzmanga.com'],
-    note: 'Manga clásico y actual en español (catálogo myMangaReaderCMS).',
-  },
-  {
-    id: 'visormanga',
-    name: 'VisorManga',
-    lang: 'es',
-    baseUrl: 'https://visormanga.com',
-    hosts: ['visormanga.com'],
-    note: 'Catálogo y capítulos en español (el CDN de páginas puede requerir cabeceras/Cookie).',
-  },
-  {
-    id: 'mangapill',
-    name: 'MangaPill',
-    lang: 'en',
-    baseUrl: 'https://mangapill.com',
-    hosts: ['mangapill.com'],
-    note: 'Catálogo inglés estable con carga directa de páginas.',
-  },
-  {
-    id: 'weebcentral',
-    name: 'WeebCentral',
-    lang: 'en',
-    baseUrl: 'https://weebcentral.com',
-    hosts: ['weebcentral.com'],
-    note: 'Alta calidad en inglés con capítulos completos e imágenes PNG.',
-  },
-];
-
 function faviconUrl(baseUrl: string): string | null {
   try {
     const host = new URL(baseUrl).hostname;
@@ -102,13 +41,7 @@ function faviconUrl(baseUrl: string): string | null {
   }
 }
 
-function matchDedicatedSource(idOrUrl: string): DedicatedSourceDef | undefined {
-  const needle = idOrUrl.toLowerCase().trim();
-  if (!needle) return undefined;
-  const byId = BUILTIN_SOURCES.find((s) => s.id === needle);
-  if (byId) return byId;
-  return BUILTIN_SOURCES.find((s) => s.hosts.some((h) => needle.includes(h)));
-}
+export type { DedicatedSourceDef };
 
 export function buildBuiltinCatalogItems(): CatalogSourceItem[] {
   return BUILTIN_SOURCES.map((s) => ({

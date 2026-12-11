@@ -10,6 +10,11 @@ import {
   X,
 } from 'lucide-react';
 import { fetchReaderPages } from '../api';
+import {
+  getCachedCfSession,
+  isNativeCfSolverAvailable,
+  solveCloudflareOnDevice,
+} from '../cloudflareSolver';
 import { fetchNativeImageObjectUrl, isNativeRuntime } from '../nativeHttp';
 import type { SourceCustomHeaders } from '../types';
 
@@ -47,6 +52,7 @@ export function ReaderModal({
   const [failedPages, setFailedPages] = useState<Record<number, boolean>>({});
   const [pageRetries, setPageRetries] = useState<Record<number, number>>({});
   const [nativeImageFallbacks, setNativeImageFallbacks] = useState<Record<number, string>>({});
+  const [solvingCf, setSolvingCf] = useState(false);
   const attemptedNativeRef = useRef<Record<number, boolean>>({});
   const blobUrlsRef = useRef<string[]>([]);
 
@@ -67,7 +73,7 @@ export function ReaderModal({
     };
   }, [revokeBlobUrls]);
 
-  const loadPages = useCallback(async () => {
+  const loadPages = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     setError(undefined);
     setRequiresHeaders(false);
@@ -85,6 +91,7 @@ export function ReaderModal({
         chapterUrl,
         baseUrl,
         customHeaders,
+        forceRefresh,
       });
       setPages(res.pages);
       setResolvedSourceName(res.sourceName || sourceName || sourceId);
@@ -110,11 +117,14 @@ export function ReaderModal({
   async function handlePageError(rawSrc: string, idx: number) {
     if (isNativeRuntime() && !attemptedNativeRef.current[idx] && rawSrc.startsWith('http')) {
       attemptedNativeRef.current[idx] = true;
+      const cfSession = getCachedCfSession(rawSrc) || (baseUrl ? getCachedCfSession(baseUrl) : null);
       const nativeHeaders: Record<string, string> = {};
       const ref = customHeaders?.referer?.trim() || (baseUrl ? `${baseUrl.replace(/\/+$/, '')}/` : '');
       if (ref) nativeHeaders.Referer = ref;
-      if (customHeaders?.userAgent?.trim()) nativeHeaders['User-Agent'] = customHeaders.userAgent.trim();
-      if (customHeaders?.cookie?.trim()) nativeHeaders.Cookie = customHeaders.cookie.trim();
+      const ua = customHeaders?.userAgent?.trim() || cfSession?.userAgent;
+      if (ua) nativeHeaders['User-Agent'] = ua;
+      const ck = customHeaders?.cookie?.trim() || cfSession?.cookie;
+      if (ck) nativeHeaders.Cookie = ck;
       const objUrl = await fetchNativeImageObjectUrl(rawSrc, nativeHeaders);
       if (objUrl) {
         blobUrlsRef.current.push(objUrl);
@@ -123,6 +133,26 @@ export function ReaderModal({
       }
     }
     setFailedPages((prev) => ({ ...prev, [idx]: true }));
+  }
+
+  async function handleSolveCfForReader() {
+    const target = (chapterUrl || baseUrl || '').trim();
+    if (!target) return;
+    setSolvingCf(true);
+    try {
+      const res = await solveCloudflareOnDevice(target, {
+        interactive: true,
+        timeoutMs: 45000,
+        userAgent: customHeaders?.userAgent,
+      });
+      if (res.solved) {
+        await loadPages(true);
+      } else if (res.error && !res.cancelled) {
+        setError(res.error);
+      }
+    } finally {
+      setSolvingCf(false);
+    }
   }
 
   function retrySinglePage(idx: number) {
@@ -198,9 +228,20 @@ export function ReaderModal({
                 </p>
               )}
               <div className="mt-4 flex flex-wrap justify-center gap-2">
+                {requiresHeaders && isNativeCfSolverAvailable() && (chapterUrl || baseUrl) && (
+                  <button
+                    type="button"
+                    disabled={solvingCf}
+                    onClick={() => void handleSolveCfForReader()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFB800] px-4 py-2 text-xs font-bold text-[#0B0F1A] disabled:opacity-60"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    {solvingCf ? 'Verificando...' : 'Resolver Cloudflare'}
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => loadPages()}
+                  onClick={() => void loadPages(true)}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#2D5BFF] px-4 py-2 text-xs font-semibold text-white"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />

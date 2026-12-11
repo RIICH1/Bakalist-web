@@ -379,6 +379,383 @@ public class ExtensionDetectorPlugin extends Plugin {
 fs.writeFileSync(path.join(javaPackageDir, 'ExtensionDetectorPlugin.java'), extensionDetectorJava, 'utf8');
 console.log(`Generated ExtensionDetectorPlugin.java in ${javaPackageDir}`);
 
+const cloudflareSolverJava = `package ${expectedAppId};
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.webkit.CookieManager;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+@CapacitorPlugin(name = "CloudflareSolver")
+public class CloudflareSolverPlugin extends Plugin {
+    private static final long POLL_INTERVAL_MS = 700L;
+
+    @PluginMethod
+    public void getCookies(PluginCall call) {
+        String url = call.getString("url", "");
+        if (!isValidHttpUrl(url)) {
+            call.reject("URL inválida");
+            return;
+        }
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            String cookie = cm != null ? cm.getCookie(url) : "";
+            JSObject out = new JSObject();
+            out.put("cookie", cookie != null ? cookie : "");
+            call.resolve(out);
+        } catch (Throwable err) {
+            call.reject("No se pudieron leer las cookies: " + err.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void solveChallenge(PluginCall call) {
+        String rawUrl = call.getString("url", "");
+        if (!isValidHttpUrl(rawUrl)) {
+            call.reject("Solo se permiten URLs http o https válidas");
+            return;
+        }
+        boolean interactive = call.getBoolean("interactive", false);
+        int requestedTimeout = call.getInt("timeoutMs", interactive ? 45000 : 14000);
+        long timeoutMs = Math.max(3000L, Math.min(90000L, requestedTimeout));
+        String customUa = call.getString("userAgent", "");
+
+        Activity activity = getActivity();
+        if (activity == null || activity.isFinishing()) {
+            call.reject("Actividad Android no disponible para WebView");
+            return;
+        }
+
+        Handler mainHandler = new Handler(Looper.getMainLooper());
+        mainHandler.post(() -> startChallengeSession(activity, mainHandler, call, rawUrl, interactive, timeoutMs, customUa));
+    }
+
+    private void startChallengeSession(
+        Activity activity,
+        Handler mainHandler,
+        PluginCall call,
+        String targetUrl,
+        boolean interactive,
+        long timeoutMs,
+        String customUa
+    ) {
+        AtomicBoolean finished = new AtomicBoolean(false);
+        final WebView[] webViewRef = new WebView[1];
+        final Dialog[] dialogRef = new Dialog[1];
+        final FrameLayout[] hiddenHostRef = new FrameLayout[1];
+
+        Runnable cleanup = () -> {
+            mainHandler.removeCallbacksAndMessages(null);
+            Dialog dlg = dialogRef[0];
+            if (dlg != null) {
+                try {
+                    if (dlg.isShowing()) dlg.dismiss();
+                } catch (Throwable ignored) {
+                }
+                dialogRef[0] = null;
+            }
+            FrameLayout host = hiddenHostRef[0];
+            if (host != null && host.getParent() instanceof ViewGroup) {
+                try {
+                    ((ViewGroup) host.getParent()).removeView(host);
+                } catch (Throwable ignored) {
+                }
+                hiddenHostRef[0] = null;
+            }
+            WebView wv = webViewRef[0];
+            if (wv != null) {
+                try {
+                    wv.stopLoading();
+                    wv.removeAllViews();
+                    wv.destroy();
+                } catch (Throwable ignored) {
+                }
+                webViewRef[0] = null;
+            }
+        };
+
+        try {
+            WebView webView = new WebView(activity);
+            webViewRef[0] = webView;
+
+            WebSettings settings = webView.getSettings();
+            settings.setJavaScriptEnabled(true);
+            settings.setDomStorageEnabled(true);
+            settings.setDatabaseEnabled(true);
+            settings.setUseWideViewPort(true);
+            settings.setLoadWithOverviewMode(true);
+            if (customUa != null && !customUa.trim().isEmpty()) {
+                settings.setUserAgentString(customUa.replaceAll("[\\\\r\\\\n\\\\0]+", " ").trim());
+            }
+            final String resolvedUa = settings.getUserAgentString();
+
+            CookieManager cookieManager = CookieManager.getInstance();
+            cookieManager.setAcceptCookie(true);
+            cookieManager.setAcceptThirdPartyCookies(webView, true);
+
+            if (interactive) {
+                Dialog dialog = new Dialog(activity, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen);
+                dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                dialog.setCancelable(true);
+
+                LinearLayout root = new LinearLayout(activity);
+                root.setOrientation(LinearLayout.VERTICAL);
+                root.setBackgroundColor(Color.parseColor("#0B0F1A"));
+
+                LinearLayout bar = new LinearLayout(activity);
+                bar.setOrientation(LinearLayout.HORIZONTAL);
+                bar.setGravity(Gravity.CENTER_VERTICAL);
+                bar.setPadding(28, 22, 20, 22);
+                bar.setBackgroundColor(Color.parseColor("#111827"));
+
+                LinearLayout titleCol = new LinearLayout(activity);
+                titleCol.setOrientation(LinearLayout.VERTICAL);
+                LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
+                );
+                titleCol.setLayoutParams(titleParams);
+
+                TextView titleTv = new TextView(activity);
+                titleTv.setText("Verificación Cloudflare");
+                titleTv.setTextColor(Color.WHITE);
+                titleTv.setTextSize(15f);
+
+                TextView subTv = new TextView(activity);
+                String hostLabel = targetUrl;
+                try {
+                    String h = Uri.parse(targetUrl).getHost();
+                    if (h != null && !h.isEmpty()) hostLabel = h;
+                } catch (Throwable ignored) {
+                }
+                subTv.setText("Completa el control en " + hostLabel + " si aparece");
+                subTv.setTextColor(Color.parseColor("#8A93A6"));
+                subTv.setTextSize(12f);
+
+                titleCol.addView(titleTv);
+                titleCol.addView(subTv);
+
+                Button closeBtn = new Button(activity);
+                closeBtn.setText("Cerrar");
+                closeBtn.setTextColor(Color.WHITE);
+                closeBtn.setBackgroundColor(Color.parseColor("#1F2937"));
+                closeBtn.setOnClickListener(v -> {
+                    if (finished.compareAndSet(false, true)) {
+                        String curUrl = webView.getUrl() != null ? webView.getUrl() : targetUrl;
+                        String ck = cookieManager.getCookie(curUrl);
+                        cookieManager.flush();
+                        cleanup.run();
+                        JSObject res = new JSObject();
+                        res.put("solved", ck != null && ck.contains("cf_clearance="));
+                        res.put("cancelled", true);
+                        res.put("url", curUrl);
+                        res.put("html", "");
+                        res.put("cookie", ck != null ? ck : "");
+                        res.put("userAgent", resolvedUa != null ? resolvedUa : "");
+                        res.put("error", "Verificación cancelada por el usuario.");
+                        call.resolve(res);
+                    }
+                });
+
+                bar.addView(titleCol);
+                bar.addView(closeBtn);
+                root.addView(bar, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ));
+                root.addView(webView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                ));
+
+                dialog.setContentView(root);
+                dialog.setOnCancelListener(d -> {
+                    if (finished.compareAndSet(false, true)) {
+                        cleanup.run();
+                        JSObject res = new JSObject();
+                        res.put("solved", false);
+                        res.put("cancelled", true);
+                        res.put("url", targetUrl);
+                        res.put("html", "");
+                        res.put("cookie", "");
+                        res.put("userAgent", resolvedUa != null ? resolvedUa : "");
+                        res.put("error", "Verificación cancelada.");
+                        call.resolve(res);
+                    }
+                });
+                dialogRef[0] = dialog;
+                dialog.show();
+            } else {
+                ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
+                FrameLayout hiddenHost = new FrameLayout(activity);
+                hiddenHost.setAlpha(0f);
+                hiddenHost.setVisibility(android.view.View.INVISIBLE);
+                hiddenHost.setClickable(false);
+                hiddenHost.setFocusable(false);
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(2, 2);
+                hiddenHost.addView(webView, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                ));
+                decor.addView(hiddenHost, lp);
+                hiddenHostRef[0] = hiddenHost;
+            }
+
+            webView.setWebChromeClient(new WebChromeClient());
+            webView.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    Uri u = request != null ? request.getUrl() : null;
+                    if (u == null) return true;
+                    String scheme = u.getScheme() != null ? u.getScheme().toLowerCase(Locale.ROOT) : "";
+                    return !("http".equals(scheme) || "https".equals(scheme));
+                }
+            });
+
+            webView.loadUrl(targetUrl);
+
+            final long startedAt = System.currentTimeMillis();
+            Runnable pollTask = new Runnable() {
+                @Override
+                public void run() {
+                    if (finished.get() || webViewRef[0] == null) return;
+                    long elapsed = System.currentTimeMillis() - startedAt;
+                    if (elapsed >= timeoutMs) {
+                        if (finished.compareAndSet(false, true)) {
+                            String curUrl = webView.getUrl() != null ? webView.getUrl() : targetUrl;
+                            String ck = cookieManager.getCookie(curUrl);
+                            cookieManager.flush();
+                            cleanup.run();
+                            JSObject out = new JSObject();
+                            out.put("solved", false);
+                            out.put("url", curUrl);
+                            out.put("html", "");
+                            out.put("cookie", ck != null ? ck : "");
+                            out.put("userAgent", resolvedUa != null ? resolvedUa : "");
+                            out.put("error", "Tiempo agotado esperando verificación Cloudflare.");
+                            call.resolve(out);
+                        }
+                        return;
+                    }
+
+                    String jsProbe =
+                        "(function(){try{return JSON.stringify({" +
+                        "t:document.title||''," +
+                        "u:location.href||''," +
+                        "h:document.documentElement?document.documentElement.outerHTML:''" +
+                        "});}catch(e){return '';}})()";
+
+                    webView.evaluateJavascript(jsProbe, value -> {
+                        if (finished.get()) return;
+                        try {
+                            if (value != null && !value.equals("null") && value.length() > 4) {
+                                String unescaped = unquoteJsString(value);
+                                org.json.JSONObject json = new org.json.JSONObject(unescaped);
+                                String pageTitle = json.optString("t", "").toLowerCase(Locale.ROOT);
+                                String currentUrl = json.optString("u", targetUrl);
+                                String html = json.optString("h", "");
+                                String htmlLower = html.substring(0, Math.min(html.length(), 8000)).toLowerCase(Locale.ROOT);
+
+                                boolean stillChallenge =
+                                    pageTitle.contains("just a moment") ||
+                                    pageTitle.contains("attention required") ||
+                                    pageTitle.contains("un momento") ||
+                                    htmlLower.contains("cf-browser-verification") ||
+                                    htmlLower.contains("_cf_chl_opt") ||
+                                    htmlLower.contains("challenge-platform") && htmlLower.contains("challenge-form");
+
+                                String cookie = cookieManager.getCookie(currentUrl);
+                                if (cookie == null || cookie.isEmpty()) {
+                                    cookie = cookieManager.getCookie(targetUrl);
+                                }
+                                boolean hasClearance = cookie != null && cookie.contains("cf_clearance=");
+                                boolean hasRealContent = html.length() > 2500 && (htmlLower.contains("<a ") || htmlLower.contains("{"));
+
+                                if (!stillChallenge && (hasClearance || hasRealContent)) {
+                                    if (finished.compareAndSet(false, true)) {
+                                        cookieManager.flush();
+                                        cleanup.run();
+                                        JSObject out = new JSObject();
+                                        out.put("solved", true);
+                                        out.put("url", currentUrl);
+                                        out.put("html", html);
+                                        out.put("cookie", cookie != null ? cookie : "");
+                                        out.put("userAgent", resolvedUa != null ? resolvedUa : "");
+                                        call.resolve(out);
+                                        return;
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        if (!finished.get()) {
+                            mainHandler.postDelayed(this, POLL_INTERVAL_MS);
+                        }
+                    });
+                }
+            };
+
+            mainHandler.postDelayed(pollTask, 1200L);
+        } catch (Throwable err) {
+            if (finished.compareAndSet(false, true)) {
+                cleanup.run();
+                call.reject("Error al iniciar WebView Cloudflare: " + err.getMessage());
+            }
+        }
+    }
+
+    private static boolean isValidHttpUrl(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(raw.trim());
+            String scheme = uri.getScheme();
+            return scheme != null && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) && uri.getHost() != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String unquoteJsString(String raw) {
+        String s = raw.trim();
+        if (s.startsWith("\\"") && s.endsWith("\\"") && s.length() >= 2) {
+            try {
+                return new org.json.JSONTokener(s).nextValue().toString();
+            } catch (Throwable ignored) {
+                return s.substring(1, s.length() - 1);
+            }
+        }
+        return s;
+    }
+}
+`;
+
+fs.writeFileSync(path.join(javaPackageDir, 'CloudflareSolverPlugin.java'), cloudflareSolverJava, 'utf8');
+console.log(`Generated CloudflareSolverPlugin.java in ${javaPackageDir}`);
+
 const mainActivityJavaPath = path.join(javaPackageDir, 'MainActivity.java');
 const mainActivityKtPath = path.join(javaPackageDir, 'MainActivity.kt');
 if (fs.existsSync(mainActivityJavaPath)) {
@@ -391,12 +768,13 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ExtensionDetectorPlugin.class);
+        registerPlugin(CloudflareSolverPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }
 `;
   fs.writeFileSync(mainActivityJavaPath, mainActivityJava, 'utf8');
-  console.log('Registered ExtensionDetectorPlugin in MainActivity.java.');
+  console.log('Registered ExtensionDetectorPlugin and CloudflareSolverPlugin in MainActivity.java.');
 } else if (fs.existsSync(mainActivityKtPath)) {
   const mainActivityKt = `package ${expectedAppId}
 
@@ -406,12 +784,13 @@ import com.getcapacitor.BridgeActivity
 class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         registerPlugin(ExtensionDetectorPlugin::class.java)
+        registerPlugin(CloudflareSolverPlugin::class.java)
         super.onCreate(savedInstanceState)
     }
 }
 `;
   fs.writeFileSync(mainActivityKtPath, mainActivityKt, 'utf8');
-  console.log('Registered ExtensionDetectorPlugin in MainActivity.kt.');
+  console.log('Registered ExtensionDetectorPlugin and CloudflareSolverPlugin in MainActivity.kt.');
 }
 
 // 3. Ensure res/xml/file_paths.xml covers cache, files, external_cache, external_files

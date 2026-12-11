@@ -230,6 +230,7 @@ async function startServer() {
       alternativeTitles?: string[];
       mangaUrl?: string;
       customHeaders?: SourceCustomHeaders;
+      forceRefresh?: boolean;
     };
     const result = await fetchSourceChaptersFromSite({
       sourceId: body.sourceId || 'eternalmangas',
@@ -238,6 +239,7 @@ async function startServer() {
       alternativeTitles: body.alternativeTitles,
       mangaUrl: body.mangaUrl,
       customHeaders: body.customHeaders,
+      forceRefresh: Boolean(body.forceRefresh),
     });
     res.json(result);
   });
@@ -250,6 +252,7 @@ async function startServer() {
       chapter?: number;
       baseUrl?: string;
       customHeaders?: SourceCustomHeaders;
+      forceRefresh?: boolean;
     };
     const result = await fetchReaderPagesFromSite({
       sourceId: body.sourceId || 'eternalmangas',
@@ -258,6 +261,65 @@ async function startServer() {
       chapter: body.chapter,
       baseUrl: body.baseUrl,
       customHeaders: body.customHeaders,
+      forceRefresh: Boolean(body.forceRefresh),
+    });
+    res.json(result);
+  });
+
+  app.all('/api/extensions/:sourceId/chapters', async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const mangaUrl =
+      typeof req.query.mangaUrl === 'string'
+        ? req.query.mangaUrl
+        : typeof body.mangaUrl === 'string'
+          ? body.mangaUrl
+          : undefined;
+    const seriesTitle =
+      typeof req.query.q === 'string'
+        ? req.query.q
+        : typeof body.seriesTitle === 'string'
+          ? body.seriesTitle
+          : '';
+    const baseUrl =
+      typeof req.query.baseUrl === 'string'
+        ? req.query.baseUrl
+        : typeof body.baseUrl === 'string'
+          ? body.baseUrl
+          : undefined;
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true' || Boolean(body.forceRefresh);
+    const result = await fetchSourceChaptersFromSite({
+      sourceId: req.params.sourceId,
+      baseUrl,
+      seriesTitle,
+      alternativeTitles: Array.isArray(body.alternativeTitles) ? (body.alternativeTitles as string[]) : undefined,
+      mangaUrl,
+      customHeaders: body.customHeaders as SourceCustomHeaders | undefined,
+      forceRefresh,
+    });
+    res.json(result);
+  });
+
+  app.all('/api/extensions/:sourceId/pages', async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const chapterUrl =
+      typeof req.query.chapterUrl === 'string'
+        ? req.query.chapterUrl
+        : typeof body.chapterUrl === 'string'
+          ? body.chapterUrl
+          : undefined;
+    const baseUrl =
+      typeof req.query.baseUrl === 'string'
+        ? req.query.baseUrl
+        : typeof body.baseUrl === 'string'
+          ? body.baseUrl
+          : undefined;
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true' || Boolean(body.forceRefresh);
+    const result = await fetchReaderPagesFromSite({
+      sourceId: req.params.sourceId,
+      chapterUrl,
+      baseUrl,
+      customHeaders: body.customHeaders as SourceCustomHeaders | undefined,
+      forceRefresh,
     });
     res.json(result);
   });

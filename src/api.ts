@@ -1122,6 +1122,7 @@ export async function fetchSourceChapters(params: {
   baseUrl?: string;
   mangaUrl?: string;
   customHeaders?: SourceCustomHeaders;
+  forceRefresh?: boolean;
 }): Promise<SourceChaptersResponse> {
   try {
     if (isCapacitorNative()) {
@@ -1132,6 +1133,7 @@ export async function fetchSourceChapters(params: {
         alternativeTitles: params.alternativeTitles,
         mangaUrl: params.mangaUrl,
         customHeaders: params.customHeaders,
+        forceRefresh: params.forceRefresh,
       });
     }
     const res = await apiFetch<SourceChaptersResponse>('/api/sources/chapters', {
@@ -1143,6 +1145,7 @@ export async function fetchSourceChapters(params: {
         alternativeTitles: params.alternativeTitles,
         mangaUrl: params.mangaUrl,
         customHeaders: params.customHeaders,
+        forceRefresh: params.forceRefresh,
       },
     });
     return {
@@ -1173,6 +1176,7 @@ export async function fetchReaderPages(params: {
   chapterUrl?: string;
   baseUrl?: string;
   customHeaders?: SourceCustomHeaders;
+  forceRefresh?: boolean;
 }): Promise<ReaderPagesResult> {
   try {
     if (isCapacitorNative()) {
@@ -1183,6 +1187,7 @@ export async function fetchReaderPages(params: {
         chapter: params.chapter,
         baseUrl: params.baseUrl,
         customHeaders: params.customHeaders,
+        forceRefresh: params.forceRefresh,
       });
     }
     const res = await apiFetch<ReaderPagesResult>('/api/sources/pages', {
@@ -1194,6 +1199,7 @@ export async function fetchReaderPages(params: {
         chapter: params.chapter,
         baseUrl: params.baseUrl,
         customHeaders: params.customHeaders,
+        forceRefresh: params.forceRefresh,
       },
     });
     return {

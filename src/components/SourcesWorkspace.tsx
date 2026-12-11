@@ -24,6 +24,10 @@ import {
   safeExternalUrl,
   searchInSource,
 } from '../api';
+import {
+  isNativeCfSolverAvailable,
+  solveCloudflareOnDevice,
+} from '../cloudflareSolver';
 import type {
   AccountSettings,
   CatalogSourceItem,
@@ -147,6 +151,8 @@ export function SourcesWorkspace({
   const [chaptersLoading, setChaptersLoading] = useState(false);
   const [chaptersError, setChaptersError] = useState<string | undefined>(undefined);
   const [requiresHeaders, setRequiresHeaders] = useState(false);
+  const [solvingCfId, setSolvingCfId] = useState<string | null>(null);
+  const canUseNativeCfSolver = isNativeCfSolverAvailable();
 
   const abortRef = useRef<AbortController | null>(null);
   const lastInitialQueryRef = useRef<string>(initialQuery);
@@ -212,7 +218,7 @@ export function SourcesWorkspace({
   }, [orderedSources, searchScope, langFilter]);
 
   const loadChapters = useCallback(
-    async (srcId: string, overrideManga?: SourceMangaResult) => {
+    async (srcId: string, overrideManga?: SourceMangaResult, forceRefresh = false) => {
       if (!srcId) return;
       const srcMeta = availableSources.find((s) => s.id === srcId);
       if (!srcMeta) return;
@@ -236,6 +242,7 @@ export function SourcesWorkspace({
           baseUrl: srcMeta.baseUrl || overrideManga?.baseUrl,
           mangaUrl: overrideManga?.url,
           customHeaders: settings.sourceHeaders?.[srcId],
+          forceRefresh,
         });
         setChapters(res.chapters);
         if (res.matchedManga) setLinkedManga(res.matchedManga);
@@ -247,6 +254,35 @@ export function SourcesWorkspace({
     },
     [availableSources, initialQuery, query, seriesId, alternativeTitles, settings.sourceHeaders],
   );
+
+  async function handleSolveCloudflare(
+    src: { id: string; baseUrl: string },
+    mode: 'search' | 'chapters',
+    targetUrl?: string,
+  ) {
+    const urlToSolve = (targetUrl || src.baseUrl || '').trim();
+    if (!urlToSolve) return;
+    setSolvingCfId(src.id);
+    try {
+      const solved = await solveCloudflareOnDevice(urlToSolve, {
+        interactive: true,
+        timeoutMs: 45000,
+        userAgent: settings.sourceHeaders?.[src.id]?.userAgent,
+      });
+      if (solved.solved) {
+        if (mode === 'search') {
+          const catalogSrc = availableSources.find((item) => item.id === src.id);
+          if (catalogSrc) await retrySingleSource(catalogSrc);
+        } else {
+          await loadChapters(src.id, linkedManga ?? undefined, true);
+        }
+      } else if (solved.error && !solved.cancelled && mode === 'chapters') {
+        setChaptersError(solved.error);
+      }
+    } finally {
+      setSolvingCfId(null);
+    }
+  }
 
   // Auto-load initial chapters once if opened directly from a source manga or a MangaUpdates series with preferred source
   useEffect(() => {
@@ -549,7 +585,18 @@ export function SourcesWorkspace({
               {group.error || 'Bloqueo Cloudflare / HTTP 403. Configura Cookie/User-Agent.'}
             </span>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {canUseNativeCfSolver && (
+              <button
+                type="button"
+                disabled={solvingCfId === src.id}
+                onClick={() => void handleSolveCloudflare(src, 'search')}
+                className="inline-flex items-center gap-1 rounded bg-[#FFB800] px-2 py-1 text-[10px] font-bold text-[#0B0F1A] disabled:opacity-60"
+              >
+                <ShieldAlert className="h-3 w-3" />
+                {solvingCfId === src.id ? 'Verificando...' : 'Resolver Cloudflare'}
+              </button>
+            )}
             {onOpenSourcesManager && (
               <button
                 type="button"
@@ -1091,7 +1138,7 @@ export function SourcesWorkspace({
               )}
               <button
                 type="button"
-                onClick={() => loadChapters(selectedSourceId, linkedManga ?? undefined)}
+                onClick={() => loadChapters(selectedSourceId, linkedManga ?? undefined, true)}
                 disabled={chaptersLoading || !selectedSourceId}
                 className="inline-flex items-center gap-1 rounded-lg bg-[#2D5BFF] px-2.5 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
               >
@@ -1108,9 +1155,28 @@ export function SourcesWorkspace({
                 <div className="flex-1">
                   <p>{chaptersError}</p>
                   {requiresHeaders && (
-                    <p className="mt-1 text-[11px] text-white/80">
-                      Tip: Configura Referer/Cookie en Gestionar extensiones → Cabeceras o prueba otra extensión instalada arriba.
-                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      {canUseNativeCfSolver && selectedSourceMeta && (
+                        <button
+                          type="button"
+                          disabled={solvingCfId === selectedSourceMeta.id}
+                          onClick={() =>
+                            void handleSolveCloudflare(
+                              selectedSourceMeta,
+                              'chapters',
+                              linkedManga?.url || selectedSourceMeta.baseUrl,
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#FFB800] px-2.5 py-1 text-[11px] font-bold text-[#0B0F1A] disabled:opacity-60"
+                        >
+                          <ShieldAlert className="h-3.5 w-3.5" />
+                          {solvingCfId === selectedSourceMeta.id ? 'Verificando...' : 'Resolver Cloudflare'}
+                        </button>
+                      )}
+                      <span className="text-[11px] text-white/80">
+                        Tip: También puedes configurar Referer/Cookie en Gestionar extensiones → Cabeceras o probar otra fuente.
+                      </span>
+                    </div>
                   )}
                 </div>
               </div>
