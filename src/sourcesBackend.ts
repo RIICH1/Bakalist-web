@@ -20,6 +20,15 @@ import {
   extractReaderImagesFromHtml,
   matchDedicatedSource,
 } from './cmsExtractors.ts';
+import {
+  clearDomainCooldown,
+  enqueueDomainRequest,
+  getDomainCooldown,
+  isTimeoutErrorLike,
+  runWithBackoffRetry,
+  setDomainCooldown,
+  sleepMs,
+} from './domainRequestQueue.ts';
 
 export { BUILTIN_SOURCES };
 
@@ -77,6 +86,8 @@ function saveBackendCfSession(rawUrl: string, cookie: string, userAgent: string)
   });
 }
 
+let flareSolverrLastAwakeAt = 0;
+
 function resolveFlareSolverrEndpoint(): string | null {
   const raw = process.env.FLARESOLVERR_URL?.trim();
   if (!raw) return null;
@@ -92,9 +103,72 @@ function resolveFlareSolverrEndpoint(): string | null {
   }
 }
 
+function resolveFlareSolverrHealthEndpoint(v1Endpoint: string): string | null {
+  try {
+    const u = new URL(v1Endpoint);
+    u.pathname = u.pathname.replace(/\/v1\/?$/, '') + '/health';
+    u.search = '';
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+async function wakeFlareSolverrIfCold(v1Endpoint: string): Promise<{ ready: boolean; coldStartDetected: boolean }> {
+  if (Date.now() - flareSolverrLastAwakeAt < 8 * 60 * 1000) {
+    return { ready: true, coldStartDetected: false };
+  }
+  const healthUrl = resolveFlareSolverrHealthEndpoint(v1Endpoint);
+  if (!healthUrl) {
+    return { ready: true, coldStartDetected: false };
+  }
+
+  let coldStartDetected = false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const started = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 55000);
+    try {
+      const res = await fetch(healthUrl, { method: 'GET', signal: controller.signal });
+      const elapsed = Date.now() - started;
+      if (elapsed > 5000) {
+        coldStartDetected = true;
+      }
+      if (res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        flareSolverrLastAwakeAt = Date.now();
+        return { ready: true, coldStartDetected };
+      }
+      await res.body?.cancel().catch(() => undefined);
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        coldStartDetected = true;
+        if (attempt === 0) {
+          await sleepMs(2500);
+          continue;
+        }
+      }
+      // Some FlareSolverr builds expose /v1 without /health; 404 means server is already awake
+      if (res.status === 404) {
+        flareSolverrLastAwakeAt = Date.now();
+        return { ready: true, coldStartDetected };
+      }
+    } catch {
+      coldStartDetected = true;
+      if (attempt === 0) {
+        await sleepMs(2000);
+        continue;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return { ready: false, coldStartDetected };
+}
+
 async function solveWithFlareSolverr(
   targetUrl: string,
-): Promise<{ html: string; cookie: string; userAgent: string; url: string; status: number } | null> {
+): Promise<{ html: string; cookie: string; userAgent: string; url: string; status: number; coldStarting?: boolean } | null> {
   const endpoint = resolveFlareSolverrEndpoint();
   if (!endpoint) return null;
 
@@ -105,6 +179,18 @@ async function solveWithFlareSolverr(
   if (existing) return existing;
 
   const task = (async () => {
+    const wakeup = await wakeFlareSolverrIfCold(endpoint);
+    if (!wakeup.ready) {
+      return {
+        html: '',
+        cookie: '',
+        userAgent: DEFAULT_UA,
+        url: targetUrl,
+        status: 503,
+        coldStarting: true,
+      };
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 65000);
     try {
@@ -118,7 +204,17 @@ async function solveWithFlareSolverr(
         }),
         signal: controller.signal,
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        return {
+          html: '',
+          cookie: '',
+          userAgent: DEFAULT_UA,
+          url: targetUrl,
+          status: res.status,
+          coldStarting: res.status === 502 || res.status === 503 || res.status === 504 || wakeup.coldStartDetected,
+        };
+      }
+      flareSolverrLastAwakeAt = Date.now();
       const payload = (await res.json()) as {
         status?: string;
         solution?: {
@@ -142,6 +238,7 @@ async function solveWithFlareSolverr(
         saveBackendCfSession(finalUrl, cookieStr, ua);
         saveBackendCfSession(targetUrl, cookieStr, ua);
       }
+      clearDomainCooldown(targetUrl);
       return {
         html: sol.response || '',
         cookie: cookieStr,
@@ -149,7 +246,17 @@ async function solveWithFlareSolverr(
         url: finalUrl,
         status: sol.status ?? 200,
       };
-    } catch {
+    } catch (err) {
+      if (wakeup.coldStartDetected || isTimeoutErrorLike(err)) {
+        return {
+          html: '',
+          cookie: '',
+          userAgent: DEFAULT_UA,
+          url: targetUrl,
+          status: 504,
+          coldStarting: true,
+        };
+      }
       return null;
     } finally {
       clearTimeout(timer);
@@ -350,7 +457,7 @@ const MANGADEX_API_UA = 'BakaList/1.0 (+https://github.com/RIICH1/Bakalist-web)'
 async function fetchMangaDexApi(
   url: string,
   custom?: SourceCustomHeaders,
-  timeoutMs = 11000,
+  timeoutMs = 30000,
 ): Promise<Response> {
   const headers: Record<string, string> = {
     'User-Agent': sanitizeHeaderValue(custom?.userAgent) || MANGADEX_API_UA,
@@ -360,13 +467,18 @@ async function fetchMangaDexApi(
   const cookie = sanitizeHeaderValue(custom?.cookie);
   if (ref) headers.Referer = ref;
   if (cookie) headers.Cookie = cookie;
-  return fetchWithTimeout(url, { headers }, timeoutMs);
+  return enqueueDomainRequest(url, () =>
+    runWithBackoffRetry(() => fetchWithTimeout(url, { headers }, timeoutMs), {
+      maxRetries: 3,
+      shouldAbortError: isDnsError,
+    }),
+  );
 }
 
 async function fetchWithTimeout(
   url: string,
   init: RequestInit = {},
-  timeoutMs = 7500,
+  timeoutMs = 30000,
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -426,7 +538,7 @@ async function fetchWithRealisticRetry(
   url: string,
   baseUrl: string,
   custom?: SourceCustomHeaders,
-  timeoutMs = 6500,
+  timeoutMs = 30000,
   extraHeaders?: Record<string, string>,
   method: 'GET' | 'POST' = 'GET',
   body?: string,
@@ -440,46 +552,47 @@ async function fetchWithRealisticRetry(
   const isXhr = Boolean(
     extraHeaders?.['X-Requested-With'] || extraHeaders?.Accept?.includes('application/json'),
   );
-  const headers1 = {
-    ...buildRequestHeaders(baseUrl, effectiveCustom, extraHeaders?.Accept, false, isXhr),
-    ...extraHeaders,
-  };
-  const init1: RequestInit = { method, headers: headers1, body };
-  try {
-    const res1 = await fetchWithTimeout(url, init1, timeoutMs);
-    if (res1.status !== 403 && res1.status !== 429 && res1.status !== 503) {
-      return res1;
+
+  const res = await enqueueDomainRequest(url, () =>
+    runWithBackoffRetry(
+      async (attempt) => {
+        const useAlt = attempt > 0;
+        const headers = {
+          ...buildRequestHeaders(baseUrl, effectiveCustom, extraHeaders?.Accept, useAlt, isXhr),
+          ...extraHeaders,
+        };
+        const out = await fetchWithTimeout(url, { method, headers, body }, timeoutMs);
+        if ((out.status === 403 || out.status === 503) && attempt === 0) {
+          await out.body?.cancel().catch(() => undefined);
+          await sleepMs(300);
+          const altHeaders = {
+            ...buildRequestHeaders(baseUrl, effectiveCustom, extraHeaders?.Accept, true, isXhr),
+            ...extraHeaders,
+          };
+          return fetchWithTimeout(url, { method, headers: altHeaders, body }, timeoutMs);
+        }
+        return out;
+      },
+      { maxRetries: 3, shouldAbortError: (err) => isDnsError(err) || isTimeoutErrorLike(err) },
+    ),
+  );
+
+  if ((res.status === 403 || res.status === 503) && method === 'GET') {
+    const solved = await solveWithFlareSolverr(url);
+    if (solved?.coldStarting) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error('FLARESOLVERR_COLD_START');
     }
-    await res1.body?.cancel().catch(() => undefined);
-    await new Promise((r) => setTimeout(r, res1.status === 429 ? 400 : 180));
-    const headers2 = {
-      ...buildRequestHeaders(baseUrl, effectiveCustom, extraHeaders?.Accept, true, isXhr),
-      ...extraHeaders,
-    };
-    const res2 = await fetchWithTimeout(url, { method, headers: headers2, body }, timeoutMs);
-    if ((res2.status === 403 || res2.status === 503) && method === 'GET') {
-      const solved = await solveWithFlareSolverr(url);
-      if (solved && solved.html && !looksLikeChallenge(solved.status, solved.html)) {
-        await res2.body?.cancel().catch(() => undefined);
-        return new Response(solved.html, {
-          status: solved.status >= 200 && solved.status < 400 ? solved.status : 200,
-          headers: { 'content-type': 'text/html; charset=utf-8' },
-        });
-      }
-    }
-    return res2;
-  } catch (err) {
-    if (isDnsError(err)) throw err;
-    const headers2 = {
-      ...buildRequestHeaders(baseUrl, effectiveCustom, extraHeaders?.Accept, true, isXhr),
-      ...extraHeaders,
-    };
-    try {
-      return await fetchWithTimeout(url, { method, headers: headers2, body }, Math.min(timeoutMs, 5000));
-    } catch {
-      throw err;
+    if (solved && solved.html && !looksLikeChallenge(solved.status, solved.html)) {
+      await res.body?.cancel().catch(() => undefined);
+      return new Response(solved.html, {
+        status: solved.status >= 200 && solved.status < 400 ? solved.status : 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
     }
   }
+
+  return res;
 }
 
 function looksLikeChallenge(status: number, body: string): boolean {
@@ -511,6 +624,14 @@ function classifyNetworkOrParseError(
     // Keep raw
   }
 
+  if (rawMsg.includes('FLARESOLVERR_COLD_START')) {
+    if (baseUrl) setDomainCooldown(baseUrl, 'cold_start', sourceName, 60 * 1000);
+    return {
+      status: 'error',
+      error: `Servidor iniciando, espera 30s e intenta de nuevo en ${sourceName}.`,
+    };
+  }
+
   if (
     code === 'ENOTFOUND' ||
     code === 'EAI_AGAIN' ||
@@ -539,15 +660,40 @@ function classifyNetworkOrParseError(
   }
 
   if (anyErr?.name === 'AbortError' || lowerMsg.includes('abort') || lowerMsg.includes('timeout')) {
+    if (baseUrl) {
+      const cd = setDomainCooldown(baseUrl, 'timeout', sourceName);
+      return { status: 'error', error: cd.message };
+    }
     return {
       status: 'error',
-      error: `Tiempo agotado al conectar con ${sourceName}.`,
+      error: `Fuente no disponible en ${sourceName}, reintenta más tarde.`,
     };
   }
 
   return {
     status: 'error',
     error: `Error al conectar con ${sourceName}: ${rawMsg}`,
+  };
+}
+
+function buildBlockedHttpOutcome(
+  httpStatus: number,
+  ctx: { name: string; baseUrl: string },
+): { status: GlobalSourceSearchStatus; results: SourceMangaResult[]; requiresHeaders: boolean; error: string } {
+  if (httpStatus === 429) {
+    const cd = setDomainCooldown(ctx.baseUrl, 'rate_limit', ctx.name);
+    return {
+      status: 'error',
+      results: [],
+      requiresHeaders: false,
+      error: cd.message,
+    };
+  }
+  return {
+    status: 'cloudflare',
+    results: [],
+    requiresHeaders: true,
+    error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${httpStatus}).`,
   };
 }
 
@@ -1356,15 +1502,10 @@ async function runSingleTitleSearch(
           `https://api.mangadex.org/manga?title=${encodeURIComponent(variant)}` +
           `&limit=18&includes[]=cover_art&order[followedCount]=desc` +
           `&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica&contentRating[]=pornographic`;
-        const res = await fetchMangaDexApi(apiUrl, ctx.headers, 10000);
+        const res = await fetchMangaDexApi(apiUrl, ctx.headers, 30000);
         const body = await res.text();
         if (looksLikeChallenge(res.status, body)) {
-          return {
-            status: 'cloudflare',
-            results: [],
-            requiresHeaders: true,
-            error: `MangaDex API devolvió HTTP ${res.status}.`,
-          };
+          return buildBlockedHttpOutcome(res.status, ctx);
         }
         if (!res.ok) continue;
 
@@ -1441,15 +1582,11 @@ async function runSingleTitleSearch(
           `${ctx.baseUrl}/series?search=${encodeURIComponent(variant)}`,
           ctx.baseUrl,
           ctx.headers,
+          30000,
         );
         const html = await res.text();
         if (looksLikeChallenge(res.status, html)) {
-          return {
-            status: 'cloudflare',
-            results: [],
-            requiresHeaders: true,
-            error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${res.status}).`,
-          };
+          return buildBlockedHttpOutcome(res.status, ctx);
         }
         const results: SourceMangaResult[] = [];
         const seen = new Set<string>();
@@ -1510,7 +1647,7 @@ async function runSingleTitleSearch(
           `${ctx.baseUrl}/search?q=${encodeURIComponent(variant)}`,
           ctx.baseUrl,
           ctx.headers,
-          10000,
+          30000,
           {
             Accept: 'application/json, text/javascript, */*; q=0.01',
             'X-Requested-With': 'XMLHttpRequest',
@@ -1518,12 +1655,7 @@ async function runSingleTitleSearch(
         );
         const text = await searchRes.text();
         if (looksLikeChallenge(searchRes.status, text)) {
-          return {
-            status: 'cloudflare',
-            results: [],
-            requiresHeaders: true,
-            error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${searchRes.status}).`,
-          };
+          return buildBlockedHttpOutcome(searchRes.status, ctx);
         }
         const parsed = parseJsonSearchArray(text, ctx);
         if (searchRes.ok && parsed.validJson) {
@@ -1546,23 +1678,18 @@ async function runSingleTitleSearch(
         `${ctx.baseUrl}/filterList?page=1&sortBy=name&asc=true&alpha=${encodeURIComponent(q)}`,
         ctx.baseUrl,
         ctx.headers,
-        10000,
+        30000,
       );
       const flHtml = await flRes.text();
       if (looksLikeChallenge(flRes.status, flHtml)) {
-        if (lastParseError) {
+        if (lastParseError && flRes.status !== 429) {
           return {
             status: 'parse',
             results: [],
             error: `Error de esquema JSON en ${ctx.name}: ${lastParseError}`,
           };
         }
-        return {
-          status: 'cloudflare',
-          results: [],
-          requiresHeaders: true,
-          error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${flRes.status}).`,
-        };
+        return buildBlockedHttpOutcome(flRes.status, ctx);
       }
       const flResults: SourceMangaResult[] = [];
       const seen = new Set<string>();
@@ -1604,17 +1731,12 @@ async function runSingleTitleSearch(
         `${ctx.baseUrl}/search?query=${encodeURIComponent(q)}`,
         ctx.baseUrl,
         ctx.headers,
-        10000,
+        30000,
         { Accept: 'application/json, */*' },
       );
       const text = await res.text();
       if (looksLikeChallenge(res.status, text)) {
-        return {
-          status: 'cloudflare',
-          results: [],
-          requiresHeaders: true,
-          error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${res.status}).`,
-        };
+        return buildBlockedHttpOutcome(res.status, ctx);
       }
       const parsed = parseJsonSearchArray(text, ctx);
       if (parsed.results.length > 0) {
@@ -1624,15 +1746,11 @@ async function runSingleTitleSearch(
         `${ctx.baseUrl}/filterList?page=1&sortBy=name&asc=true&alpha=${encodeURIComponent(q)}`,
         ctx.baseUrl,
         ctx.headers,
+        30000,
       );
       const flHtml = await flRes.text();
       if (looksLikeChallenge(flRes.status, flHtml)) {
-        return {
-          status: 'cloudflare',
-          results: [],
-          requiresHeaders: true,
-          error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${flRes.status}).`,
-        };
+        return buildBlockedHttpOutcome(flRes.status, ctx);
       }
       const results: SourceMangaResult[] = [];
       const cardRegex = /<a[^>]+href="(https?:\/\/[^"]+\/manga\/([^"/?#]+))"[^>]*>([\s\S]*?)<\/a>/gi;
@@ -1665,15 +1783,11 @@ async function runSingleTitleSearch(
         `${ctx.baseUrl}/biblioteca?search=${encodeURIComponent(q)}`,
         ctx.baseUrl,
         ctx.headers,
+        30000,
       );
       const html = await res.text();
       if (looksLikeChallenge(res.status, html)) {
-        return {
-          status: 'cloudflare',
-          results: [],
-          requiresHeaders: true,
-          error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${res.status}).`,
-        };
+        return buildBlockedHttpOutcome(res.status, ctx);
       }
       const results: SourceMangaResult[] = [];
       const seen = new Set<string>();
@@ -1706,15 +1820,11 @@ async function runSingleTitleSearch(
           `${ctx.baseUrl}/search?q=${encodeURIComponent(variant)}`,
           ctx.baseUrl,
           ctx.headers,
+          30000,
         );
         const html = await res.text();
         if (looksLikeChallenge(res.status, html)) {
-          return {
-            status: 'cloudflare',
-            results: [],
-            requiresHeaders: true,
-            error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${res.status}).`,
-          };
+          return buildBlockedHttpOutcome(res.status, ctx);
         }
         const results: SourceMangaResult[] = [];
         const cardRegex = /<a[^>]+href="(\/manga\/(\d+\/[^"]+))"[^>]*>([\s\S]*?)<\/a>/gi;
@@ -1752,15 +1862,10 @@ async function runSingleTitleSearch(
     if (ctx.adapterId === 'weebcentral') {
       for (const variant of variants) {
         const searchUrl = `${ctx.baseUrl}/search/data?text=${encodeURIComponent(variant)}&sort=Best+Match&order=Descending&display_mode=Full+Display`;
-        const res = await fetchWithRealisticRetry(searchUrl, ctx.baseUrl, ctx.headers);
+        const res = await fetchWithRealisticRetry(searchUrl, ctx.baseUrl, ctx.headers, 30000);
         const html = await res.text();
         if (looksLikeChallenge(res.status, html)) {
-          return {
-            status: 'cloudflare',
-            results: [],
-            requiresHeaders: true,
-            error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${res.status}).`,
-          };
+          return buildBlockedHttpOutcome(res.status, ctx);
         }
         const results: SourceMangaResult[] = [];
         const seen = new Set<string>();
@@ -1808,15 +1913,16 @@ async function runSingleTitleSearch(
     for (const candidateUrl of candidateSearchUrls) {
       let res: Response;
       try {
-        res = await fetchWithRealisticRetry(candidateUrl, ctx.baseUrl, ctx.headers, 4500);
+        res = await fetchWithRealisticRetry(candidateUrl, ctx.baseUrl, ctx.headers, 30000);
       } catch (err) {
         if (!firstNetworkErr) firstNetworkErr = err;
-        if (isDnsError(err)) break;
+        if (isDnsError(err) || (err instanceof Error && err.message === 'FLARESOLVERR_COLD_START')) break;
         continue;
       }
       const body = await res.text();
       if (looksLikeChallenge(res.status, body)) {
         blockedStatus = res.status;
+        if (res.status === 429) break;
         continue;
       }
       if (!res.ok) continue;
@@ -1864,12 +1970,7 @@ async function runSingleTitleSearch(
     }
 
     if (blockedStatus != null) {
-      return {
-        status: 'cloudflare',
-        results: [],
-        requiresHeaders: true,
-        error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${blockedStatus}). Configura Cookie/User-Agent en Cabeceras.`,
-      };
+      return buildBlockedHttpOutcome(blockedStatus, ctx);
     }
 
     if (lastParseErr) {
@@ -1959,6 +2060,21 @@ export async function searchSourceCatalog(params: {
     error?: string;
   };
 
+  const activeCooldown = getDomainCooldown(ctx.baseUrl);
+  if (activeCooldown) {
+    return {
+      sourceId: ctx.sourceId,
+      sourceName: ctx.name,
+      lang: ctx.lang,
+      baseUrl: ctx.baseUrl,
+      status: 'error',
+      results: [],
+      testedQueries: [],
+      requiresHeaders: false,
+      error: activeCooldown.message,
+    };
+  }
+
   const runSearchLoop = async (): Promise<SearchCatalogOut> => {
     const testedQueries: string[] = [];
     let bestFailure: SingleSearchOutcome | null = null;
@@ -1966,9 +2082,6 @@ export async function searchSourceCatalog(params: {
 
     for (let i = 0; i < orderedBatch.length; i += 1) {
       const candidateQ = orderedBatch[i];
-      if (i > 0 && ctx.adapterId === 'mangasin') {
-        await new Promise((r) => setTimeout(r, 220));
-      }
       testedQueries.push(candidateQ);
       const maxVars = i === 0 ? (ctx.adapterId === 'mangasin' ? 2 : 3) : 1;
       const outcome = await runSingleTitleSearch(ctx, candidateQ, maxVars);
@@ -1996,6 +2109,10 @@ export async function searchSourceCatalog(params: {
         bestFailure = outcome;
         if (cloudflareHits >= 1) break;
       }
+      if (getDomainCooldown(ctx.baseUrl)) {
+        bestFailure = outcome;
+        break;
+      }
     }
 
     return {
@@ -2011,16 +2128,20 @@ export async function searchSourceCatalog(params: {
     };
   };
 
-  return withHardTimeout<SearchCatalogOut>(runSearchLoop(), 9000, () => ({
-    sourceId: ctx.sourceId,
-    sourceName: ctx.name,
-    lang: ctx.lang,
-    baseUrl: ctx.baseUrl,
-    status: 'error',
-    results: [],
-    testedQueries: orderedBatch,
-    error: `Tiempo agotado (9s) al consultar ${ctx.name}.`,
-  }));
+  const hardTimeoutMs = resolveFlareSolverrEndpoint() ? 65000 : 35000;
+  return withHardTimeout<SearchCatalogOut>(runSearchLoop(), hardTimeoutMs, () => {
+    const cd = setDomainCooldown(ctx.baseUrl, 'timeout', ctx.name);
+    return {
+      sourceId: ctx.sourceId,
+      sourceName: ctx.name,
+      lang: ctx.lang,
+      baseUrl: ctx.baseUrl,
+      status: 'error',
+      results: [],
+      testedQueries: orderedBatch,
+      error: cd.message,
+    };
+  });
 }
 
 async function withHardTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () => T): Promise<T> {
@@ -2062,6 +2183,7 @@ export async function globalSearchInstalledSources(params: {
       const started = Date.now();
       const customHeaders = params.sourceHeaders?.[src.id];
 
+      const globalTimeoutMs = resolveFlareSolverrEndpoint() ? 70000 : 40000;
       const searchOut = await withHardTimeout(
         searchSourceCatalog({
           sourceId: src.id,
@@ -2072,17 +2194,20 @@ export async function globalSearchInstalledSources(params: {
           alternativeTitles: params.alternativeTitles,
           customHeaders,
         }),
-        18000,
-        () => ({
-          sourceId: src.id,
-          sourceName: src.name,
-          lang: src.lang,
-          baseUrl: src.baseUrl,
-          status: 'error' as GlobalSourceSearchStatus,
-          results: [] as SourceMangaResult[],
-          testedQueries: titleBatch,
-          error: `Tiempo agotado al consultar ${src.name}.`,
-        }),
+        globalTimeoutMs,
+        () => {
+          const cd = setDomainCooldown(src.baseUrl, 'timeout', src.name);
+          return {
+            sourceId: src.id,
+            sourceName: src.name,
+            lang: src.lang,
+            baseUrl: src.baseUrl,
+            status: 'error' as GlobalSourceSearchStatus,
+            results: [] as SourceMangaResult[],
+            testedQueries: titleBatch,
+            error: cd.message,
+          };
+        },
       );
 
       groups[idx] = {
@@ -2173,6 +2298,21 @@ export async function fetchSourceChaptersFromSite(params: {
     if (cached) backendChaptersCache.delete(cacheKey);
   }
 
+  if (!params.forceRefresh) {
+    const cooldown = getDomainCooldown(ctx.baseUrl);
+    if (cooldown) {
+      return {
+        sourceId: ctx.sourceId,
+        sourceName: ctx.name,
+        baseUrl: ctx.baseUrl,
+        matchedManga: null,
+        chapters: [],
+        requiresHeaders: false,
+        error: cooldown.message,
+      };
+    }
+  }
+
   const returnChapters = (out: CachedChaptersResult['data']): CachedChaptersResult['data'] => {
     if (canCache && out.chapters.length > 0 && !out.requiresHeaders) {
       if (backendChaptersCache.size >= 300) {
@@ -2204,14 +2344,21 @@ export async function fetchSourceChaptersFromSite(params: {
           query: q,
           customHeaders: ctx.headers,
         });
-        if (searchRes.requiresHeaders && searchRes.results.length === 0) {
+        if (
+          searchRes.results.length === 0 &&
+          searchRes.error &&
+          (searchRes.requiresHeaders ||
+            getDomainCooldown(ctx.baseUrl) ||
+            searchRes.status === 'dns' ||
+            searchRes.status === 'error')
+        ) {
           return {
             sourceId: ctx.sourceId,
             sourceName: ctx.name,
             baseUrl: ctx.baseUrl,
             matchedManga: null,
             chapters: [],
-            requiresHeaders: true,
+            requiresHeaders: Boolean(searchRes.requiresHeaders),
             error: searchRes.error,
           };
         }
@@ -2254,17 +2401,18 @@ export async function fetchSourceChaptersFromSite(params: {
       const feedUrl =
         `https://api.mangadex.org/manga/${encodeURIComponent(mangaUuid)}/feed` +
         `?limit=500&order[chapter]=desc&includes[]=scanlation_group&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica&contentRating[]=pornographic`;
-      const res = await fetchMangaDexApi(feedUrl, ctx.headers, 12000);
+      const res = await fetchMangaDexApi(feedUrl, ctx.headers, 30000);
       const text = await res.text();
       if (looksLikeChallenge(res.status, text)) {
+        const blocked = buildBlockedHttpOutcome(res.status, ctx);
         return {
           sourceId: ctx.sourceId,
           sourceName: ctx.name,
           baseUrl: ctx.baseUrl,
           matchedManga,
           chapters: [],
-          requiresHeaders: true,
-          error: `MangaDex respondió HTTP ${res.status}.`,
+          requiresHeaders: blocked.requiresHeaders,
+          error: blocked.error,
         };
       }
       type MdFeedEntry = {
@@ -2297,7 +2445,7 @@ export async function fetchSourceChaptersFromSite(params: {
               `?limit=500&translatedLanguage[]=es&translatedLanguage[]=es-la&order[chapter]=desc&includes[]=scanlation_group` +
               `&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica&contentRating[]=pornographic`,
             ctx.headers,
-            8000,
+            20000,
           );
           if (esRes.ok) {
             const esJson = (await esRes.json()) as { data?: MdFeedEntry[] };
@@ -2355,17 +2503,18 @@ export async function fetchSourceChaptersFromSite(params: {
       const listUrl = seriesSlugId
         ? `${ctx.baseUrl}/series/${seriesSlugId}/full-chapter-list`
         : targetMangaUrl;
-      const res = await fetchWithRealisticRetry(listUrl, ctx.baseUrl, ctx.headers);
+      const res = await fetchWithRealisticRetry(listUrl, ctx.baseUrl, ctx.headers, 30000);
       const html = await res.text();
       if (looksLikeChallenge(res.status, html)) {
+        const blocked = buildBlockedHttpOutcome(res.status, ctx);
         return {
           sourceId: ctx.sourceId,
           sourceName: ctx.name,
           baseUrl: ctx.baseUrl,
           matchedManga,
           chapters: [],
-          requiresHeaders: true,
-          error: `WeebCentral respondió HTTP ${res.status}.`,
+          requiresHeaders: blocked.requiresHeaders,
+          error: blocked.error,
         };
       }
       const chapters: ChapterInfo[] = [];
@@ -2396,17 +2545,18 @@ export async function fetchSourceChaptersFromSite(params: {
       return returnChapters({ sourceId: ctx.sourceId, sourceName: ctx.name, baseUrl: ctx.baseUrl, matchedManga, chapters });
     }
 
-    const res = await fetchWithRealisticRetry(targetMangaUrl, ctx.baseUrl, ctx.headers, 12000);
+    const res = await fetchWithRealisticRetry(targetMangaUrl, ctx.baseUrl, ctx.headers, 30000);
     const html = await res.text();
     if (looksLikeChallenge(res.status, html)) {
+      const blocked = buildBlockedHttpOutcome(res.status, ctx);
       return {
         sourceId: ctx.sourceId,
         sourceName: ctx.name,
         baseUrl: ctx.baseUrl,
         matchedManga,
         chapters: [],
-        requiresHeaders: true,
-        error: `${ctx.name} respondió HTTP ${res.status} al cargar capítulos. Configura Cookie/Referer en Fuentes.`,
+        requiresHeaders: blocked.requiresHeaders,
+        error: blocked.error,
       };
     }
 
@@ -2605,7 +2755,7 @@ export async function fetchSourceChaptersFromSite(params: {
             madara.ajaxChaptersUrl,
             ctx.baseUrl,
             ctx.headers,
-            8000,
+            30000,
             { 'X-Requested-With': 'XMLHttpRequest', Referer: targetMangaUrl },
             'POST',
           );
@@ -2630,7 +2780,7 @@ export async function fetchSourceChaptersFromSite(params: {
               madara.adminAjaxUrl,
               ctx.baseUrl,
               ctx.headers,
-              8000,
+              30000,
               {
                 'X-Requested-With': 'XMLHttpRequest',
                 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
@@ -2666,13 +2816,14 @@ export async function fetchSourceChaptersFromSite(params: {
       error: chapters.length === 0 ? `La serie se encontró en ${ctx.name}, pero no se detectaron capítulos públicos.` : undefined,
     });
   } catch (err) {
+    const classified = classifyNetworkOrParseError(err, ctx.name, ctx.baseUrl);
     return {
       sourceId: ctx.sourceId,
       sourceName: ctx.name,
       baseUrl: ctx.baseUrl,
       matchedManga: null,
       chapters: [],
-      error: `Error al listar capítulos de ${ctx.name}: ${err instanceof Error ? err.message : 'error de red'}`,
+      error: classified.error,
     };
   }
 }
@@ -2708,6 +2859,20 @@ export async function fetchReaderPagesFromSite(params: {
     if (cached) backendPagesCache.delete(pageCacheKey);
   }
 
+  if (!params.forceRefresh) {
+    const cooldown = getDomainCooldown(ctx.baseUrl);
+    if (cooldown) {
+      return {
+        pages: [],
+        sourceId: ctx.sourceId,
+        sourceName: ctx.name,
+        baseUrl: ctx.baseUrl,
+        requiresHeaders: false,
+        error: cooldown.message,
+      };
+    }
+  }
+
   const storePages = (result: ReaderPagesResult): ReaderPagesResult => {
     if (canCachePages && result.pages.length > 0 && !result.requiresHeaders) {
       if (backendPagesCache.size >= 400) {
@@ -2738,17 +2903,18 @@ export async function fetchReaderPagesFromSite(params: {
       const atHomeRes = await fetchMangaDexApi(
         `https://api.mangadex.org/at-home/server/${encodeURIComponent(chapterUuid)}`,
         ctx.headers,
-        14000,
+        30000,
       );
       const bodyText = await atHomeRes.text();
       if (!atHomeRes.ok || looksLikeChallenge(atHomeRes.status, bodyText)) {
+        const blocked = buildBlockedHttpOutcome(atHomeRes.status, ctx);
         return {
           pages: [],
           sourceId: ctx.sourceId,
           sourceName: ctx.name,
           baseUrl: ctx.baseUrl,
-          requiresHeaders: atHomeRes.status === 403 || atHomeRes.status === 429,
-          error: `MangaDex At-Home respondió HTTP ${atHomeRes.status}.`,
+          requiresHeaders: atHomeRes.status === 429 ? false : atHomeRes.status === 403 || atHomeRes.status === 503,
+          error: blocked.error,
         };
       }
       const json = JSON.parse(bodyText) as {
@@ -2785,16 +2951,17 @@ export async function fetchReaderPagesFromSite(params: {
       targetUrl = `${targetUrl.replace(/\/+$/, '')}/images?is_prev=False&current_page=1&reading_style=long_strip`;
     }
 
-    const res = await fetchWithRealisticRetry(targetUrl, ctx.baseUrl, ctx.headers, 14000);
+    const res = await fetchWithRealisticRetry(targetUrl, ctx.baseUrl, ctx.headers, 30000);
     const html = await res.text();
     if (looksLikeChallenge(res.status, html)) {
+      const blocked = buildBlockedHttpOutcome(res.status, ctx);
       return {
         pages: [],
         sourceId: ctx.sourceId,
         sourceName: ctx.name,
         baseUrl: ctx.baseUrl,
-        requiresHeaders: true,
-        error: `${ctx.name} bloqueó la carga del capítulo (HTTP ${res.status}). Configura Referer/User-Agent/Cookie en Fuentes.`,
+        requiresHeaders: blocked.requiresHeaders,
+        error: blocked.error,
       };
     }
 
@@ -2824,12 +2991,13 @@ export async function fetchReaderPagesFromSite(params: {
       isFallback: false,
     });
   } catch (err) {
+    const classified = classifyNetworkOrParseError(err, ctx.name, ctx.baseUrl);
     return {
       pages: [],
       sourceId: ctx.sourceId,
       sourceName: ctx.name,
       baseUrl: ctx.baseUrl,
-      error: `Error al obtener páginas desde ${ctx.name}: ${err instanceof Error ? err.message : 'red no disponible'}`,
+      error: classified.error,
     };
   }
 }
@@ -2920,7 +3088,7 @@ export async function proxyRemoteImage(params: {
   if (cleanCookie) headers.Cookie = cleanCookie;
 
   try {
-    const res = await fetchWithTimeout(params.url, { headers }, 14000);
+    const res = await fetchWithTimeout(params.url, { headers }, 20000);
     const ct = res.headers.get('content-type') || '';
     if (!res.ok) {
       return {

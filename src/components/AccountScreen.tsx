@@ -59,6 +59,7 @@ export function AccountScreen({
   syncing,
   section = 'main',
   initialReleaseCheck = null,
+  pendingExtUpdatesCount = 0,
   onReleaseChecked,
   onSectionChange,
   onSync,
@@ -75,6 +76,7 @@ export function AccountScreen({
   syncing: boolean;
   section?: 'main' | 'fuentes';
   initialReleaseCheck?: ReleaseCheckResult | null;
+  pendingExtUpdatesCount?: number;
   onReleaseChecked?: (result: ReleaseCheckResult | null) => void;
   onSectionChange?: (section: 'main' | 'fuentes') => void;
   onSync: () => void;
@@ -372,10 +374,15 @@ export function AccountScreen({
           <button
             type="button"
             onClick={() => onOpenSourcesManager(installedSources.length === 0 ? 'catalog' : 'installed')}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#1A2233] px-3 py-1.5 text-xs font-semibold text-[#6EA8FF] hover:text-white"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#1A2233] px-3 py-1.5 text-xs font-semibold text-[#6EA8FF] hover:text-white"
           >
             <Puzzle className="h-3.5 w-3.5" />
-            Instaladas ({installedSources.length})
+            Extensiones ({installedSources.length})
+            {pendingExtUpdatesCount > 0 && (
+              <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#EF4444] px-1.5 text-[10px] font-bold tabular-nums text-white">
+                {pendingExtUpdatesCount}
+              </span>
+            )}
           </button>
         </div>
 
@@ -383,6 +390,7 @@ export function AccountScreen({
           <SourcesWorkspace
             installedSources={installedSources}
             settings={settings}
+            pendingExtUpdatesCount={pendingExtUpdatesCount}
             onTogglePin={onTogglePin}
             onOpenSourcesManager={onOpenSourcesManager}
             onOpenReader={onOpenReader}
@@ -809,11 +817,20 @@ export function AccountScreen({
                 </div>
               )}
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-bold text-white">Configuración de Fuentes</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-sm font-bold text-white">Configuración de Fuentes</p>
+                  {pendingExtUpdatesCount > 0 && (
+                    <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#EF4444] px-1.5 text-[10px] font-bold tabular-nums text-white">
+                      {pendingExtUpdatesCount}
+                    </span>
+                  )}
+                </div>
                 <p className="truncate text-xs text-[#8A93A6]">
-                  {installedSources.length > 0
-                    ? `${installedSources.length} instaladas · Principal: ${activeDefaultSource?.name}`
-                    : 'Ninguna instalada aún · Abre el catálogo Keiyoushi'}
+                  {pendingExtUpdatesCount > 0
+                    ? `${pendingExtUpdatesCount} ${pendingExtUpdatesCount === 1 ? 'actualización pendiente' : 'actualizaciones pendientes'} · ${installedSources.length} instaladas`
+                    : installedSources.length > 0
+                      ? `${installedSources.length} instaladas · Principal: ${activeDefaultSource?.name}`
+                      : 'Ninguna instalada aún · Abre el catálogo Keiyoushi'}
                 </p>
               </div>
               <Settings className="h-4 w-4 text-[#8A93A6]" />

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Loader2, RefreshCw, Search, SlidersHorizontal, Star, X } from 'lucide-react';
+import { AlertTriangle, Loader2, Puzzle, RefreshCw, Search, SlidersHorizontal, Star, X } from 'lucide-react';
 import type { AccountSettings, SeriesItem, UserProfile, ViewMode } from '../types';
 import { getOriginFlag } from '../origin';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
@@ -57,10 +57,12 @@ export function ExploreScreen({
   settings,
   user,
   username,
+  pendingExtUpdatesCount = 0,
   onSearchRemote,
   onLoadMore,
   onViewModeChange,
   onOpenSeries,
+  onOpenExtensions,
 }: {
   series: SeriesItem[];
   activeRemoteQuery: string;
@@ -71,10 +73,12 @@ export function ExploreScreen({
   settings: AccountSettings;
   user?: UserProfile | null;
   username: string;
+  pendingExtUpdatesCount?: number;
   onSearchRemote: (query: string) => void;
   onLoadMore: () => void;
   onViewModeChange: (m: ViewMode) => void;
   onOpenSeries: (seriesId: number) => void;
+  onOpenExtensions?: () => void;
 }) {
   const [searchInput, setSearchInput] = useState(activeRemoteQuery);
   const [showFilters, setShowFilters] = useState(false);
@@ -206,16 +210,33 @@ export function ExploreScreen({
         username={username}
       />
 
-      <div className="flex items-center justify-between px-4 py-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-1.5">
         <ViewToggle viewMode={settings.viewMode} onChange={onViewModeChange} />
-        <button
-          type="button"
-          onClick={() => setShowFilters((v) => !v)}
-          className="inline-flex items-center gap-1.5 rounded-[10px] bg-[#2D5BFF] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#254CE0]"
-        >
-          <SlidersHorizontal className="h-4 w-4" />
-          Filtros
-        </button>
+        <div className="flex items-center gap-2">
+          {onOpenExtensions && (
+            <button
+              type="button"
+              onClick={onOpenExtensions}
+              className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-[10px] border border-white/10 bg-[#1A2233] px-3 py-2 text-xs font-semibold text-white transition hover:border-[#2D5BFF]"
+            >
+              <Puzzle className="h-3.5 w-3.5 text-[#6EA8FF]" />
+              Extensiones
+              {pendingExtUpdatesCount > 0 && (
+                <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#EF4444] px-1.5 text-[10px] font-bold tabular-nums text-white">
+                  {pendingExtUpdatesCount}
+                </span>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowFilters((v) => !v)}
+            className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-[10px] bg-[#2D5BFF] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#254CE0]"
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+            Filtros
+          </button>
+        </div>
       </div>
 
       <form

@@ -27,10 +27,12 @@ const NAV_ITEMS: Array<{
 export function BottomNav({
   current,
   hasAppUpdate = false,
+  pendingExtUpdatesCount = 0,
   onSelect,
 }: {
   current: TopDestination;
   hasAppUpdate?: boolean;
+  pendingExtUpdatesCount?: number;
   onSelect: (dest: TopDestination) => void;
 }) {
   return (
@@ -56,6 +58,7 @@ export function BottomNav({
             );
           }
           const active = current === item.id;
+          const showBadge = item.id === 'account' && (hasAppUpdate || pendingExtUpdatesCount > 0);
           return (
             <button
               key={item.id}
@@ -67,9 +70,13 @@ export function BottomNav({
             >
               <div className="relative">
                 <Icon className="h-5 w-5" />
-                {item.id === 'account' && hasAppUpdate && (
+                {showBadge && (
                   <span
-                    title="Nueva actualización disponible"
+                    title={
+                      pendingExtUpdatesCount > 0
+                        ? `${pendingExtUpdatesCount} actualizaciones de extensiones pendientes`
+                        : 'Nueva actualización disponible'
+                    }
                     className="absolute -top-0.5 -right-1 h-2 w-2 rounded-full bg-[#EF4444] ring-2 ring-[#0B0F1A]"
                   />
                 )}

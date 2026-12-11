@@ -18,7 +18,7 @@ export { BUILTIN_SOURCES };
 export const DEFAULT_KEIYOUSHI_REPO =
   'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb';
 
-const KEIYOUSHI_CACHE_KEY = 'bakalist_keiyoushi_catalog_v2';
+const KEIYOUSHI_CACHE_KEY = 'bakalist_keiyoushi_catalog_v3';
 const KNOWN_CACHED_EXTENSIONS_KEY = 'bakalist_cached_extensions_v1';
 const EXT_ICON_CACHE_KEY = 'bakalist_ext_icon_cache';
 const CATALOG_TTL_MS = 15 * 60 * 1000;
@@ -155,6 +155,36 @@ function protoStr(msg: Record<number, Array<bigint | Uint8Array>>, field: number
   return v instanceof Uint8Array ? utf8Decoder.decode(v) : '';
 }
 
+function protoInt(msg: Record<number, Array<bigint | Uint8Array>>, field: number): number | undefined {
+  const v = msg[field]?.[0];
+  if (typeof v === 'bigint') {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : undefined;
+  }
+  if (v instanceof Uint8Array) {
+    const parsed = Number.parseInt(utf8Decoder.decode(v).trim(), 10);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function resolveApkDownloadUrl(rawApk: string | undefined, sourceUrl: string): string | undefined {
+  const trimmed = (rawApk || '').trim();
+  if (!trimmed) return undefined;
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const cleanFile = trimmed.replace(/^\/+/, '');
+    const base = new URL(sourceUrl);
+    const dir = base.pathname.replace(/\/[^/]*$/, '');
+    const rel = cleanFile.includes('/') ? cleanFile : `apk/${cleanFile}`;
+    return `${base.origin}${dir}/${rel}`;
+  } catch {
+    return undefined;
+  }
+}
+
 async function maybeGunzip(bytes: Uint8Array): Promise<Uint8Array> {
   if (bytes.length < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) {
     return bytes;
@@ -185,6 +215,8 @@ interface RawJsonExtension {
   apk?: string;
   lang?: string;
   language?: string;
+  code?: number;
+  versionCode?: number;
   version?: string;
   versionName?: string;
   nsfw?: number;
@@ -252,6 +284,13 @@ export async function parseKeiyoushiPayload(
       const nsfwTag = mapJsonNsfw(ext);
       const pkg = (ext.packageName || ext.pkg || '').trim();
       const version = (ext.versionName || ext.version || '').trim() || undefined;
+      const versionCode =
+        typeof ext.versionCode === 'number' && Number.isFinite(ext.versionCode)
+          ? ext.versionCode
+          : typeof ext.code === 'number' && Number.isFinite(ext.code)
+            ? ext.code
+            : undefined;
+      const apkUrl = resolveApkDownloadUrl(ext.resources?.apkUrl || ext.apk, sourceUrl);
       const extIcon = (ext.resources?.iconUrl || ext.iconUrl || ext.icon || '').trim() || null;
 
       for (const src of ext.sources ?? []) {
@@ -269,6 +308,8 @@ export async function parseKeiyoushiPayload(
             ...existing,
             iconUrl: resolvedIcon || existing.iconUrl,
             version: version || existing.version,
+            versionCode: versionCode ?? existing.versionCode,
+            apkUrl: apkUrl || existing.apkUrl,
             nsfw: nsfwTag,
             pkg: pkg || existing.pkg,
             repoOrigin: 'Keiyoushi + Directo',
@@ -282,6 +323,8 @@ export async function parseKeiyoushiPayload(
             baseUrl,
             iconUrl: resolvedIcon,
             version,
+            versionCode,
+            apkUrl,
             nsfw: nsfwTag,
             repoOrigin: 'Keiyoushi',
             adapterSupported: true,
@@ -306,7 +349,9 @@ export async function parseKeiyoushiPayload(
     const pkg = protoStr(ext, 2);
     const metaBuf = ext[3]?.[0];
     const meta = metaBuf instanceof Uint8Array ? parseProtoMsg(metaBuf) : {};
+    const apkUrl = resolveApkDownloadUrl(protoStr(meta, 1), sourceUrl);
     const iconUrl = protoStr(meta, 2) || null;
+    const versionCode = protoInt(ext, 5);
     const version = protoStr(ext, 6) || undefined;
     const nsfwRaw = typeof ext[7]?.[0] === 'bigint' ? Number(ext[7][0]) : 1;
     const nsfwTag: CatalogSourceItem['nsfw'] =
@@ -334,6 +379,8 @@ export async function parseKeiyoushiPayload(
           ...existing,
           iconUrl: resolvedIcon || existing.iconUrl,
           version: version || existing.version,
+          versionCode: versionCode ?? existing.versionCode,
+          apkUrl: apkUrl || existing.apkUrl,
           nsfw: nsfwTag,
           pkg: pkg || existing.pkg,
           repoOrigin: 'Keiyoushi + Directo',
@@ -347,6 +394,8 @@ export async function parseKeiyoushiPayload(
           baseUrl,
           iconUrl: resolvedIcon,
           version,
+          versionCode,
+          apkUrl,
           nsfw: nsfwTag,
           repoOrigin: 'Keiyoushi',
           adapterSupported: true,
@@ -530,6 +579,94 @@ export async function fetchKeiyoushiCatalogDirect(params: {
     repoUrl: effectiveRepo,
     offlineFallback,
     warning,
+  };
+}
+
+export async function fetchAllKeiyoushiCatalogItems(params: {
+  repoUrl?: string;
+  refresh?: boolean;
+  enabled?: boolean;
+} = {}): Promise<{
+  items: CatalogSourceItem[];
+  fetchedAt: number;
+  repoUrl: string;
+  offlineFallback?: boolean;
+  warning?: string;
+}> {
+  const effectiveRepo = normalizeKeiyoushiRepoUrl(params.repoUrl);
+  const builtin = buildBuiltinCatalogItems();
+
+  if (params.enabled === false) {
+    return { items: builtin, fetchedAt: Date.now(), repoUrl: effectiveRepo };
+  }
+
+  const cached = readStoredCatalogCache();
+  const cacheValid =
+    !params.refresh &&
+    cached &&
+    cached.repoUrl === effectiveRepo &&
+    Date.now() - cached.fetchedAt < CATALOG_TTL_MS;
+
+  if (cacheValid && cached) {
+    return {
+      items: cached.items,
+      fetchedAt: cached.fetchedAt,
+      repoUrl: effectiveRepo,
+    };
+  }
+
+  const candidates = buildCandidateRepoUrls(effectiveRepo);
+  let loadedItems: CatalogSourceItem[] | null = null;
+  let lastErrorMsg = '';
+
+  for (const candidateUrl of candidates) {
+    try {
+      const bytes = await requestBytes(candidateUrl, { timeoutMs: 25000 });
+      const parsed = await parseKeiyoushiPayload(bytes, candidateUrl);
+      if (parsed.outdatedStub) {
+        lastErrorMsg = `El índice ${candidateUrl} está marcado como obsoleto.`;
+        continue;
+      }
+      if (parsed.items.length > builtin.length) {
+        loadedItems = parsed.items;
+        break;
+      }
+      lastErrorMsg = `El índice ${candidateUrl} no contenía extensiones válidas.`;
+    } catch (err) {
+      lastErrorMsg = formatDownloadFailure(err);
+    }
+  }
+
+  if (loadedItems) {
+    const fetchedAt = Date.now();
+    writeStoredCatalogCache({
+      repoUrl: effectiveRepo,
+      fetchedAt,
+      items: loadedItems,
+    });
+    return {
+      items: loadedItems,
+      fetchedAt,
+      repoUrl: effectiveRepo,
+    };
+  }
+
+  if (cached && cached.items.length > 0) {
+    return {
+      items: cached.items,
+      fetchedAt: cached.fetchedAt,
+      repoUrl: effectiveRepo,
+      offlineFallback: true,
+      warning: lastErrorMsg || 'Sin conexión con Keiyoushi.',
+    };
+  }
+
+  return {
+    items: builtin,
+    fetchedAt: Date.now(),
+    repoUrl: effectiveRepo,
+    offlineFallback: true,
+    warning: lastErrorMsg || 'Sin conexión con Keiyoushi.',
   };
 }
 

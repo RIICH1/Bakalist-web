@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { clearDomainCooldown } from './domainRequestQueue';
 
 export interface CloudflareSolveResult {
   solved: boolean;
@@ -135,7 +136,12 @@ export function clearCfSession(rawUrl: string): void {
 
 export async function solveCloudflareOnDevice(
   url: string,
-  options: { interactive?: boolean; timeoutMs?: number; userAgent?: string } = {},
+  options: {
+    interactive?: boolean;
+    timeoutMs?: number;
+    userAgent?: string;
+    onProgress?: (elapsedSec: number, totalSec: number) => void;
+  } = {},
 ): Promise<CloudflareSolveResult> {
   if (!isNativeCfSolverAvailable()) {
     return {
@@ -161,10 +167,27 @@ export async function solveCloudflareOnDevice(
   }
 
   const interactive = Boolean(options.interactive);
+  const timeoutMs = options.timeoutMs ?? (interactive ? 60000 : 25000);
+  const totalSec = Math.max(1, Math.round(timeoutMs / 1000));
   const inflightKey = `${origin}|${interactive ? 'interactive' : 'silent'}`;
+
+  let timer: ReturnType<typeof setInterval> | undefined;
+  if (options.onProgress) {
+    const startedAt = Date.now();
+    options.onProgress(0, totalSec);
+    timer = setInterval(() => {
+      const elapsedSec = Math.min(totalSec, Math.max(1, Math.floor((Date.now() - startedAt) / 1000)));
+      options.onProgress?.(elapsedSec, totalSec);
+    }, 1000);
+  }
+
   const existing = inflightSolves.get(inflightKey);
   if (existing) {
-    return existing;
+    try {
+      return await existing;
+    } finally {
+      if (timer) clearInterval(timer);
+    }
   }
 
   const promise = (async (): Promise<CloudflareSolveResult> => {
@@ -172,10 +195,12 @@ export async function solveCloudflareOnDevice(
       const res = await CloudflareSolver.solveChallenge({
         url,
         interactive,
-        timeoutMs: options.timeoutMs ?? (interactive ? 45000 : 14000),
+        timeoutMs,
         userAgent: options.userAgent,
       });
       if (res?.solved) {
+        clearDomainCooldown(res.url || url);
+        clearDomainCooldown(url);
         if (res.cookie) {
           saveCfSession(res.url || url, res.cookie, res.userAgent || '');
           saveCfSession(url, res.cookie, res.userAgent || '');
@@ -212,5 +237,9 @@ export async function solveCloudflareOnDevice(
   })();
 
   inflightSolves.set(inflightKey, promise);
-  return promise;
+  try {
+    return await promise;
+  } finally {
+    if (timer) clearInterval(timer);
+  }
 }

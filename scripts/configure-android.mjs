@@ -438,7 +438,7 @@ public class CloudflareSolverPlugin extends Plugin {
             return;
         }
         boolean interactive = call.getBoolean("interactive", false);
-        int requestedTimeout = call.getInt("timeoutMs", interactive ? 45000 : 14000);
+        int requestedTimeout = call.getInt("timeoutMs", interactive ? 60000 : 25000);
         long timeoutMs = Math.max(3000L, Math.min(90000L, requestedTimeout));
         String customUa = call.getString("userAgent", "");
 
@@ -465,6 +465,8 @@ public class CloudflareSolverPlugin extends Plugin {
         final WebView[] webViewRef = new WebView[1];
         final Dialog[] dialogRef = new Dialog[1];
         final FrameLayout[] hiddenHostRef = new FrameLayout[1];
+        final TextView[] subTvRef = new TextView[1];
+        final String[] hostLabelRef = new String[] { targetUrl };
 
         Runnable cleanup = () -> {
             mainHandler.removeCallbacksAndMessages(null);
@@ -551,7 +553,10 @@ public class CloudflareSolverPlugin extends Plugin {
                     if (h != null && !h.isEmpty()) hostLabel = h;
                 } catch (Throwable ignored) {
                 }
-                subTv.setText("Completa el control en " + hostLabel + " si aparece");
+                hostLabelRef[0] = hostLabel;
+                subTvRef[0] = subTv;
+                long totalSecInit = Math.max(1L, Math.round(timeoutMs / 1000.0));
+                subTv.setText("Resolviendo Cloudflare en " + hostLabel + "... 0s/" + totalSecInit + "s");
                 subTv.setTextColor(Color.parseColor("#8A93A6"));
                 subTv.setTextSize(12f);
 
@@ -644,6 +649,11 @@ public class CloudflareSolverPlugin extends Plugin {
                 public void run() {
                     if (finished.get() || webViewRef[0] == null) return;
                     long elapsed = System.currentTimeMillis() - startedAt;
+                    if (subTvRef[0] != null) {
+                        long totalSec = Math.max(1L, Math.round(timeoutMs / 1000.0));
+                        long elapsedSec = Math.min(totalSec, Math.max(0L, elapsed / 1000L));
+                        subTvRef[0].setText("Resolviendo Cloudflare en " + hostLabelRef[0] + "... " + elapsedSec + "s/" + totalSec + "s");
+                    }
                     if (elapsed >= timeoutMs) {
                         if (finished.compareAndSet(false, true)) {
                             String curUrl = webView.getUrl() != null ? webView.getUrl() : targetUrl;

@@ -53,6 +53,8 @@ export function ReaderModal({
   const [pageRetries, setPageRetries] = useState<Record<number, number>>({});
   const [nativeImageFallbacks, setNativeImageFallbacks] = useState<Record<number, string>>({});
   const [solvingCf, setSolvingCf] = useState(false);
+  const [cfProgress, setCfProgress] = useState<{ elapsed: number; total: number } | null>(null);
+  const [slowLoadHint, setSlowLoadHint] = useState(false);
   const attemptedNativeRef = useRef<Record<number, boolean>>({});
   const blobUrlsRef = useRef<string[]>([]);
 
@@ -72,6 +74,15 @@ export function ReaderModal({
       revokeBlobUrls();
     };
   }, [revokeBlobUrls]);
+
+  useEffect(() => {
+    if (!loading) {
+      setSlowLoadHint(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlowLoadHint(true), 5000);
+    return () => clearTimeout(timer);
+  }, [loading]);
 
   const loadPages = useCallback(async (forceRefresh = false) => {
     setLoading(true);
@@ -139,11 +150,13 @@ export function ReaderModal({
     const target = (chapterUrl || baseUrl || '').trim();
     if (!target) return;
     setSolvingCf(true);
+    setCfProgress({ elapsed: 0, total: 60 });
     try {
       const res = await solveCloudflareOnDevice(target, {
         interactive: true,
-        timeoutMs: 45000,
+        timeoutMs: 60000,
         userAgent: customHeaders?.userAgent,
+        onProgress: (elapsed, total) => setCfProgress({ elapsed, total }),
       });
       if (res.solved) {
         await loadPages(true);
@@ -152,6 +165,7 @@ export function ReaderModal({
       }
     } finally {
       setSolvingCf(false);
+      setCfProgress(null);
     }
   }
 
@@ -213,6 +227,11 @@ export function ReaderModal({
           <div className="flex flex-col items-center justify-center gap-3 py-24 text-center">
             <RefreshCw className="h-6 w-6 animate-spin text-[#6EA8FF]" />
             <p className="text-sm text-[#8A93A6]">Cargando imágenes reales desde {resolvedSourceName}...</p>
+            {slowLoadHint && (
+              <p className="max-w-xs text-xs text-[#6EA8FF]">
+                Servidor iniciando o sitio protegido, espera hasta 30–60s...
+              </p>
+            )}
           </div>
         ) : pages.length === 0 ? (
           <div className="mx-auto max-w-md px-4 py-16 text-center">
@@ -236,7 +255,9 @@ export function ReaderModal({
                     className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFB800] px-4 py-2 text-xs font-bold text-[#0B0F1A] disabled:opacity-60"
                   >
                     <AlertTriangle className="h-3.5 w-3.5" />
-                    {solvingCf ? 'Verificando...' : 'Resolver Cloudflare'}
+                    {solvingCf
+                      ? `Resolviendo Cloudflare... ${cfProgress?.elapsed ?? 0}s/${cfProgress?.total ?? 60}s`
+                      : 'Resolver Cloudflare'}
                   </button>
                 )}
                 <button

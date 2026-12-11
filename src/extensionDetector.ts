@@ -149,3 +149,67 @@ export async function getNativeInstalledExtensions(
   inflightPromise = currentPromise;
   return currentPromise;
 }
+
+export function invalidateNativeExtensionCache(): void {
+  memoryCache = null;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(NATIVE_SCAN_CACHE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function updateCachedNativeExtensionVersion(
+  packageName: string,
+  versionName: string,
+  versionCode?: number,
+): void {
+  const pkgLower = packageName.trim().toLowerCase();
+  if (!pkgLower) return;
+
+  if (memoryCache) {
+    memoryCache = {
+      fetchedAt: memoryCache.fetchedAt,
+      items: memoryCache.items.map((item) =>
+        item.packageName.toLowerCase() === pkgLower
+          ? {
+              ...item,
+              versionName: versionName || item.versionName,
+              versionCode:
+                typeof versionCode === 'number' && Number.isFinite(versionCode)
+                  ? versionCode
+                  : item.versionCode,
+            }
+          : item,
+      ),
+    };
+  }
+
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = localStorage.getItem(NATIVE_SCAN_CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { fetchedAt?: number; items?: NativeDetectedExtension[] };
+    if (!Array.isArray(parsed?.items)) return;
+    const updated = parsed.items.map((item) =>
+      item?.packageName?.toLowerCase() === pkgLower
+        ? {
+            ...item,
+            versionName: versionName || item.versionName,
+            versionCode:
+              typeof versionCode === 'number' && Number.isFinite(versionCode)
+                ? versionCode
+                : item.versionCode,
+          }
+        : item,
+    );
+    localStorage.setItem(
+      NATIVE_SCAN_CACHE_KEY,
+      JSON.stringify({ fetchedAt: parsed.fetchedAt ?? Date.now(), items: updated }),
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}

@@ -6,6 +6,7 @@ import {
   FolderSearch,
   Globe,
   KeyRound,
+  Loader2,
   Pin,
   Puzzle,
   RefreshCw,
@@ -15,12 +16,14 @@ import {
   X,
 } from 'lucide-react';
 import { fetchSourcesCatalog } from '../api';
+import { useExtensionUpdates } from '../hooks/useExtensionUpdates';
 import {
   detectCachedAndInstalledExtensions,
   isSensitiveExtension,
   normalizeKeiyoushiRepoUrl,
 } from '../keiyoushiClient';
 import { resolveEffectiveSensitivePolicy } from '../sensitive';
+import { openUnknownAppsInstallSettings } from '../updater';
 import type {
   AccountSettings,
   CatalogSourceItem,
@@ -28,6 +31,7 @@ import type {
   UserProfile,
 } from '../types';
 import { ExtensionIcon } from './Common';
+import { ExtensionUpdateCard } from './ExtensionUpdateCard';
 
 export function SourcesManagerModal({
   installedSources,
@@ -76,9 +80,28 @@ export function SourcesManagerModal({
   const [installedLang, setInstalledLang] = useState<'Todos' | 'Español' | 'English'>('Todos');
   const [detectingExtensions, setDetectingExtensions] = useState(false);
   const [detectFeedback, setDetectFeedback] = useState<string | null>(null);
+  const [manualUpdateFeedback, setManualUpdateFeedback] = useState<string | null>(null);
   const [confirmQueue, setConfirmQueue] = useState<CatalogSourceItem[] | null>(null);
   const [selectedConfirmIds, setSelectedConfirmIds] = useState<Set<string>>(new Set());
   const [confirmOrigin, setConfirmOrigin] = useState<'detected' | 'catalog'>('detected');
+
+  const {
+    pendingUpdates,
+    checking: checkingExtUpdates,
+    updatingPkg,
+    updatingAll,
+    statusMessage: extUpdateStatus,
+    error: extUpdateError,
+    needsPermission: needsInstallPerm,
+    checkUpdates: checkExtUpdates,
+    updateSingle: updateSingleExt,
+    updateAll: updateAllExts,
+    clearError: clearExtUpdateError,
+  } = useExtensionUpdates({
+    repoUrl: settings.keiyoushiRepoUrl,
+    installedSources,
+    autoCheck: true,
+  });
 
   const sensitivePolicy = useMemo(
     () => resolveEffectiveSensitivePolicy(user, settings),
@@ -117,16 +140,29 @@ export function SourcesManagerModal({
           const synced = installedSources.map((inst) => {
             const latest = byId.get(inst.id);
             if (!latest) return inst;
+            const isDeviceInstalled = Boolean(
+              (inst.pkg && deviceInstalledPkgs.has(inst.pkg.toLowerCase())) ||
+                inst.repoOrigin === 'APK instalado en dispositivo',
+            );
             const nextIcon =
               inst.iconUrl && inst.iconUrl.startsWith('data:')
                 ? inst.iconUrl
                 : latest.iconUrl || inst.iconUrl;
-            const nextVersion = latest.version || inst.version;
+            const nextVersion = isDeviceInstalled
+              ? inst.version
+              : latest.version || inst.version;
+            const nextVersionCode = isDeviceInstalled
+              ? inst.versionCode
+              : latest.versionCode ?? inst.versionCode;
             const nextNsfw = latest.nsfw || inst.nsfw;
-            const nextOrigin = latest.repoOrigin || inst.repoOrigin;
+            const nextOrigin = isDeviceInstalled
+              ? inst.repoOrigin
+              : latest.repoOrigin || inst.repoOrigin;
             if (
               nextIcon !== inst.iconUrl ||
               nextVersion !== inst.version ||
+              nextVersionCode !== inst.versionCode ||
+              latest.apkUrl !== inst.apkUrl ||
               nextNsfw !== inst.nsfw ||
               nextOrigin !== inst.repoOrigin ||
               latest.baseUrl !== inst.baseUrl
@@ -140,6 +176,8 @@ export function SourcesManagerModal({
                 baseUrl: latest.baseUrl,
                 iconUrl: nextIcon,
                 version: nextVersion,
+                versionCode: nextVersionCode,
+                apkUrl: latest.apkUrl || inst.apkUrl,
                 nsfw: nextNsfw,
                 repoOrigin: nextOrigin,
                 adapterSupported: latest.adapterSupported,
@@ -264,8 +302,18 @@ export function SourcesManagerModal({
         setDetectedPending(res.items);
         openConfirmDialog(res.items, 'detected');
       }
+      void checkExtUpdates(true);
     } finally {
       setDetectingExtensions(false);
+    }
+  }
+
+  async function handleManualCheckExtUpdates() {
+    setManualUpdateFeedback(null);
+    clearExtUpdateError();
+    const found = await checkExtUpdates(true);
+    if (found.length === 0) {
+      setManualUpdateFeedback('Todas tus extensiones están en la última versión disponible.');
     }
   }
 
@@ -407,12 +455,19 @@ export function SourcesManagerModal({
           <button
             type="button"
             onClick={() => setActiveTab('installed')}
-            className={`py-2.5 text-xs font-bold transition ${
+            className={`inline-flex items-center justify-center gap-1.5 py-2.5 text-xs font-bold transition ${
               activeTab === 'installed' ? 'border-b-2 border-[#2D5BFF] text-white' : 'text-[#8A93A6] hover:text-white'
             }`}
           >
-            Instaladas ({installedSources.length}
-            {detectedPending.length > 0 ? ` · +${detectedPending.length}` : ''})
+            <span>
+              Instaladas ({installedSources.length}
+              {detectedPending.length > 0 ? ` · +${detectedPending.length}` : ''})
+            </span>
+            {pendingUpdates.length > 0 && (
+              <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#EF4444] px-1.5 text-[10px] font-bold tabular-nums text-white">
+                {pendingUpdates.length}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -464,9 +519,18 @@ export function SourcesManagerModal({
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 <button
                   type="button"
+                  onClick={handleManualCheckExtUpdates}
+                  disabled={checkingExtUpdates || updatingAll}
+                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-[#1A2233] px-2.5 py-1.5 font-semibold text-[#6EA8FF] hover:text-white disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${checkingExtUpdates ? 'animate-spin' : ''}`} />
+                  {checkingExtUpdates ? 'Buscando...' : 'Buscar actualizaciones'}
+                </button>
+                <button
+                  type="button"
                   onClick={handleDetectInstalled}
                   disabled={detectingExtensions}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#1A2233] px-2.5 py-1 font-semibold text-[#C7D0E0] hover:text-white disabled:opacity-50"
+                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-[#1A2233] px-2.5 py-1.5 font-semibold text-[#C7D0E0] hover:text-white disabled:opacity-50"
                 >
                   <FolderSearch className="h-3 w-3 text-[#6EA8FF]" />
                   {detectingExtensions ? 'Buscando...' : 'Detectar instaladas'}
@@ -478,7 +542,7 @@ export function SourcesManagerModal({
                       onClose();
                       onOpenGlobalSearch();
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#1A2233] px-2.5 py-1 font-semibold text-[#6EA8FF] hover:text-white"
+                    className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-[#1A2233] px-2.5 py-1.5 font-semibold text-[#6EA8FF] hover:text-white"
                   >
                     <Globe className="h-3 w-3" />
                     Buscar en Fuentes
@@ -487,12 +551,89 @@ export function SourcesManagerModal({
                 <button
                   type="button"
                   onClick={() => setActiveTab('catalog')}
-                  className="rounded-lg bg-[#2D5BFF] px-2.5 py-1 font-semibold text-white"
+                  className="whitespace-nowrap rounded-lg bg-[#2D5BFF] px-2.5 py-1.5 font-semibold text-white"
                 >
                   + Añadir
                 </button>
               </div>
             </div>
+
+            {checkingExtUpdates && pendingUpdates.length === 0 && (
+              <div className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#0B0F1A] px-3 py-2.5 text-[11px] text-[#A3AFC4]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6EA8FF]" />
+                <span>Comprobando versiones en el repositorio de Keiyoushi...</span>
+              </div>
+            )}
+
+            {manualUpdateFeedback && !checkingExtUpdates && pendingUpdates.length === 0 && !extUpdateError && (
+              <div className="flex items-center gap-2 rounded-xl border border-[#00D68F]/25 bg-[#00D68F]/10 px-3 py-2 text-[11px] text-[#34D399]">
+                <Check className="h-3.5 w-3.5 shrink-0" />
+                <span>{manualUpdateFeedback}</span>
+              </div>
+            )}
+
+            {extUpdateError && (
+              <div className="space-y-2 rounded-xl border border-[#EF4444]/35 bg-[#EF4444]/10 px-3 py-2.5 text-[11px] text-[#FCA5A5]">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EF4444]" />
+                  <span className="flex-1">{extUpdateError}</span>
+                </div>
+                {needsInstallPerm && (
+                  <button
+                    type="button"
+                    onClick={() => void openUnknownAppsInstallSettings()}
+                    className="rounded-lg bg-[#FFB800] px-3 py-1.5 text-[11px] font-bold text-[#0B0F1A]"
+                  >
+                    Permitir apps desconocidas
+                  </button>
+                )}
+              </div>
+            )}
+
+            {pendingUpdates.length > 0 && (
+              <div className="space-y-2 rounded-xl border border-[#2D5BFF]/30 bg-[#1A2233]/80 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h4 className="text-xs font-bold text-white sm:text-sm">
+                      Actualizaciones pendientes ({pendingUpdates.length})
+                    </h4>
+                    {extUpdateStatus && (
+                      <p className="mt-0.5 truncate text-[11px] text-[#6EA8FF]">{extUpdateStatus}</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={updatingAll || updatingPkg !== null}
+                    onClick={() => void updateAllExts()}
+                    className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#2D5BFF] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#1E46D9] disabled:opacity-50"
+                  >
+                    {updatingAll ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Actualizando...
+                      </>
+                    ) : (
+                      <>
+                        <Download className="h-3.5 w-3.5" />
+                        Actualizar todas
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {pendingUpdates.map((upd) => (
+                    <ExtensionUpdateCard
+                      key={upd.packageName}
+                      update={upd}
+                      updating={updatingPkg === upd.packageName}
+                      disabled={updatingAll || (updatingPkg !== null && updatingPkg !== upd.packageName)}
+                      onUpdate={(item) => void updateSingleExt(item)}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
 
             {(installedSources.length > 0 || detectedPending.length > 0) && (
               <div className="space-y-2">

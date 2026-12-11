@@ -1057,7 +1057,7 @@ export async function searchInSource(params: {
   }>('/api/sources/search', {
     method: 'POST',
     body: payload,
-    timeoutMs: 11000,
+    timeoutMs: 65000,
   });
   return {
     ...res,
@@ -1084,6 +1084,7 @@ export async function searchGlobalInSources(params: {
   }
   return apiFetch<GlobalSourceSearchResponse>('/api/sources/global-search', {
     method: 'POST',
+    timeoutMs: 75000,
     body: {
       query: params.query,
       alternativeTitles: params.alternativeTitles,
@@ -1138,6 +1139,7 @@ export async function fetchSourceChapters(params: {
     }
     const res = await apiFetch<SourceChaptersResponse>('/api/sources/chapters', {
       method: 'POST',
+      timeoutMs: 65000,
       body: {
         sourceId: params.sourceId,
         baseUrl: params.baseUrl,
@@ -1192,6 +1194,7 @@ export async function fetchReaderPages(params: {
     }
     const res = await apiFetch<ReaderPagesResult>('/api/sources/pages', {
       method: 'POST',
+      timeoutMs: 65000,
       body: {
         sourceId: params.sourceId,
         chapterUrl: params.chapterUrl,

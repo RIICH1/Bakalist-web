@@ -247,6 +247,8 @@ export interface CatalogSourceItem {
   baseUrl: string;
   iconUrl?: string | null;
   version?: string;
+  versionCode?: number;
+  apkUrl?: string;
   nsfw?: 'SFW' | 'MIXED' | '18+';
   repoOrigin?: string;
   installedAt?: number;
@@ -254,6 +256,18 @@ export interface CatalogSourceItem {
   adapterSupported: boolean;
   adapterKind: 'dedicated' | 'generic';
   note?: string;
+}
+
+export interface ExtensionUpdate {
+  packageName: string;
+  sourceName: string;
+  installedVersion: string;
+  latestVersion: string;
+  installedVersionCode?: number;
+  latestVersionCode?: number;
+  apkUrl: string;
+  lang: string;
+  iconUrl?: string | null;
 }
 
 export interface SourceMangaResult {

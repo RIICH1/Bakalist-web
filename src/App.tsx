@@ -21,6 +21,7 @@ import {
   updateEntryRemote,
   verifySession,
 } from './api';
+import { useExtensionUpdates } from './hooks/useExtensionUpdates';
 import { isSensitiveExtension, rememberCachedExtension } from './keiyoushiClient';
 import { isNativeRuntime } from './nativeHttp';
 import { getOriginFlag } from './origin';
@@ -78,6 +79,18 @@ export function App() {
     tab: 'installed' | 'catalog';
   }>({ open: false, tab: 'installed' });
   const [accountSection, setAccountSection] = useState<'main' | 'fuentes'>('main');
+
+  const reloadInstalledSourcesFromStorage = useCallback(() => {
+    setInstalledSources(loadInstalledSources());
+  }, []);
+
+  const { pendingUpdates: pendingExtUpdates } = useExtensionUpdates({
+    repoUrl: settings.keiyoushiRepoUrl,
+    installedSources,
+    autoCheck: Boolean(user),
+    onSourcesChanged: reloadInstalledSourcesFromStorage,
+  });
+  const pendingExtUpdatesCount = pendingExtUpdates.length;
   const [releases, setReleases] = useState<ReleaseItem[]>([]);
   const [releasesPage, setReleasesPage] = useState(1);
   const [releasesHasMore, setReleasesHasMore] = useState(false);
@@ -843,10 +856,12 @@ export function App() {
           settings={settings}
           user={user}
           username={user.username}
+          pendingExtUpdatesCount={pendingExtUpdatesCount}
           onSearchRemote={searchExplore}
           onLoadMore={loadMoreExplore}
           onViewModeChange={handleViewModeChange}
           onOpenSeries={setDetailSeriesId}
+          onOpenExtensions={() => handleOpenSourcesManager('installed')}
         />
       )}
 
@@ -923,6 +938,7 @@ export function App() {
           syncing={syncingList}
           section={accountSection}
           initialReleaseCheck={releaseCheck}
+          pendingExtUpdatesCount={pendingExtUpdatesCount}
           onReleaseChecked={setReleaseCheck}
           onSectionChange={setAccountSection}
           onSync={syncList}
@@ -938,6 +954,7 @@ export function App() {
       <BottomNav
         current={dest}
         hasAppUpdate={Boolean(releaseCheck?.hasUpdate)}
+        pendingExtUpdatesCount={pendingExtUpdatesCount}
         onSelect={(nextDest) => {
           if (nextDest === 'account' && dest === 'account') {
             setAccountSection('main');

@@ -61,7 +61,7 @@ export interface NativeRequestOptions {
 
 export async function requestJson<T>(url: string, options: NativeRequestOptions = {}): Promise<T> {
   const method = options.method || 'GET';
-  const timeoutMs = options.timeoutMs ?? 15000;
+  const timeoutMs = options.timeoutMs ?? 30000;
   const headers: Record<string, string> = {
     Accept: 'application/json',
     ...options.headers,
@@ -207,7 +207,7 @@ export async function requestBytes(
   options: NativeRequestOptions = {},
 ): Promise<Uint8Array> {
   const method = options.method || 'GET';
-  const timeoutMs = options.timeoutMs ?? 18000;
+  const timeoutMs = options.timeoutMs ?? 30000;
   const headers: Record<string, string> = {
     Accept: 'application/x-protobuf, application/octet-stream, application/json, text/plain, */*',
     ...options.headers,
@@ -323,7 +323,7 @@ export async function requestText(
   options: NativeRequestOptions = {},
 ): Promise<NativeTextResponse> {
   const method = options.method || 'GET';
-  const timeoutMs = options.timeoutMs ?? 10000;
+  const timeoutMs = options.timeoutMs ?? 30000;
   const headers: Record<string, string> = {
     ...options.headers,
   };
@@ -417,7 +417,7 @@ export async function requestText(
 export async function fetchNativeImageObjectUrl(
   url: string,
   headers: Record<string, string> = {},
-  timeoutMs = 14000,
+  timeoutMs = 20000,
 ): Promise<string | null> {
   if (!isNativeRuntime()) return null;
   if (!url.startsWith('http://') && !url.startsWith('https://')) return null;

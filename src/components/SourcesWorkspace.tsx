@@ -71,6 +71,7 @@ export function SourcesWorkspace({
   directSourceManga = null,
   installedSources,
   settings,
+  pendingExtUpdatesCount = 0,
   onTogglePin,
   onOpenSourcesManager,
   onOpenReader,
@@ -82,6 +83,7 @@ export function SourcesWorkspace({
   directSourceManga?: SourceMangaResult | null;
   installedSources: CatalogSourceItem[];
   settings: AccountSettings;
+  pendingExtUpdatesCount?: number;
   onTogglePin?: (sourceId: string) => void;
   onOpenSourcesManager?: (tab?: 'installed' | 'catalog') => void;
   onOpenReader: (payload: {
@@ -152,6 +154,8 @@ export function SourcesWorkspace({
   const [chaptersError, setChaptersError] = useState<string | undefined>(undefined);
   const [requiresHeaders, setRequiresHeaders] = useState(false);
   const [solvingCfId, setSolvingCfId] = useState<string | null>(null);
+  const [cfProgress, setCfProgress] = useState<{ elapsed: number; total: number } | null>(null);
+  const [slowLoadHint, setSlowLoadHint] = useState(false);
   const canUseNativeCfSolver = isNativeCfSolverAvailable();
 
   const abortRef = useRef<AbortController | null>(null);
@@ -166,6 +170,15 @@ export function SourcesWorkspace({
       abortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (!searching && !chaptersLoading) {
+      setSlowLoadHint(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlowLoadHint(true), 5000);
+    return () => clearTimeout(timer);
+  }, [searching, chaptersLoading]);
 
   // Sync incoming initialQuery / alternativeTitles when series detail resolves
   useEffect(() => {
@@ -263,11 +276,13 @@ export function SourcesWorkspace({
     const urlToSolve = (targetUrl || src.baseUrl || '').trim();
     if (!urlToSolve) return;
     setSolvingCfId(src.id);
+    setCfProgress({ elapsed: 0, total: 60 });
     try {
       const solved = await solveCloudflareOnDevice(urlToSolve, {
         interactive: true,
-        timeoutMs: 45000,
+        timeoutMs: 60000,
         userAgent: settings.sourceHeaders?.[src.id]?.userAgent,
+        onProgress: (elapsed, total) => setCfProgress({ elapsed, total }),
       });
       if (solved.solved) {
         if (mode === 'search') {
@@ -281,6 +296,7 @@ export function SourcesWorkspace({
       }
     } finally {
       setSolvingCfId(null);
+      setCfProgress(null);
     }
   }
 
@@ -594,7 +610,9 @@ export function SourcesWorkspace({
                 className="inline-flex items-center gap-1 rounded bg-[#FFB800] px-2 py-1 text-[10px] font-bold text-[#0B0F1A] disabled:opacity-60"
               >
                 <ShieldAlert className="h-3 w-3" />
-                {solvingCfId === src.id ? 'Verificando...' : 'Resolver Cloudflare'}
+                {solvingCfId === src.id
+                  ? `Resolviendo Cloudflare... ${cfProgress?.elapsed ?? 0}s/${cfProgress?.total ?? 60}s`
+                  : 'Resolver Cloudflare'}
               </button>
             )}
             {onOpenSourcesManager && (
@@ -724,10 +742,15 @@ export function SourcesWorkspace({
               <button
                 type="button"
                 onClick={() => onOpenSourcesManager('installed')}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#0B0F1A] px-2.5 py-1.5 text-[11px] font-semibold text-[#8A93A6] hover:text-white"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#0B0F1A] px-2.5 py-1.5 text-[11px] font-semibold text-[#8A93A6] hover:text-white"
               >
                 <Puzzle className="h-3.5 w-3.5 text-[#6EA8FF]" />
                 Gestionar ({installedSources.length})
+                {pendingExtUpdatesCount > 0 && (
+                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#EF4444] px-1 text-[10px] font-bold tabular-nums text-white">
+                    {pendingExtUpdatesCount}
+                  </span>
+                )}
               </button>
             )}
           </div>
@@ -900,6 +923,7 @@ export function SourcesWorkspace({
                 <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#6EA8FF]" />
                 <span className="font-semibold text-white">
                   Consultadas {completedCount} / {searchTotalCount} fuentes · {totalFoundResults} series
+                  {slowLoadHint ? ' · Servidor iniciando o esperando protección (hasta 60s)...' : ''}
                 </span>
               </>
             ) : (
@@ -1170,7 +1194,9 @@ export function SourcesWorkspace({
                           className="inline-flex items-center gap-1 rounded-lg bg-[#FFB800] px-2.5 py-1 text-[11px] font-bold text-[#0B0F1A] disabled:opacity-60"
                         >
                           <ShieldAlert className="h-3.5 w-3.5" />
-                          {solvingCfId === selectedSourceMeta.id ? 'Verificando...' : 'Resolver Cloudflare'}
+                          {solvingCfId === selectedSourceMeta.id
+                            ? `Resolviendo Cloudflare... ${cfProgress?.elapsed ?? 0}s/${cfProgress?.total ?? 60}s`
+                            : 'Resolver Cloudflare'}
                         </button>
                       )}
                       <span className="text-[11px] text-white/80">
@@ -1186,7 +1212,14 @@ export function SourcesWorkspace({
           {chaptersLoading ? (
             <div className="flex flex-col items-center justify-center gap-2 py-10 text-center text-xs text-[#8A93A6]">
               <RefreshCw className="h-5 w-5 animate-spin text-[#6EA8FF]" />
-              Cargando capítulos desde {linkedManga?.sourceName || selectedSourceMeta?.name || selectedSourceId}...
+              <span>
+                Cargando capítulos desde {linkedManga?.sourceName || selectedSourceMeta?.name || selectedSourceId}...
+              </span>
+              {slowLoadHint && (
+                <span className="max-w-xs text-[11px] text-[#6EA8FF]">
+                  Despertando servidor o resolviendo protección (puede tardar 30–60s)...
+                </span>
+              )}
             </div>
           ) : chapters.length === 0 ? (
             <div className="rounded-xl border border-white/[0.06] bg-[#0B0F1A] p-5 text-center text-xs text-[#8A93A6]">
