@@ -756,6 +756,295 @@ public class CloudflareSolverPlugin extends Plugin {
 fs.writeFileSync(path.join(javaPackageDir, 'CloudflareSolverPlugin.java'), cloudflareSolverJava, 'utf8');
 console.log(`Generated CloudflareSolverPlugin.java in ${javaPackageDir}`);
 
+const autoUpdaterJava = `package ${expectedAppId};
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import androidx.core.content.FileProvider;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.File;
+import java.security.MessageDigest;
+import java.util.Locale;
+
+@CapacitorPlugin(name = "AutoUpdater")
+public class AutoUpdaterPlugin extends Plugin {
+
+    @PluginMethod
+    public void checkInstallPermission(PluginCall call) {
+        try {
+            boolean granted = true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                granted = getContext().getPackageManager().canRequestPackageInstalls();
+            }
+            JSObject out = new JSObject();
+            out.put("granted", granted);
+            out.put("sdkInt", Build.VERSION.SDK_INT);
+            call.resolve(out);
+        } catch (Throwable err) {
+            call.reject("No se pudo comprobar permiso de instalación: " + err.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void openInstallSettings(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent intent = new Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + ctx.getPackageName())
+                );
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(intent);
+            } else {
+                Intent intent = new Intent(Settings.ACTION_SECURITY_SETTINGS);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(intent);
+            }
+            JSObject out = new JSObject();
+            out.put("opened", true);
+            call.resolve(out);
+        } catch (Throwable err) {
+            call.reject("No se pudo abrir Ajustes de instalación: " + err.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void getInstalledSigningInfo(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            PackageManager pm = ctx.getPackageManager();
+            PackageInfo pkgInfo = getInstalledPkgInfo(pm, ctx.getPackageName());
+            JSObject out = new JSObject();
+            out.put("packageName", ctx.getPackageName());
+            out.put("versionName", pkgInfo != null && pkgInfo.versionName != null ? pkgInfo.versionName : "");
+            out.put("versionCode", getLongVerCode(pkgInfo));
+            String sha = extractSigningSha256(pkgInfo);
+            out.put("certSha256", sha != null ? sha : "");
+            call.resolve(out);
+        } catch (Throwable err) {
+            call.reject("No se pudo leer información de firma instalada: " + err.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void inspectApk(PluginCall call) {
+        String rawPath = call.getString("path", "");
+        File apkFile = resolveLocalFile(rawPath);
+        if (apkFile == null || !apkFile.exists() || !apkFile.isFile()) {
+            call.reject("Archivo APK no encontrado en caché.");
+            return;
+        }
+        try {
+            Context ctx = getContext();
+            PackageManager pm = ctx.getPackageManager();
+            String installedPkg = ctx.getPackageName();
+            PackageInfo installedInfo = getInstalledPkgInfo(pm, installedPkg);
+            PackageInfo archiveInfo = getArchivePkgInfo(pm, apkFile.getAbsolutePath());
+
+            if (archiveInfo == null) {
+                call.reject("No se pudo leer el manifiesto del APK descargado.");
+                return;
+            }
+
+            long installedCode = getLongVerCode(installedInfo);
+            long archiveCode = getLongVerCode(archiveInfo);
+            String archivePkg = archiveInfo.packageName != null ? archiveInfo.packageName : "";
+            String installedSha = extractSigningSha256(installedInfo);
+            String archiveSha = extractSigningSha256(archiveInfo);
+
+            boolean packageMatches = installedPkg.equals(archivePkg);
+            boolean isDowngrade = installedCode > 0 && archiveCode > 0 && archiveCode < installedCode;
+            boolean signatureKnown = installedSha != null && !installedSha.isEmpty() && archiveSha != null && !archiveSha.isEmpty();
+            boolean signatureMatches = !signatureKnown || installedSha.equalsIgnoreCase(archiveSha);
+
+            JSObject out = new JSObject();
+            out.put("installedPackageName", installedPkg);
+            out.put("archivePackageName", archivePkg);
+            out.put("packageMatches", packageMatches);
+            out.put("installedVersionCode", installedCode);
+            out.put("archiveVersionCode", archiveCode);
+            out.put("archiveVersionName", archiveInfo.versionName != null ? archiveInfo.versionName : "");
+            out.put("isDowngrade", isDowngrade);
+            out.put("signatureKnown", signatureKnown);
+            out.put("signatureMatches", signatureMatches);
+            out.put("installedCertSha256", installedSha != null ? installedSha : "");
+            out.put("archiveCertSha256", archiveSha != null ? archiveSha : "");
+            call.resolve(out);
+        } catch (Throwable err) {
+            call.reject("Error al inspeccionar APK: " + err.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void installApk(PluginCall call) {
+        String rawPath = call.getString("path", "");
+        File apkFile = resolveLocalFile(rawPath);
+        if (apkFile == null || !apkFile.exists() || !apkFile.isFile()) {
+            call.reject("Archivo APK no encontrado para instalar.");
+            return;
+        }
+        try {
+            Context ctx = getContext();
+            PackageManager pm = ctx.getPackageManager();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !pm.canRequestPackageInstalls()) {
+                JSObject out = new JSObject();
+                out.put("started", false);
+                out.put("needsPermission", true);
+                call.resolve(out);
+                return;
+            }
+
+            Uri apkUri = FileProvider.getUriForFile(
+                ctx,
+                ctx.getPackageName() + ".fileprovider",
+                apkFile
+            );
+
+            Intent viewIntent = new Intent(Intent.ACTION_VIEW);
+            viewIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            viewIntent.addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION |
+                Intent.FLAG_ACTIVITY_NEW_TASK |
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            );
+            viewIntent.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true);
+            viewIntent.putExtra(Intent.EXTRA_RETURN_RESULT, false);
+
+            try {
+                ctx.startActivity(viewIntent);
+            } catch (Throwable primaryErr) {
+                Intent fallbackIntent = new Intent(Intent.ACTION_INSTALL_PACKAGE);
+                fallbackIntent.setData(apkUri);
+                fallbackIntent.addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION |
+                    Intent.FLAG_ACTIVITY_NEW_TASK |
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+                );
+                fallbackIntent.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true);
+                ctx.startActivity(fallbackIntent);
+            }
+
+            JSObject out = new JSObject();
+            out.put("started", true);
+            out.put("needsPermission", false);
+            call.resolve(out);
+        } catch (Throwable err) {
+            call.reject("Error al abrir instalador Android: " + err.getMessage());
+        }
+    }
+
+    private static File resolveLocalFile(String rawPath) {
+        if (rawPath == null || rawPath.trim().isEmpty()) return null;
+        String trimmed = rawPath.trim();
+        if (trimmed.startsWith("file://")) {
+            try {
+                Uri parsed = Uri.parse(trimmed);
+                if (parsed.getPath() != null) {
+                    return new File(parsed.getPath());
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return new File(trimmed);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static PackageInfo getInstalledPkgInfo(PackageManager pm, String pkgName) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                return pm.getPackageInfo(
+                    pkgName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES)
+                );
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                return pm.getPackageInfo(pkgName, PackageManager.GET_SIGNING_CERTIFICATES);
+            }
+            return pm.getPackageInfo(pkgName, PackageManager.GET_SIGNATURES);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static PackageInfo getArchivePkgInfo(PackageManager pm, String apkPath) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                PackageInfo info = pm.getPackageArchiveInfo(
+                    apkPath,
+                    PackageManager.PackageInfoFlags.of(
+                        PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES
+                    )
+                );
+                if (info != null) return info;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageInfo info = pm.getPackageArchiveInfo(
+                    apkPath,
+                    PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES
+                );
+                if (info != null) return info;
+            }
+            return pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static long getLongVerCode(PackageInfo info) {
+        if (info == null) return 0L;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return info.getLongVersionCode();
+        }
+        return info.versionCode;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String extractSigningSha256(PackageInfo info) {
+        if (info == null) return null;
+        try {
+            Signature[] sigs = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.signingInfo != null) {
+                sigs = info.signingInfo.hasMultipleSigners()
+                    ? info.signingInfo.getApkContentsSigners()
+                    : info.signingInfo.getSigningCertificateHistory();
+            }
+            if ((sigs == null || sigs.length == 0) && info.signatures != null) {
+                sigs = info.signatures;
+            }
+            if (sigs == null || sigs.length == 0 || sigs[0] == null) {
+                return null;
+            }
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(sigs[0].toByteArray());
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < digest.length; i++) {
+                if (i > 0) sb.append(':');
+                sb.append(String.format(Locale.ROOT, "%02X", digest[i]));
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+}
+`;
+
+fs.writeFileSync(path.join(javaPackageDir, 'AutoUpdaterPlugin.java'), autoUpdaterJava, 'utf8');
+console.log(`Generated AutoUpdaterPlugin.java in ${javaPackageDir}`);
+
 const mainActivityJavaPath = path.join(javaPackageDir, 'MainActivity.java');
 const mainActivityKtPath = path.join(javaPackageDir, 'MainActivity.kt');
 if (fs.existsSync(mainActivityJavaPath)) {
@@ -769,12 +1058,13 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ExtensionDetectorPlugin.class);
         registerPlugin(CloudflareSolverPlugin.class);
+        registerPlugin(AutoUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }
 `;
   fs.writeFileSync(mainActivityJavaPath, mainActivityJava, 'utf8');
-  console.log('Registered ExtensionDetectorPlugin and CloudflareSolverPlugin in MainActivity.java.');
+  console.log('Registered ExtensionDetectorPlugin, CloudflareSolverPlugin, and AutoUpdaterPlugin in MainActivity.java.');
 } else if (fs.existsSync(mainActivityKtPath)) {
   const mainActivityKt = `package ${expectedAppId}
 
@@ -785,12 +1075,13 @@ class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         registerPlugin(ExtensionDetectorPlugin::class.java)
         registerPlugin(CloudflareSolverPlugin::class.java)
+        registerPlugin(AutoUpdaterPlugin::class.java)
         super.onCreate(savedInstanceState)
     }
 }
 `;
   fs.writeFileSync(mainActivityKtPath, mainActivityKt, 'utf8');
-  console.log('Registered ExtensionDetectorPlugin and CloudflareSolverPlugin in MainActivity.kt.');
+  console.log('Registered ExtensionDetectorPlugin, CloudflareSolverPlugin, and AutoUpdaterPlugin in MainActivity.kt.');
 }
 
 // 3. Ensure res/xml/file_paths.xml covers cache, files, external_cache, external_files
@@ -864,9 +1155,11 @@ for (const gradleName of ['build.gradle', 'build.gradle.kts']) {
                 storeFile file(ksPath)
                 storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
                 keyAlias System.getenv("ANDROID_KEY_ALIAS")
-                keyPassword(System.getenv("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD"))
+                def ksKeyPwd = System.getenv("ANDROID_KEY_PASSWORD")?.trim()
+                keyPassword(ksKeyPwd ?: System.getenv("ANDROID_KEYSTORE_PASSWORD"))
                 enableV1Signing true
                 enableV2Signing true
+                enableV3Signing true
             }
         }
     }`;
@@ -890,9 +1183,11 @@ for (const gradleName of ['build.gradle', 'build.gradle.kts']) {
                 storeFile = file(ksPath)
                 storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS")
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+                    ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
                 enableV1Signing = true
                 enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }`;

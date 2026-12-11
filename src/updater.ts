@@ -1,8 +1,43 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { FileOpener } from '@capacitor-community/file-opener';
 import { isNativeRuntime, requestJson } from './nativeHttp';
+
+interface AutoUpdaterNativePlugin {
+  checkInstallPermission(): Promise<{ granted: boolean; sdkInt?: number }>;
+  openInstallSettings(): Promise<{ opened: boolean }>;
+  getInstalledSigningInfo(): Promise<{
+    packageName: string;
+    versionName: string;
+    versionCode: number;
+    certSha256: string;
+  }>;
+  inspectApk(options: { path: string }): Promise<{
+    installedPackageName: string;
+    archivePackageName: string;
+    packageMatches: boolean;
+    installedVersionCode: number;
+    archiveVersionCode: number;
+    archiveVersionName: string;
+    isDowngrade: boolean;
+    signatureKnown: boolean;
+    signatureMatches: boolean;
+    installedCertSha256: string;
+    archiveCertSha256: string;
+  }>;
+  installApk(options: { path: string }): Promise<{
+    started: boolean;
+    needsPermission: boolean;
+  }>;
+}
+
+const AutoUpdater = registerPlugin<AutoUpdaterNativePlugin>('AutoUpdater');
+
+export function isNativeAutoUpdaterAvailable(): boolean {
+  return isNativeRuntime() && Capacitor.isPluginAvailable('AutoUpdater');
+}
 
 const ENV_META = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
 const LAST_DOWNLOAD_META_KEY = 'bakalist_apk_download_meta';
@@ -388,13 +423,152 @@ function formatUpdaterError(err: unknown, phase: 'download' | 'install'): string
   return `No se pudo descargar el APK (${rawMsg}).`;
 }
 
+export type ApkConflictReason = 'signature_mismatch' | 'package_mismatch' | 'downgrade';
+
+export interface ApkInspectionResult {
+  installedPackageName: string;
+  archivePackageName: string;
+  packageMatches: boolean;
+  installedVersionCode: number;
+  archiveVersionCode: number;
+  archiveVersionName: string;
+  isDowngrade: boolean;
+  signatureKnown: boolean;
+  signatureMatches: boolean;
+  installedCertSha256: string;
+  archiveCertSha256: string;
+  conflictReason: ApkConflictReason | null;
+}
+
+export interface ApkInstallLaunchResult {
+  status: 'launched' | 'needs_permission' | 'conflict';
+  filePath: string;
+  inspection?: ApkInspectionResult | null;
+}
+
+export async function checkInstallUnknownAppsPermission(): Promise<{
+  granted: boolean;
+  supported: boolean;
+}> {
+  if (!isNativeAutoUpdaterAvailable()) {
+    return { granted: true, supported: false };
+  }
+  try {
+    const res = await AutoUpdater.checkInstallPermission();
+    return { granted: Boolean(res.granted), supported: true };
+  } catch {
+    return { granted: true, supported: false };
+  }
+}
+
+export async function openUnknownAppsInstallSettings(): Promise<boolean> {
+  if (!isNativeAutoUpdaterAvailable()) return false;
+  try {
+    const res = await AutoUpdater.openInstallSettings();
+    return Boolean(res.opened);
+  } catch {
+    return false;
+  }
+}
+
+export async function getInstalledSigningFingerprint(): Promise<string | null> {
+  if (!isNativeAutoUpdaterAvailable()) return null;
+  try {
+    const info = await AutoUpdater.getInstalledSigningInfo();
+    return info.certSha256 || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function inspectApkBeforeInstall(filePath: string): Promise<ApkInspectionResult | null> {
+  if (!isNativeAutoUpdaterAvailable() || !filePath) return null;
+  try {
+    const raw = await AutoUpdater.inspectApk({ path: filePath });
+    let conflictReason: ApkConflictReason | null = null;
+    if (!raw.packageMatches) {
+      conflictReason = 'package_mismatch';
+    } else if (raw.signatureKnown && !raw.signatureMatches) {
+      conflictReason = 'signature_mismatch';
+    } else if (raw.isDowngrade) {
+      conflictReason = 'downgrade';
+    }
+    return {
+      ...raw,
+      conflictReason,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function installCachedApk(params: {
+  filePath: string;
+  allowConflictInstall?: boolean;
+}): Promise<ApkInstallLaunchResult> {
+  const { filePath, allowConflictInstall = false } = params;
+
+  if (!isNativeRuntime()) {
+    throw new Error(
+      'La instalación directa de APK solo está disponible dentro de la app Android (APK).',
+    );
+  }
+
+  const inspection = await inspectApkBeforeInstall(filePath);
+  if (inspection?.conflictReason && !allowConflictInstall) {
+    return {
+      status: 'conflict',
+      filePath,
+      inspection,
+    };
+  }
+
+  if (isNativeAutoUpdaterAvailable()) {
+    try {
+      const res = await AutoUpdater.installApk({ path: filePath });
+      if (res.needsPermission) {
+        return {
+          status: 'needs_permission',
+          filePath,
+          inspection,
+        };
+      }
+      if (res.started) {
+        return {
+          status: 'launched',
+          filePath,
+          inspection,
+        };
+      }
+    } catch {
+      // Fall back to FileOpener below
+    }
+  }
+
+  try {
+    await FileOpener.open({
+      filePath,
+      contentType: 'application/vnd.android.package-archive',
+      openWithDefault: true,
+    });
+    return {
+      status: 'launched',
+      filePath,
+      inspection,
+    };
+  } catch (err) {
+    throw new Error(formatUpdaterError(err, 'install'));
+  }
+}
+
 export async function downloadAndLaunchApkInstaller(params: {
   downloadUrl: string;
   assetName?: string | null;
   targetVersion: string;
+  allowConflictInstall?: boolean;
   onProgress?: (percent: number, stage: string) => void;
-}): Promise<{ filePath: string }> {
-  const { downloadUrl, assetName, targetVersion, onProgress } = params;
+}): Promise<ApkInstallLaunchResult> {
+  const { downloadUrl, assetName, targetVersion, allowConflictInstall = false, onProgress } = params;
 
   if (!isNativeRuntime()) {
     throw new Error(
@@ -468,17 +642,10 @@ export async function downloadAndLaunchApkInstaller(params: {
     JSON.stringify({ version: targetVersion, downloadedAt: Date.now(), path: relPath }),
   );
 
-  onProgress?.(100, 'Abriendo instalador de Android...');
+  onProgress?.(100, 'Verificando firma y permisos de Android...');
 
-  try {
-    await FileOpener.open({
-      filePath: uriRes.uri,
-      contentType: 'application/vnd.android.package-archive',
-      openWithDefault: true,
-    });
-  } catch (err) {
-    throw new Error(formatUpdaterError(err, 'install'));
-  }
-
-  return { filePath: uriRes.uri };
+  return installCachedApk({
+    filePath: uriRes.uri,
+    allowConflictInstall,
+  });
 }

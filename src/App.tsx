@@ -260,7 +260,7 @@ export function App() {
     setBannerProgress(0);
     setBannerError(null);
     try {
-      await downloadAndLaunchApkInstaller({
+      const outcome = await downloadAndLaunchApkInstaller({
         downloadUrl: releaseCheck.downloadUrl,
         assetName: releaseCheck.assetName,
         targetVersion: releaseCheck.latestVersion,
@@ -269,6 +269,24 @@ export function App() {
           setBannerStage(stage);
         },
       });
+      if (outcome.status === 'needs_permission') {
+        setBannerStage(null);
+        setBannerError(
+          'Activa "Instalar aplicaciones desconocidas" en Cuenta → Acerca de para completar la actualización.',
+        );
+        setAccountSection('main');
+        setDest('account');
+        return;
+      }
+      if (outcome.status === 'conflict') {
+        setBannerStage(null);
+        setBannerError(
+          'Conflicto de firma detectado antes de instalar. Revisa las opciones de copia de seguridad en Cuenta → Acerca de.',
+        );
+        setAccountSection('main');
+        setDest('account');
+        return;
+      }
       setBannerStage('Instalador abierto. Pulsa Instalar / Actualizar.');
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : 'No se pudo descargar el APK.');
@@ -276,6 +294,14 @@ export function App() {
       setBannerDownloading(false);
     }
   }, [releaseCheck]);
+
+  const handleBackupRestored = useCallback(() => {
+    setSettings(loadSettings());
+    setInstalledSources(loadInstalledSources());
+    setMyList(loadLocalMyList());
+    setRpg(loadRpgState());
+    showToast('Copia de seguridad restaurada');
+  }, [showToast]);
 
   useEffect(() => {
     if (!user) return;
@@ -905,6 +931,7 @@ export function App() {
           onOpenSourcesManager={handleOpenSourcesManager}
           onTogglePin={handleTogglePinSource}
           onOpenReader={(payload) => setReaderState(payload)}
+          onBackupRestored={handleBackupRestored}
         />
       )}
 

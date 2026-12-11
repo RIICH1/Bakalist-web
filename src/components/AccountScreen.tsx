@@ -3,21 +3,32 @@ import {
   AlertTriangle,
   ArrowLeft,
   Ban,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Download,
   EyeOff,
   FileText,
+  HardDriveDownload,
   LogOut,
   Puzzle,
   RefreshCw,
   Search,
   Settings,
+  ShieldAlert,
   Smartphone,
   Star,
+  Upload,
 } from 'lucide-react';
 import { normalizeCoverUrl, safeExternalUrl } from '../api';
+import {
+  deleteDeviceBackup,
+  exportAppBackup,
+  readDeviceBackupIfPresent,
+  restoreAppBackupFromJson,
+  type AppBackupPayload,
+} from '../backup';
 import { ALL_GENRES } from '../rpg';
 import { classifySensitiveLabel, resolveEffectiveSensitivePolicy } from '../sensitive';
 import {
@@ -26,6 +37,9 @@ import {
   formatBuildDateDisplay,
   formatVersionDisplay,
   getInstalledAppMeta,
+  installCachedApk,
+  openUnknownAppsInstallSettings,
+  type ApkInspectionResult,
   type InstalledAppMeta,
   type ReleaseCheckResult,
 } from '../updater';
@@ -53,6 +67,7 @@ export function AccountScreen({
   onOpenSourcesManager,
   onTogglePin,
   onOpenReader,
+  onBackupRestored,
 }: {
   user: UserProfile;
   settings: AccountSettings;
@@ -76,6 +91,7 @@ export function AccountScreen({
     chapterUrl?: string;
     baseUrl?: string;
   }) => void;
+  onBackupRestored?: () => void;
 }) {
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
@@ -89,6 +105,16 @@ export function AccountScreen({
   const [downloadingApk, setDownloadingApk] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [downloadStage, setDownloadStage] = useState<string | null>(null);
+  const [pendingApkPath, setPendingApkPath] = useState<string | null>(null);
+  const [needsInstallPerm, setNeedsInstallPerm] = useState(false);
+  const [apkConflict, setApkConflict] = useState<ApkInspectionResult | null>(null);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const [deviceBackup, setDeviceBackup] = useState<{
+    rawJson: string;
+    payload: AppBackupPayload;
+    sourceLabel: string;
+  } | null>(null);
 
   const directAvatarSrc = user.avatarUrl || null;
   const proxyAvatarSrc = normalizeCoverUrl(user.avatarUrl) || directAvatarSrc;
@@ -118,6 +144,9 @@ export function AccountScreen({
     getInstalledAppMeta().then((meta) => {
       if (active) setAppMeta(meta);
     });
+    readDeviceBackupIfPresent().then((found) => {
+      if (active) setDeviceBackup(found);
+    });
     return () => {
       active = false;
     };
@@ -127,6 +156,8 @@ export function AccountScreen({
     setCheckingUpdate(true);
     setUpdateError(null);
     setDownloadStage(null);
+    setNeedsInstallPerm(false);
+    setApkConflict(null);
     try {
       const result = await checkGithubLatestRelease();
       setReleaseCheck(result);
@@ -150,13 +181,39 @@ export function AccountScreen({
     }
   }
 
+  function applyInstallLaunchOutcome(outcome: Awaited<ReturnType<typeof downloadAndLaunchApkInstaller>>) {
+    setPendingApkPath(outcome.filePath);
+    if (outcome.status === 'needs_permission') {
+      setNeedsInstallPerm(true);
+      setApkConflict(null);
+      setDownloadStage(null);
+      setUpdateError(
+        'Falta el permiso "Instalar aplicaciones desconocidas" para BakaList-web. Actívalo y pulsa Reintentar instalación.',
+      );
+      return;
+    }
+    if (outcome.status === 'conflict') {
+      setNeedsInstallPerm(false);
+      setApkConflict(outcome.inspection ?? null);
+      setDownloadStage(null);
+      return;
+    }
+    setNeedsInstallPerm(false);
+    setApkConflict(null);
+    setDownloadStage(
+      'Instalador de Android abierto. Pulsa Instalar / Actualizar para completar.',
+    );
+  }
+
   async function handleDownloadUpdate() {
     if (!releaseCheck?.downloadUrl) return;
     setDownloadingApk(true);
     setDownloadProgress(0);
     setUpdateError(null);
+    setNeedsInstallPerm(false);
+    setApkConflict(null);
     try {
-      await downloadAndLaunchApkInstaller({
+      const outcome = await downloadAndLaunchApkInstaller({
         downloadUrl: releaseCheck.downloadUrl,
         assetName: releaseCheck.assetName,
         targetVersion: releaseCheck.latestVersion,
@@ -165,9 +222,7 @@ export function AccountScreen({
           setDownloadStage(stage);
         },
       });
-      setDownloadStage(
-        'Instalador de Android abierto. Pulsa Instalar / Actualizar para completar.',
-      );
+      applyInstallLaunchOutcome(outcome);
     } catch (err) {
       setUpdateError(
         err instanceof Error ? err.message : 'No se pudo descargar o abrir el APK.',
@@ -175,6 +230,89 @@ export function AccountScreen({
     } finally {
       setDownloadingApk(false);
     }
+  }
+
+  async function handleRetryCachedInstall(allowConflictInstall = false) {
+    if (!pendingApkPath) return;
+    setUpdateError(null);
+    try {
+      const outcome = await installCachedApk({
+        filePath: pendingApkPath,
+        allowConflictInstall,
+      });
+      applyInstallLaunchOutcome(outcome);
+    } catch (err) {
+      setUpdateError(
+        err instanceof Error ? err.message : 'No se pudo iniciar el instalador de Android.',
+      );
+    }
+  }
+
+  async function handleOpenInstallPermissionSettings() {
+    await openUnknownAppsInstallSettings();
+  }
+
+  async function handleExportBackup() {
+    setBackupError(null);
+    setBackupNotice(null);
+    try {
+      const res = await exportAppBackup();
+      setBackupNotice(
+        `Copia guardada en ${res.locationLabel} (${res.payload.sources.length} fuentes, ${res.payload.mangaList.length} series).`,
+      );
+      const refreshed = await readDeviceBackupIfPresent();
+      if (refreshed) setDeviceBackup(refreshed);
+    } catch (err) {
+      setBackupError(
+        err instanceof Error ? err.message : 'No se pudo exportar la copia de seguridad.',
+      );
+    }
+  }
+
+  async function handleRestoreFromDeviceBackup() {
+    if (!deviceBackup) return;
+    setBackupError(null);
+    setBackupNotice(null);
+    try {
+      const summary = restoreAppBackupFromJson(deviceBackup.rawJson);
+      onBackupRestored?.();
+      setBackupNotice(
+        `Copia restaurada: ${summary.sourcesCount} fuentes y ${summary.mangaCount} series cargadas.`,
+      );
+      await deleteDeviceBackup();
+      setDeviceBackup(null);
+    } catch (err) {
+      setBackupError(
+        err instanceof Error ? err.message : 'No se pudo restaurar la copia del dispositivo.',
+      );
+    }
+  }
+
+  function handleImportBackupFile(ev: React.ChangeEvent<HTMLInputElement>) {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    setBackupError(null);
+    setBackupNotice(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const text = typeof reader.result === 'string' ? reader.result : '';
+        const summary = restoreAppBackupFromJson(text);
+        onBackupRestored?.();
+        setBackupNotice(
+          `Copia importada: ${summary.sourcesCount} fuentes y ${summary.mangaCount} series restauradas.`,
+        );
+      } catch (err) {
+        setBackupError(
+          err instanceof Error ? err.message : 'Archivo de respaldo inválido.',
+        );
+      }
+    };
+    reader.onerror = () => {
+      setBackupError('No se pudo leer el archivo seleccionado.');
+    };
+    reader.readAsText(file);
   }
 
   function isGenreLockedSensitive(genre: string): boolean {
@@ -451,9 +589,73 @@ export function AccountScreen({
             )}
 
             {updateError && (
-              <div className="flex items-start gap-2 border-t border-white/[0.06] bg-[#EF4444]/10 px-4 py-3 text-xs text-[#FCA5A5]">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EF4444]" />
-                <span>{updateError}</span>
+              <div className="space-y-2 border-t border-white/[0.06] bg-[#EF4444]/10 px-4 py-3 text-xs text-[#FCA5A5]">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EF4444]" />
+                  <span>{updateError}</span>
+                </div>
+                {needsInstallPerm && pendingApkPath && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleOpenInstallPermissionSettings}
+                      className="rounded-lg bg-[#FFB800] px-3 py-1.5 text-[11px] font-bold text-[#0B0F1A]"
+                    >
+                      Permitir apps desconocidas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRetryCachedInstall(false)}
+                      className="rounded-lg bg-[#1A2233] px-3 py-1.5 text-[11px] font-semibold text-white"
+                    >
+                      Reintentar instalación
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {apkConflict && pendingApkPath && (
+              <div className="space-y-2.5 border-t border-[#FFB800]/30 bg-[#FFB800]/10 px-4 py-3.5 text-xs">
+                <div className="flex items-start gap-2">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#FFB800]" />
+                  <div className="space-y-1">
+                    <p className="font-bold text-[#FFE39A]">
+                      {apkConflict.conflictReason === 'signature_mismatch'
+                        ? 'La firma del nuevo APK no coincide con la versión instalada'
+                        : apkConflict.conflictReason === 'downgrade'
+                          ? 'El APK descargado tiene un versionCode menor al instalado'
+                          : 'El identificador de paquete del APK no coincide con el instalado'}
+                    </p>
+                    <p className="text-[11px] leading-relaxed text-[#E5D3A3]">
+                      {apkConflict.conflictReason === 'signature_mismatch'
+                        ? 'Android bloqueará la actualización directa con "conflicto con un paquete". Guarda una copia de seguridad local antes de desinstalar la versión actual para conservar tus fuentes, preferencias y lista.'
+                        : 'Android no permite instalar este paquete encima del actual sin desinstalar primero. Exporta una copia de seguridad para no perder tus datos.'}
+                    </p>
+                    {apkConflict.installedCertSha256 && apkConflict.archiveCertSha256 && (
+                      <p className="font-mono text-[10px] text-[#C7B37F]">
+                        Instalada: {apkConflict.installedCertSha256.slice(0, 17)}… · Nueva: {apkConflict.archiveCertSha256.slice(0, 17)}…
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportBackup}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#2D5BFF] px-3 py-2 text-[11px] font-bold text-white hover:bg-[#254CE0]"
+                  >
+                    <HardDriveDownload className="h-3.5 w-3.5" />
+                    Exportar copia de seguridad
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRetryCachedInstall(true)}
+                    className="rounded-lg bg-[#0B0F1A] px-3 py-2 text-[11px] font-semibold text-[#E5D3A3] hover:text-white"
+                  >
+                    Instalar de todos modos
+                  </button>
+                </div>
               </div>
             )}
 
@@ -520,6 +722,66 @@ export function AccountScreen({
                 )}
               </div>
             )}
+
+            <div className="space-y-2 border-t border-white/[0.06] px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-white">Copia de seguridad local</p>
+                  <p className="text-[11px] text-[#8A93A6]">
+                    Resguarda tus fuentes, preferencias y lista antes de reinstalar
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportBackup}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#0B0F1A] px-2.5 py-1.5 text-[11px] font-semibold text-[#6EA8FF] hover:text-white"
+                  >
+                    <HardDriveDownload className="h-3.5 w-3.5" />
+                    Exportar
+                  </button>
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[#0B0F1A] px-2.5 py-1.5 text-[11px] font-semibold text-[#A3AFC4] hover:text-white">
+                    <Upload className="h-3.5 w-3.5" />
+                    Importar
+                    <input
+                      type="file"
+                      accept="application/json,.json"
+                      onChange={handleImportBackupFile}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {deviceBackup && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#2D5BFF]/30 bg-[#2D5BFF]/10 px-3 py-2">
+                  <p className="text-[11px] text-[#C7D8FF]">
+                    Copia detectada ({deviceBackup.sourceLabel}) · {deviceBackup.payload.sources.length} fuentes
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleRestoreFromDeviceBackup}
+                    className="rounded-lg bg-[#2D5BFF] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#254CE0]"
+                  >
+                    Restaurar ahora
+                  </button>
+                </div>
+              )}
+
+              {backupNotice && (
+                <p className="flex items-center gap-1.5 text-[11px] text-[#00D68F]">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>{backupNotice}</span>
+                </p>
+              )}
+
+              {backupError && (
+                <p className="flex items-center gap-1.5 text-[11px] text-[#FCA5A5]">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#EF4444]" />
+                  <span>{backupError}</span>
+                </p>
+              )}
+            </div>
           </div>
         </div>
 
