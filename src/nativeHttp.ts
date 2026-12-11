@@ -284,3 +284,184 @@ export async function requestBytes(
     clearTimeout(timer);
   }
 }
+
+export interface NativeTextResponse {
+  status: number;
+  ok: boolean;
+  url: string;
+  text: string;
+  headers: Record<string, string>;
+}
+
+const FORBIDDEN_BROWSER_FETCH_HEADERS = new Set([
+  'user-agent',
+  'referer',
+  'cookie',
+  'origin',
+  'host',
+  'sec-fetch-dest',
+  'sec-fetch-mode',
+  'sec-fetch-site',
+  'upgrade-insecure-requests',
+]);
+
+function filterFetchHeadersForWeb(headers: Record<string, string>): Record<string, string> {
+  if (typeof window === 'undefined') {
+    return headers;
+  }
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (!FORBIDDEN_BROWSER_FETCH_HEADERS.has(k.toLowerCase())) {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
+export async function requestText(
+  url: string,
+  options: NativeRequestOptions = {},
+): Promise<NativeTextResponse> {
+  const method = options.method || 'GET';
+  const timeoutMs = options.timeoutMs ?? 10000;
+  const headers: Record<string, string> = {
+    ...options.headers,
+  };
+
+  if (isNativeRuntime()) {
+    let dataToSend = options.body;
+    if (typeof dataToSend === 'string' && headers['Content-Type']?.includes('application/json')) {
+      try {
+        dataToSend = JSON.parse(dataToSend);
+      } catch {
+        // Keep raw string
+      }
+    }
+
+    const res = await CapacitorHttp.request({
+      url,
+      method,
+      headers,
+      data: dataToSend,
+      responseType: 'text',
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+      disableRedirects: false,
+    });
+
+    const lowerHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(res.headers || {})) {
+      if (typeof v === 'string') lowerHeaders[k.toLowerCase()] = v;
+    }
+
+    const text =
+      typeof res.data === 'string'
+        ? res.data
+        : res.data == null
+          ? ''
+          : JSON.stringify(res.data);
+
+    return {
+      status: res.status,
+      ok: res.status >= 200 && res.status < 300,
+      url: res.url || url,
+      text,
+      headers: lowerHeaders,
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const bodyString =
+      options.body === undefined
+        ? undefined
+        : typeof options.body === 'string'
+          ? options.body
+          : JSON.stringify(options.body);
+
+    const res = await fetch(url, {
+      method,
+      headers: filterFetchHeadersForWeb(headers),
+      body: bodyString,
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+
+    const lowerHeaders: Record<string, string> = {};
+    res.headers.forEach((v, k) => {
+      lowerHeaders[k.toLowerCase()] = v;
+    });
+
+    const text = await res.text();
+    return {
+      status: res.status,
+      ok: res.ok,
+      url: res.url || url,
+      text,
+      headers: lowerHeaders,
+    };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new HttpStatusError(
+        `Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s) al conectar con ${url}.`,
+        408,
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchNativeImageObjectUrl(
+  url: string,
+  headers: Record<string, string> = {},
+  timeoutMs = 14000,
+): Promise<string | null> {
+  if (!isNativeRuntime()) return null;
+  if (!url.startsWith('http://') && !url.startsWith('https://')) return null;
+
+  try {
+    const nativeHeaders: Record<string, string> = {
+      'User-Agent':
+        'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+      Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+      ...headers,
+    };
+    const res = await CapacitorHttp.request({
+      url,
+      method: 'GET',
+      headers: nativeHeaders,
+      responseType: 'arraybuffer',
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+      disableRedirects: false,
+    });
+
+    if (res.status < 200 || res.status >= 300) return null;
+
+    let contentType = 'image/jpeg';
+    for (const [k, v] of Object.entries(res.headers || {})) {
+      if (k.toLowerCase() === 'content-type' && typeof v === 'string' && v.trim()) {
+        contentType = v.split(';')[0].trim();
+        break;
+      }
+    }
+    if (contentType.toLowerCase().includes('text/html')) return null;
+
+    const bytes = rawResponseToBytes(res.data);
+    if (bytes.length === 0) return null;
+
+    const head = new TextDecoder().decode(bytes.subarray(0, 80));
+    if (/<!doctype|<html/i.test(head)) return null;
+
+    const safeBytes = new Uint8Array(bytes.byteLength);
+    safeBytes.set(bytes);
+    const blob = new Blob([safeBytes.buffer], { type: contentType });
+    return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}
+

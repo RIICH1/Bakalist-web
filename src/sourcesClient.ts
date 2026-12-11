@@ -1,0 +1,2581 @@
+import { requestText, type NativeTextResponse } from './nativeHttp';
+import type {
+  CatalogSourceItem,
+  ChapterInfo,
+  GlobalSourceSearchGroup,
+  GlobalSourceSearchResponse,
+  GlobalSourceSearchStatus,
+  ReaderPagesResult,
+  SourceCustomHeaders,
+  SourceMangaResult,
+} from './types';
+
+const DEFAULT_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const ALT_UA =
+  'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+const MANGADEX_API_UA = 'BakaList/1.0 (+https://github.com/RIICH1/Bakalist-web)';
+
+interface DedicatedSourceDef {
+  id: string;
+  name: string;
+  lang: 'es' | 'en' | 'all';
+  baseUrl: string;
+  hosts: string[];
+  note: string;
+}
+
+const BUILTIN_SOURCES: DedicatedSourceDef[] = [
+  {
+    id: 'eternalmangas',
+    name: 'EternalMangas',
+    lang: 'es',
+    baseUrl: 'https://eternalmangas.org',
+    hosts: ['eternalmangas.org'],
+    note: 'Catálogo español completo con capítulos e imágenes directas WebP.',
+  },
+  {
+    id: 'mangasin',
+    name: 'Mangas.in',
+    lang: 'es',
+    baseUrl: 'https://m440.in',
+    hosts: ['m440.in', 'mangas.in', '3344386250058668000'],
+    note: 'Catálogo español myMangaReaderCMS con descifrado automático de capítulos y páginas.',
+  },
+  {
+    id: 'mangadex',
+    name: 'MangaDex',
+    lang: 'all',
+    baseUrl: 'https://mangadex.org',
+    hosts: ['mangadex.org', 'api.mangadex.org', '2499283573021220255'],
+    note: 'Consulta oficial vía API REST de MangaDex (evita bloqueos HTML 403).',
+  },
+  {
+    id: 'anzmanga',
+    name: 'AnzManga',
+    lang: 'es',
+    baseUrl: 'https://www.anzmanga25.com',
+    hosts: ['anzmanga25.com', 'anzmanga.com'],
+    note: 'Manga clásico y actual en español (catálogo myMangaReaderCMS).',
+  },
+  {
+    id: 'visormanga',
+    name: 'VisorManga',
+    lang: 'es',
+    baseUrl: 'https://visormanga.com',
+    hosts: ['visormanga.com'],
+    note: 'Catálogo y capítulos en español.',
+  },
+  {
+    id: 'mangapill',
+    name: 'MangaPill',
+    lang: 'en',
+    baseUrl: 'https://mangapill.com',
+    hosts: ['mangapill.com'],
+    note: 'Catálogo inglés estable con carga directa de páginas.',
+  },
+  {
+    id: 'weebcentral',
+    name: 'WeebCentral',
+    lang: 'en',
+    baseUrl: 'https://weebcentral.com',
+    hosts: ['weebcentral.com'],
+    note: 'Alta calidad en inglés con capítulos completos e imágenes PNG.',
+  },
+];
+
+function sanitizeHeaderValue(val?: string | null): string | undefined {
+  if (!val) return undefined;
+  const cleaned = val.replace(/[\r\n\0]+/g, ' ').trim();
+  return cleaned || undefined;
+}
+
+function assertSafeClientHttpUrl(rawUrl: string): string {
+  const parsed = new URL(rawUrl.trim());
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Solo se permiten URLs http o https');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Credenciales incrustadas en la URL no permitidas');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+    throw new Error('Host local no permitido');
+  }
+  return parsed.toString();
+}
+
+function buildRequestHeaders(
+  baseUrl?: string,
+  custom?: SourceCustomHeaders,
+  extraAccept?: string,
+  useAltUa = false,
+  isXhr = false,
+): Record<string, string> {
+  const cleanUa = sanitizeHeaderValue(custom?.userAgent);
+  const headers: Record<string, string> = {
+    'User-Agent': cleanUa || (useAltUa ? ALT_UA : DEFAULT_UA),
+    Accept:
+      extraAccept ||
+      (isXhr
+        ? 'application/json, text/javascript, */*; q=0.01'
+        : 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8'),
+    'Accept-Language': 'es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7',
+    'Sec-Fetch-Dest': isXhr ? 'empty' : 'document',
+    'Sec-Fetch-Mode': isXhr ? 'cors' : 'navigate',
+    'Sec-Fetch-Site': useAltUa ? 'none' : 'same-origin',
+  };
+  if (!isXhr) {
+    headers['Upgrade-Insecure-Requests'] = '1';
+  }
+  const ref = sanitizeHeaderValue(custom?.referer) || (baseUrl ? `${baseUrl.replace(/\/+$/, '')}/` : undefined);
+  if (ref) headers.Referer = ref;
+  const cookie = sanitizeHeaderValue(custom?.cookie);
+  if (cookie) headers.Cookie = cookie;
+  return headers;
+}
+
+async function fetchMangaDexApiDirect(
+  url: string,
+  custom?: SourceCustomHeaders,
+  timeoutMs = 11000,
+): Promise<NativeTextResponse> {
+  const safeUrl = assertSafeClientHttpUrl(url);
+  const headers: Record<string, string> = {
+    'User-Agent': sanitizeHeaderValue(custom?.userAgent) || MANGADEX_API_UA,
+    Accept: 'application/json',
+  };
+  const ref = sanitizeHeaderValue(custom?.referer);
+  const cookie = sanitizeHeaderValue(custom?.cookie);
+  if (ref) headers.Referer = ref;
+  if (cookie) headers.Cookie = cookie;
+  return requestText(safeUrl, { headers, timeoutMs });
+}
+
+function isDnsError(err: unknown): boolean {
+  const anyErr = err as { code?: string; message?: string; cause?: { code?: string; message?: string } };
+  const code = String(anyErr?.cause?.code || anyErr?.code || '').toUpperCase();
+  const msg = String(anyErr?.cause?.message || anyErr?.message || '').toLowerCase();
+  return (
+    code === 'ENOTFOUND' ||
+    code === 'EAI_AGAIN' ||
+    code === 'ECONNREFUSED' ||
+    msg.includes('enotfound') ||
+    msg.includes('getaddrinfo') ||
+    msg.includes('unable to resolve host') ||
+    msg.includes('unknownhostexception')
+  );
+}
+
+async function fetchWithRealisticRetryDirect(
+  url: string,
+  baseUrl: string,
+  custom?: SourceCustomHeaders,
+  timeoutMs = 7500,
+  extraHeaders?: Record<string, string>,
+  method: 'GET' | 'POST' = 'GET',
+  body?: string,
+): Promise<NativeTextResponse> {
+  const safeUrl = assertSafeClientHttpUrl(url);
+  const isXhr = Boolean(
+    extraHeaders?.['X-Requested-With'] || extraHeaders?.Accept?.includes('application/json'),
+  );
+  const headers1 = {
+    ...buildRequestHeaders(baseUrl, custom, extraHeaders?.Accept, false, isXhr),
+    ...extraHeaders,
+  };
+  try {
+    const res1 = await requestText(safeUrl, { method, headers: headers1, body, timeoutMs });
+    if (res1.status !== 403 && res1.status !== 429 && res1.status !== 503) {
+      return res1;
+    }
+    await new Promise((r) => setTimeout(r, res1.status === 429 ? 400 : 180));
+    const headers2 = {
+      ...buildRequestHeaders(baseUrl, custom, extraHeaders?.Accept, true, isXhr),
+      ...extraHeaders,
+    };
+    return await requestText(safeUrl, { method, headers: headers2, body, timeoutMs });
+  } catch (err) {
+    if (isDnsError(err)) throw err;
+    const headers2 = {
+      ...buildRequestHeaders(baseUrl, custom, extraHeaders?.Accept, true, isXhr),
+      ...extraHeaders,
+    };
+    try {
+      return await requestText(safeUrl, {
+        method,
+        headers: headers2,
+        body,
+        timeoutMs: Math.min(timeoutMs, 5500),
+      });
+    } catch {
+      throw err;
+    }
+  }
+}
+
+function looksLikeChallenge(status: number, body: string): boolean {
+  if (status === 401 || status === 403 || status === 429 || status === 503) return true;
+  if (body.length >= 45000) return false;
+  const lower = body.slice(0, 8000).toLowerCase();
+  return (
+    lower.includes('<title>just a moment') ||
+    lower.includes('just a moment...</title>') ||
+    lower.includes('cf-browser-verification') ||
+    lower.includes('attention required! | cloudflare') ||
+    (lower.includes('/cdn-cgi/challenge-platform/') &&
+      (lower.includes('challenge-form') || lower.includes('_cf_chl_opt')))
+  );
+}
+
+function classifyNetworkOrParseError(
+  err: unknown,
+  sourceName: string,
+  baseUrl?: string,
+): { status: GlobalSourceSearchStatus; error: string } {
+  const anyErr = err as {
+    code?: string;
+    message?: string;
+    name?: string;
+    cause?: { code?: string; message?: string };
+  };
+  const code = String(anyErr?.cause?.code || anyErr?.code || '').toUpperCase();
+  const rawMsg = String(anyErr?.cause?.message || anyErr?.message || err || 'error desconocido');
+  const lowerMsg = rawMsg.toLowerCase();
+  let host = baseUrl || sourceName;
+  try {
+    if (baseUrl) host = new URL(baseUrl).hostname;
+  } catch {
+    // Keep raw
+  }
+
+  if (
+    code === 'ENOTFOUND' ||
+    code === 'EAI_AGAIN' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ERR_INVALID_URL' ||
+    lowerMsg.includes('enotfound') ||
+    lowerMsg.includes('getaddrinfo') ||
+    lowerMsg.includes('unable to resolve host') ||
+    lowerMsg.includes('unknownhostexception')
+  ) {
+    return {
+      status: 'dns',
+      error: `Host no resuelto / error de DNS (${host}). El dominio puede haber cambiado o estar caído.`,
+    };
+  }
+
+  if (
+    err instanceof SyntaxError ||
+    lowerMsg.includes('suggestiondto') ||
+    lowerMsg.includes('unexpected token') ||
+    lowerMsg.includes('json')
+  ) {
+    return {
+      status: 'parse',
+      error: `Error de estructura o parseo en ${sourceName}: ${rawMsg.slice(0, 100)}`,
+    };
+  }
+
+  if (anyErr?.name === 'AbortError' || lowerMsg.includes('abort') || lowerMsg.includes('timeout')) {
+    return {
+      status: 'error',
+      error: `Tiempo agotado al conectar con ${sourceName}.`,
+    };
+  }
+
+  return {
+    status: 'error',
+    error: `Error al conectar con ${sourceName}: ${rawMsg}`,
+  };
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;|&apos;|&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&#(\d+);/g, (_, num) => {
+      const n = Number.parseInt(num, 10);
+      return Number.isFinite(n) ? String.fromCodePoint(n) : _;
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripTags(input: string): string {
+  return decodeHtmlEntities(input.replace(/<[^>]+>/g, ' '));
+}
+
+function toAbsoluteUrl(raw: string, baseUrl: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return trimmed;
+  if (trimmed.startsWith('//')) return `https:${trimmed}`;
+  try {
+    return new URL(trimmed, baseUrl).toString();
+  } catch {
+    return trimmed;
+  }
+}
+
+function extractImageAttr(tagOrHtml: string): string | undefined {
+  const attrs = ['data-src', 'data-lazy-src', 'data-original', 'data-cfsrc', 'srcset', 'src'];
+  for (const attr of attrs) {
+    const regex = new RegExp(`\\b${attr}\\s*=\\s*(['"])([^'"]+)\\1`, 'i');
+    const m = tagOrHtml.match(regex);
+    if (!m?.[2]) continue;
+    let candidate = m[2].trim();
+    if (attr === 'srcset') {
+      candidate = candidate.split(',')[0]?.trim().split(/\s+/)[0] || '';
+    }
+    if (!candidate) continue;
+    const lower = candidate.toLowerCase();
+    if (
+      lower.startsWith('data:image/') ||
+      lower.includes('loading.gif') ||
+      lower.includes('placeholder') ||
+      lower.includes('spinner')
+    ) {
+      continue;
+    }
+    return candidate;
+  }
+  return undefined;
+}
+
+function base64ToUtf8(b64: string): string {
+  const normalized = b64.replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(normalized);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const normalized = b64.replace(/\s+/g, '');
+  const bin = atob(normalized);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.replace(/[^0-9a-f]/gi, '');
+  const out = new Uint8Array(Math.floor(clean.length / 2));
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function decodeObfuscatedImageUrl(raw: string, baseUrl: string): string {
+  const trimmed = decodeHtmlEntities(raw.trim());
+  if (!trimmed) return '';
+  const schemeMatch = trimmed.match(/^https?:\/\/(aHR0[A-Za-z0-9+/=_-]+)$/i);
+  if (schemeMatch?.[1]) {
+    try {
+      const b64 = base64ToUtf8(schemeMatch[1]);
+      const uriDecoded = decodeURIComponent(b64);
+      if (uriDecoded.startsWith('http://') || uriDecoded.startsWith('https://')) {
+        return uriDecoded;
+      }
+    } catch {
+      // Fall through to standard URL normalization
+    }
+  }
+  return toAbsoluteUrl(trimmed, baseUrl);
+}
+
+// ---------------- Safe Pure-TS Mangas.in (m440.in) Decryption ----------------
+
+function evalSafeMathExpr(expr: string): number | null {
+  const tokens = expr.match(/0x[0-9a-f]+|\d+|[+\-*/()]/gi);
+  if (!tokens || tokens.length === 0) return null;
+  let pos = 0;
+
+  function parseExpr(): number | null {
+    let left = parseTerm();
+    if (left === null) return null;
+    while (pos < tokens!.length && (tokens![pos] === '+' || tokens![pos] === '-')) {
+      const op = tokens![pos++];
+      const right = parseTerm();
+      if (right === null) return null;
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  }
+
+  function parseTerm(): number | null {
+    let left = parseFactor();
+    if (left === null) return null;
+    while (pos < tokens!.length && (tokens![pos] === '*' || tokens![pos] === '/')) {
+      const op = tokens![pos++];
+      const right = parseFactor();
+      if (right === null) return null;
+      left = op === '*' ? left * right : Math.trunc(left / right);
+    }
+    return left;
+  }
+
+  function parseFactor(): number | null {
+    if (pos >= tokens!.length) return null;
+    const tok = tokens![pos];
+    if (tok === '+' || tok === '-') {
+      pos += 1;
+      const v = parseFactor();
+      return v === null ? null : tok === '-' ? -v : v;
+    }
+    if (tok === '(') {
+      pos += 1;
+      const v = parseExpr();
+      if (tokens![pos] === ')') pos += 1;
+      return v;
+    }
+    pos += 1;
+    if (/^0x/i.test(tok)) {
+      const n = Number.parseInt(tok, 16);
+      return Number.isFinite(n) ? n : null;
+    }
+    const n = Number.parseInt(tok, 10);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  const res = parseExpr();
+  return res !== null && Number.isFinite(res) ? res : null;
+}
+
+function parseJsStringArrayLiteral(arrayBody: string): string[] {
+  const out: string[] = [];
+  let i = 0;
+  const len = arrayBody.length;
+  while (i < len) {
+    const ch = arrayBody[i];
+    if (ch !== "'" && ch !== '"') {
+      i += 1;
+      continue;
+    }
+    const quote = ch;
+    i += 1;
+    let val = '';
+    while (i < len && arrayBody[i] !== quote) {
+      if (arrayBody[i] === '\\' && i + 1 < len) {
+        const next = arrayBody[i + 1];
+        if (next === 'x' && i + 3 < len) {
+          const hex = arrayBody.slice(i + 2, i + 4);
+          const code = Number.parseInt(hex, 16);
+          val += Number.isFinite(code) ? String.fromCharCode(code) : '';
+          i += 4;
+          continue;
+        }
+        if (next === 'u' && i + 5 < len) {
+          const hex = arrayBody.slice(i + 2, i + 6);
+          const code = Number.parseInt(hex, 16);
+          val += Number.isFinite(code) ? String.fromCharCode(code) : '';
+          i += 6;
+          continue;
+        }
+        if (next === 'n') val += '\n';
+        else if (next === 'r') val += '\r';
+        else if (next === 't') val += '\t';
+        else val += next;
+        i += 2;
+      } else {
+        val += arrayBody[i++];
+      }
+    }
+    i += 1;
+    out.push(val);
+  }
+  return out;
+}
+
+function unescapeJsSingleLiteral(raw: string): string {
+  const inner = raw.slice(1, -1);
+  return inner.replace(/\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})|\\(.)/g, (_, hx, hu, esc) => {
+    if (hx) return String.fromCharCode(Number.parseInt(hx, 16));
+    if (hu) return String.fromCharCode(Number.parseInt(hu, 16));
+    if (esc === 'n') return '\n';
+    if (esc === 'r') return '\r';
+    if (esc === 't') return '\t';
+    return esc;
+  });
+}
+
+function extractMangasInKeyStatic(jsCode: string): string | null {
+  const arrFnMatch = jsCode.match(/function\s+(_0x[a-f0-9]+)\s*\(\)\s*\{\s*var\s+_0x[a-f0-9]+\s*=\s*\[([\s\S]*?)\];/);
+  if (!arrFnMatch) return null;
+  const strings = parseJsStringArrayLiteral(arrFnMatch[2]);
+  if (strings.length < 10) return null;
+
+  const baseFnMatch = jsCode.match(
+    /function\s+(_0x[a-f0-9]+)\s*\([^)]+\)\s*\{[\s\S]{0,180}?\1\s*=\s*function\s*\(\s*(_0x[a-f0-9]+)\s*,[^)]+\)\s*\{\s*\2\s*=\s*\2\s*-\s*\(([^;]+)\);/,
+  );
+  if (!baseFnMatch) return null;
+  const baseFnName = baseFnMatch[1];
+  const baseOffset = evalSafeMathExpr(baseFnMatch[3]);
+  if (baseOffset === null) return null;
+
+  const wrappers = new Map<string, { paramIdx: number; offset: number }>();
+  const wrapperRegex = new RegExp(
+    `function\\s+(_0x[a-f0-9]+)\\s*\\(([^)]+)\\)\\s*\\{\\s*return\\s+${baseFnName}\\s*\\(\\s*(_0x[a-f0-9]+)\\s*-\\s*([^,]+),`,
+    'g',
+  );
+  let wm: RegExpExecArray | null;
+  while ((wm = wrapperRegex.exec(jsCode)) !== null) {
+    const fnName = wm[1];
+    const params = wm[2].split(',').map((p) => p.trim());
+    const usedParam = wm[3].trim();
+    const paramIdx = params.indexOf(usedParam);
+    const offset = evalSafeMathExpr(wm[4]);
+    if (paramIdx >= 0 && offset !== null) {
+      wrappers.set(fnName, { paramIdx, offset });
+    }
+  }
+  if (wrappers.size === 0) return null;
+
+  const resolveRawCallIdx = (fnName: string, argsRaw: string): number | null => {
+    const w = wrappers.get(fnName);
+    if (!w) return null;
+    const args = argsRaw.split(',').map((a) => evalSafeMathExpr(a.trim()));
+    const val = args[w.paramIdx];
+    if (val == null) return null;
+    return val - w.offset - baseOffset;
+  };
+
+  // Find CryptoJS[W1(...)][W2(...)+'pt'](UsaPoncho, keyVar, ...) signature to lock exact rotation
+  const decCallMatch = jsCode.match(
+    /CryptoJS\[(_0x[a-f0-9]+)\(([^)]+)\)\]\[(_0x[a-f0-9]+)\(([^)]+)\)\s*\+\s*['"]pt['"]\]\s*\(\s*UsaPoncho\s*,\s*([a-zA-Z0-9_$]+)\s*,/,
+  );
+  if (!decCallMatch) return null;
+
+  const aesRawIdx = resolveRawCallIdx(decCallMatch[1], decCallMatch[2]);
+  const decryRawIdx = resolveRawCallIdx(decCallMatch[3], decCallMatch[4]);
+  const keyVarName = decCallMatch[5];
+  if (aesRawIdx === null || decryRawIdx === null) return null;
+
+  const mod = (n: number, m: number) => ((n % m) + m) % m;
+  let foundRotation = -1;
+  for (let rot = 0; rot < strings.length; rot += 1) {
+    if (
+      strings[mod(aesRawIdx + rot, strings.length)] === 'AES' &&
+      strings[mod(decryRawIdx + rot, strings.length)] === 'decry'
+    ) {
+      foundRotation = rot;
+      break;
+    }
+  }
+  if (foundRotation < 0) return null;
+
+  const keyAssignRegex = new RegExp(`(?:let|var|const)\\s+${keyVarName}\\s*=\\s*([^;]+);`);
+  const keyAssignMatch = jsCode.match(keyAssignRegex);
+  if (!keyAssignMatch) return null;
+
+  const parts = keyAssignMatch[1].split('+');
+  let passphrase = '';
+  for (const rawPart of parts) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    if ((part.startsWith("'") && part.endsWith("'")) || (part.startsWith('"') && part.endsWith('"'))) {
+      passphrase += unescapeJsSingleLiteral(part);
+      continue;
+    }
+    const callM = part.match(/^(_0x[a-f0-9]+)\(([^)]+)\)$/);
+    if (!callM) return null;
+    const rawIdx = resolveRawCallIdx(callM[1], callM[2]);
+    if (rawIdx === null) return null;
+    const resolved = strings[mod(rawIdx + foundRotation, strings.length)];
+    if (typeof resolved !== 'string') return null;
+    passphrase += resolved;
+  }
+  return passphrase || null;
+}
+
+function md5Bytes(input: Uint8Array): Uint8Array {
+  const s = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+  ];
+  const K = new Uint32Array(64);
+  for (let i = 0; i < 64; i += 1) {
+    K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0;
+  }
+  const origLen = input.length;
+  const paddedLen = ((origLen + 8) >> 6) * 64 + 64;
+  const msg = new Uint8Array(paddedLen);
+  msg.set(input);
+  msg[origLen] = 0x80;
+  const bitLen = BigInt(origLen) * 8n;
+  const view = new DataView(msg.buffer);
+  view.setUint32(paddedLen - 8, Number(bitLen & 0xffffffffn), true);
+  view.setUint32(paddedLen - 4, Number((bitLen >> 32n) & 0xffffffffn), true);
+
+  let a0 = 0x67452301;
+  let b0 = 0xefcdab89;
+  let c0 = 0x98badcfe;
+  let d0 = 0x10325476;
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    const M = new Uint32Array(16);
+    for (let j = 0; j < 16; j += 1) {
+      M[j] = view.getUint32(offset + j * 4, true);
+    }
+    let A = a0;
+    let B = b0;
+    let C = c0;
+    let D = d0;
+    for (let i = 0; i < 64; i += 1) {
+      let F = 0;
+      let g = 0;
+      if (i < 16) {
+        F = (B & C) | (~B & D);
+        g = i;
+      } else if (i < 32) {
+        F = (D & B) | (~D & C);
+        g = (5 * i + 1) % 16;
+      } else if (i < 48) {
+        F = B ^ C ^ D;
+        g = (3 * i + 5) % 16;
+      } else {
+        F = C ^ (B | ~D);
+        g = (7 * i) % 16;
+      }
+      const temp = (F + A + K[i] + M[g]) >>> 0;
+      A = D;
+      D = C;
+      C = B;
+      const shift = s[i];
+      B = (B + (((temp << shift) | (temp >>> (32 - shift))) >>> 0)) >>> 0;
+    }
+    a0 = (a0 + A) >>> 0;
+    b0 = (b0 + B) >>> 0;
+    c0 = (c0 + C) >>> 0;
+    d0 = (d0 + D) >>> 0;
+  }
+
+  const out = new Uint8Array(16);
+  const outView = new DataView(out.buffer);
+  outView.setUint32(0, a0, true);
+  outView.setUint32(4, b0, true);
+  outView.setUint32(8, c0, true);
+  outView.setUint32(12, d0, true);
+  return out;
+}
+
+function evpBytesToKey(password: Uint8Array, salt: Uint8Array): { key: Uint8Array; iv: Uint8Array } {
+  const blocks: Uint8Array[] = [];
+  let last: Uint8Array = new Uint8Array(0);
+  let totalLen = 0;
+  while (totalLen < 48) {
+    const combined = new Uint8Array(last.length + password.length + salt.length);
+    combined.set(last, 0);
+    combined.set(password, last.length);
+    combined.set(salt, last.length + password.length);
+    last = md5Bytes(combined);
+    blocks.push(last);
+    totalLen += last.length;
+  }
+  const derived = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const b of blocks) {
+    derived.set(b, pos);
+    pos += b.length;
+  }
+  return { key: derived.slice(0, 32), iv: derived.slice(32, 48) };
+}
+
+let mangasinKeyCache: { key: string; fetchedAt: number } | null = null;
+const MANGASIN_KEY_TTL_MS = 30 * 60 * 1000;
+
+async function fetchMangasInKeyDirect(
+  baseUrl: string,
+  custom?: SourceCustomHeaders,
+  forceRefresh = false,
+): Promise<string | null> {
+  let safeHost = '';
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.protocol !== 'https:') return null;
+    safeHost = parsed.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  const isOfficial =
+    safeHost === 'm440.in' ||
+    safeHost.endsWith('.m440.in') ||
+    safeHost === 'mangas.in' ||
+    safeHost.endsWith('.mangas.in');
+  if (!isOfficial) return null;
+
+  if (!forceRefresh && mangasinKeyCache && Date.now() - mangasinKeyCache.fetchedAt < MANGASIN_KEY_TTL_MS) {
+    return mangasinKeyCache.key;
+  }
+  try {
+    const res = await fetchWithRealisticRetryDirect(
+      `${baseUrl.replace(/\/+$/, '')}/js/ads2.js`,
+      baseUrl,
+      custom,
+      10000,
+    );
+    if (!res.ok) return mangasinKeyCache?.key ?? null;
+    const extracted = extractMangasInKeyStatic(res.text);
+    if (extracted) {
+      mangasinKeyCache = { key: extracted, fetchedAt: Date.now() };
+      return extracted;
+    }
+    return mangasinKeyCache?.key ?? null;
+  } catch {
+    return mangasinKeyCache?.key ?? null;
+  }
+}
+
+async function decryptMangasInPayloadDirect(
+  rawUsaPonchoJson: string,
+  passphrase: string,
+): Promise<
+  Array<{
+    id?: string | number;
+    slug?: string;
+    name?: string;
+    number?: string | number;
+    created_at?: string;
+  }>
+> {
+  let outer: unknown = JSON.parse(rawUsaPonchoJson);
+  if (typeof outer === 'string') {
+    outer = JSON.parse(outer);
+  }
+  const payload = outer as { ct?: string; iv?: string; s?: string };
+  if (!payload?.ct || !payload?.s) {
+    throw new Error('UsaPoncho inválido');
+  }
+  const salt = hexToBytes(payload.s);
+  const { key, iv } = evpBytesToKey(new TextEncoder().encode(passphrase), salt);
+  const keyBuf = new ArrayBuffer(key.byteLength);
+  new Uint8Array(keyBuf).set(key);
+  const ivBuf = new ArrayBuffer(iv.byteLength);
+  new Uint8Array(ivBuf).set(iv);
+  const ctBytes = base64ToBytes(payload.ct);
+  const ctBuf = new ArrayBuffer(ctBytes.byteLength);
+  new Uint8Array(ctBuf).set(ctBytes);
+
+  const cryptoKey = await crypto.subtle.importKey('raw', keyBuf, { name: 'AES-CBC' }, false, ['decrypt']);
+  const plainBuf = await crypto.subtle.decrypt({ name: 'AES-CBC', iv: ivBuf }, cryptoKey, ctBuf);
+  const plainStr = new TextDecoder().decode(plainBuf);
+  let parsed: unknown = JSON.parse(plainStr);
+  if (typeof parsed === 'string') {
+    parsed = JSON.parse(parsed);
+  }
+  return Array.isArray(parsed)
+    ? (parsed as Array<{
+        id?: string | number;
+        slug?: string;
+        name?: string;
+        number?: string | number;
+        created_at?: string;
+      }>)
+    : [];
+}
+
+// ---------------- Shared Match & Context Helpers ----------------
+
+function matchDedicatedSource(idOrUrl: string): DedicatedSourceDef | undefined {
+  const needle = idOrUrl.toLowerCase().trim();
+  if (!needle) return undefined;
+  const byId = BUILTIN_SOURCES.find((s) => s.id === needle);
+  if (byId) return byId;
+  return BUILTIN_SOURCES.find((s) => s.hosts.some((h) => needle.includes(h)));
+}
+
+function normalizeTitleForMatch(s: string): string {
+  return s
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildQueryVariants(rawQuery: string): string[] {
+  const seen = new Set<string>();
+  const variants: string[] = [];
+  const push = (v: string) => {
+    const clean = v.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    variants.push(clean);
+  };
+
+  push(rawQuery);
+  const noPunct = rawQuery.replace(/[^\p{L}\p{N}\s]/gu, ' ');
+  push(noPunct);
+  const norm = normalizeTitleForMatch(rawQuery);
+  push(norm);
+  const words = norm.split(' ').filter((w) => w.length > 2);
+  if (words.length >= 2) {
+    push(words.slice(0, 3).join(' '));
+  }
+  return variants.slice(0, 3);
+}
+
+function buildTitleBatch(primaryQuery: string, alternativeTitles?: string[]): string[] {
+  const seen = new Set<string>();
+  const batch: string[] = [];
+  const pushTitle = (t?: string | null) => {
+    const clean = (t ?? '').replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    const key = normalizeTitleForMatch(clean) || clean.toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    batch.push(clean);
+  };
+
+  pushTitle(primaryQuery);
+  const alts = Array.isArray(alternativeTitles) ? alternativeTitles : [];
+  const latinAlts = alts.filter((t) => /[a-zA-Z]/.test(t));
+  const otherAlts = alts.filter((t) => !/[a-zA-Z]/.test(t));
+  for (const t of [...latinAlts, ...otherAlts]) {
+    if (batch.length >= 5) break;
+    pushTitle(t);
+  }
+  return batch;
+}
+
+function scoreTitleMatch(query: string, candidate: string): number {
+  const q = normalizeTitleForMatch(query);
+  const c = normalizeTitleForMatch(candidate);
+  if (!q || !c) return 0;
+  if (q === c) return 100;
+  if (c.startsWith(q) || q.startsWith(c)) return 85;
+  if (c.includes(q) || q.includes(c)) return 75;
+  const qWords = q.split(' ').filter((w) => w.length > 1);
+  const cWords = new Set(c.split(' '));
+  if (qWords.length === 0) return 0;
+  const overlap = qWords.filter((w) => cWords.has(w)).length;
+  return Math.round((overlap / qWords.length) * 65);
+}
+
+function parseChapterNumber(raw: string): number {
+  const m = raw.match(/(\d+(?:\.\d+)?)/);
+  if (!m) return 0;
+  return Number.parseFloat(m[1]) || 0;
+}
+
+function resolveAdapterContext(
+  sourceId: string,
+  baseUrl?: string,
+  customHeaders?: SourceCustomHeaders,
+  sourceNameOverride?: string,
+  langOverride?: string,
+) {
+  const dedicated =
+    matchDedicatedSource(sourceId) ||
+    (baseUrl ? matchDedicatedSource(baseUrl) : undefined) ||
+    (sourceNameOverride?.toLowerCase().includes('mangadex')
+      ? BUILTIN_SOURCES.find((s) => s.id === 'mangadex')
+      : undefined);
+  const adapterId = dedicated?.id ?? sourceId;
+  let resolvedBase = (dedicated?.baseUrl || 'https://eternalmangas.org').replace(/\/+$/, '');
+  if (baseUrl) {
+    try {
+      const parsedBase = new URL(baseUrl.trim());
+      if (
+        (parsedBase.protocol === 'http:' || parsedBase.protocol === 'https:') &&
+        !parsedBase.username &&
+        !parsedBase.password
+      ) {
+        const host = parsedBase.hostname.toLowerCase();
+        const isAllowedForDedicated =
+          !dedicated ||
+          (parsedBase.protocol === 'https:' &&
+            dedicated.hosts.some((h) => !/^\d+$/.test(h) && (host === h || host.endsWith(`.${h}`))));
+        if (isAllowedForDedicated) {
+          resolvedBase = `${parsedBase.origin}${parsedBase.pathname}`.replace(/\/+$/, '');
+        }
+      }
+    } catch {
+      // Keep default or dedicated baseUrl when invalid
+    }
+  }
+  const resolvedName =
+    sourceNameOverride ||
+    dedicated?.name ||
+    (() => {
+      try {
+        return new URL(resolvedBase).hostname.replace(/^www\./, '');
+      } catch {
+        return sourceId;
+      }
+    })();
+  const resolvedLang = langOverride || dedicated?.lang || 'all';
+  return {
+    sourceId,
+    adapterId,
+    name: resolvedName,
+    lang: resolvedLang,
+    baseUrl: resolvedBase,
+    dedicated,
+    headers: customHeaders ?? {},
+  };
+}
+
+function parseJsonSearchArray(
+  text: string,
+  ctx: ReturnType<typeof resolveAdapterContext>,
+): { results: SourceMangaResult[]; validJson: boolean; parseError?: string } {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) {
+    return { results: [], validJson: false };
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    const rawList: Array<{
+      value?: unknown;
+      label?: unknown;
+      data?: unknown;
+      title?: unknown;
+      name?: unknown;
+      slug?: unknown;
+      url?: unknown;
+      id?: unknown;
+      cover?: unknown;
+      image?: unknown;
+    }> = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object'
+        ? Array.isArray((parsed as { suggestions?: unknown }).suggestions)
+          ? (parsed as { suggestions: Array<Record<string, unknown>> }).suggestions
+          : Array.isArray((parsed as { results?: unknown }).results)
+            ? (parsed as { results: Array<Record<string, unknown>> }).results
+            : Array.isArray((parsed as { data?: unknown }).data)
+              ? (parsed as { data: Array<Record<string, unknown>> }).data
+              : []
+        : [];
+
+    const out: SourceMangaResult[] = [];
+    const seen = new Set<string>();
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object') continue;
+      const labelHtml = typeof item.label === 'string' ? item.label : '';
+      const hrefFromLabel = labelHtml.match(/href=['"]([^'"]+)['"]/i)?.[1];
+      const imgFromLabel = labelHtml ? extractImageAttr(labelHtml) : undefined;
+      const slugOrData = String(item.data ?? item.slug ?? item.id ?? '').trim();
+      const rawUrl =
+        (typeof item.url === 'string' ? item.url : '') ||
+        hrefFromLabel ||
+        (slugOrData ? `${ctx.baseUrl}/manga/${slugOrData}` : '');
+      const absUrl = rawUrl ? toAbsoluteUrl(rawUrl, ctx.baseUrl) : '';
+      if (!absUrl || seen.has(absUrl)) continue;
+      seen.add(absUrl);
+
+      const rawTitle =
+        (typeof item.value === 'string' ? item.value : '') ||
+        (typeof item.title === 'string' ? item.title : '') ||
+        (typeof item.name === 'string' ? item.name : '') ||
+        (labelHtml ? stripTags(labelHtml) : '') ||
+        slugOrData.replace(/-/g, ' ');
+      const title = decodeHtmlEntities(String(rawTitle || '').trim());
+      if (!title) continue;
+
+      const rawCover =
+        imgFromLabel ||
+        (typeof item.cover === 'string' ? item.cover : undefined) ||
+        (typeof item.image === 'string' ? item.image : undefined) ||
+        (slugOrData && (ctx.adapterId === 'anzmanga' || ctx.adapterId === 'mangasin')
+          ? `${ctx.baseUrl}/uploads/manga/${slugOrData}/cover/cover_250x350.jpg`
+          : undefined);
+
+      out.push({
+        id: slugOrData || absUrl.split('/').filter(Boolean).pop() || absUrl,
+        title,
+        url: absUrl,
+        coverUrl: rawCover ? toAbsoluteUrl(rawCover, ctx.baseUrl) : null,
+        sourceId: ctx.sourceId,
+        sourceName: ctx.name,
+        lang: ctx.lang,
+        baseUrl: ctx.baseUrl,
+      });
+    }
+    return { results: out, validJson: true };
+  } catch (err) {
+    return {
+      results: [],
+      validJson: false,
+      parseError: err instanceof Error ? err.message : 'JSON inválido',
+    };
+  }
+}
+
+interface SingleSearchOutcome {
+  status: GlobalSourceSearchStatus;
+  results: SourceMangaResult[];
+  requiresHeaders?: boolean;
+  error?: string;
+}
+
+async function runSingleTitleSearch(
+  ctx: ReturnType<typeof resolveAdapterContext>,
+  q: string,
+  maxVariants = 3,
+): Promise<SingleSearchOutcome> {
+  const variants = buildQueryVariants(q).slice(0, maxVariants);
+
+  try {
+    if (ctx.adapterId === 'mangadex') {
+      for (const variant of variants) {
+        const apiUrl =
+          `https://api.mangadex.org/manga?title=${encodeURIComponent(variant)}` +
+          `&limit=18&includes[]=cover_art&order[followedCount]=desc` +
+          `&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica&contentRating[]=pornographic`;
+        const res = await fetchMangaDexApiDirect(apiUrl, ctx.headers, 10000);
+        const body = res.text;
+        if (looksLikeChallenge(res.status, body)) {
+          return {
+            status: 'cloudflare',
+            results: [],
+            requiresHeaders: true,
+            error: `MangaDex API devolvió HTTP ${res.status}.`,
+          };
+        }
+        if (!res.ok) continue;
+
+        let parsedJson: {
+          data?: Array<{
+            id: string;
+            attributes?: {
+              title?: Record<string, string>;
+              altTitles?: Array<Record<string, string>>;
+            };
+            relationships?: Array<{
+              type?: string;
+              attributes?: { fileName?: string };
+            }>;
+          }>;
+        };
+        try {
+          parsedJson = JSON.parse(body) as typeof parsedJson;
+        } catch (err) {
+          return { ...classifyNetworkOrParseError(err, ctx.name, ctx.baseUrl), results: [] };
+        }
+
+        const results: SourceMangaResult[] = [];
+        for (const item of parsedJson.data ?? []) {
+          if (!item?.id) continue;
+          const titleMap = item.attributes?.title ?? {};
+          const altMaps = item.attributes?.altTitles ?? [];
+          const pickFromRecord = (rec: Record<string, string>) =>
+            rec.es ||
+            rec['es-la'] ||
+            rec.en ||
+            rec['ja-ro'] ||
+            rec.ja ||
+            Object.values(rec)[0] ||
+            '';
+          let title = pickFromRecord(titleMap);
+          if (!title) {
+            for (const alt of altMaps) {
+              title = pickFromRecord(alt);
+              if (title) break;
+            }
+          }
+          title = (title || 'MangaDex Series').trim();
+
+          const coverRel = (item.relationships ?? []).find(
+            (r) => r.type === 'cover_art' && r.attributes?.fileName,
+          );
+          const rawCover = coverRel?.attributes?.fileName
+            ? `https://uploads.mangadex.org/covers/${item.id}/${coverRel.attributes.fileName}.256.jpg`
+            : null;
+
+          results.push({
+            id: item.id,
+            title,
+            url: `https://mangadex.org/title/${item.id}`,
+            coverUrl: rawCover,
+            sourceId: ctx.sourceId,
+            sourceName: ctx.name,
+            lang: ctx.lang,
+            baseUrl: ctx.baseUrl,
+          });
+        }
+
+        if (results.length > 0) {
+          return { status: 'ok', results: results.slice(0, 18) };
+        }
+      }
+      return { status: 'empty', results: [] };
+    }
+
+    if (ctx.adapterId === 'eternalmangas') {
+      for (const variant of variants) {
+        const res = await fetchWithRealisticRetryDirect(
+          `${ctx.baseUrl}/series?search=${encodeURIComponent(variant)}`,
+          ctx.baseUrl,
+          ctx.headers,
+        );
+        const html = res.text;
+        if (looksLikeChallenge(res.status, html)) {
+          return {
+            status: 'cloudflare',
+            results: [],
+            requiresHeaders: true,
+            error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${res.status}).`,
+          };
+        }
+        const results: SourceMangaResult[] = [];
+        const seen = new Set<string>();
+        const cardRegex =
+          /<a[^>]+href="(https:\/\/eternalmangas\.org\/series\/[^"/?#]+)"[^>]*class="[^"]*em-series-catalog-card[^"]*"[^>]*>([\s\S]*?)<\/a>/gi;
+        let match: RegExpExecArray | null;
+        while ((match = cardRegex.exec(html)) !== null) {
+          const url = match[1];
+          if (seen.has(url)) continue;
+          seen.add(url);
+          const block = match[2];
+          const imgMatch = block.match(/<img[^>]+alt="([^"]*)"/i);
+          const rawCover = extractImageAttr(block);
+          const cleanCover = rawCover && !rawCover.includes('img_404') ? toAbsoluteUrl(rawCover, ctx.baseUrl) : null;
+          const title = decodeHtmlEntities(imgMatch?.[1] || url.split('/').pop()?.replace(/-/g, ' ') || '');
+          results.push({
+            id: url.split('/').pop() || url,
+            title,
+            url,
+            coverUrl: cleanCover,
+            sourceId: ctx.sourceId,
+            sourceName: ctx.name,
+            lang: ctx.lang,
+            baseUrl: ctx.baseUrl,
+          });
+        }
+        if (results.length === 0) {
+          const linkRegex = /href="(https:\/\/eternalmangas\.org\/series\/([a-z0-9-]+))"/gi;
+          while ((match = linkRegex.exec(html)) !== null) {
+            const url = match[1];
+            const slug = match[2];
+            if (seen.has(url)) continue;
+            seen.add(url);
+            results.push({
+              id: slug,
+              title: slug.replace(/-/g, ' '),
+              url,
+              coverUrl: null,
+              sourceId: ctx.sourceId,
+              sourceName: ctx.name,
+              lang: ctx.lang,
+              baseUrl: ctx.baseUrl,
+            });
+          }
+        }
+        if (results.length > 0) {
+          return { status: 'ok', results: results.slice(0, 24) };
+        }
+      }
+      return { status: 'empty', results: [] };
+    }
+
+    if (ctx.adapterId === 'mangasin') {
+      let jsonSearchOk = false;
+      let lastParseError: string | undefined;
+      for (const variant of variants) {
+        if (variant.length < 3) continue;
+        const searchRes = await fetchWithRealisticRetryDirect(
+          `${ctx.baseUrl}/search?q=${encodeURIComponent(variant)}`,
+          ctx.baseUrl,
+          ctx.headers,
+          10000,
+          {
+            Accept: 'application/json, text/javascript, */*; q=0.01',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+        );
+        const text = searchRes.text;
+        if (looksLikeChallenge(searchRes.status, text)) {
+          return {
+            status: 'cloudflare',
+            results: [],
+            requiresHeaders: true,
+            error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${searchRes.status}).`,
+          };
+        }
+        const parsed = parseJsonSearchArray(text, ctx);
+        if (searchRes.ok && parsed.validJson) {
+          jsonSearchOk = true;
+        }
+        if (parsed.parseError) {
+          lastParseError = parsed.parseError;
+        }
+        if (parsed.results.length > 0) {
+          return { status: 'ok', results: parsed.results.slice(0, 24) };
+        }
+      }
+
+      if (jsonSearchOk) {
+        return { status: 'empty', results: [] };
+      }
+
+      const flRes = await fetchWithRealisticRetryDirect(
+        `${ctx.baseUrl}/filterList?page=1&sortBy=name&asc=true&alpha=${encodeURIComponent(q)}`,
+        ctx.baseUrl,
+        ctx.headers,
+        10000,
+      );
+      const flHtml = flRes.text;
+      if (looksLikeChallenge(flRes.status, flHtml)) {
+        if (lastParseError) {
+          return {
+            status: 'parse',
+            results: [],
+            error: `Error de esquema JSON en ${ctx.name}: ${lastParseError}`,
+          };
+        }
+        return {
+          status: 'cloudflare',
+          results: [],
+          requiresHeaders: true,
+          error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${flRes.status}).`,
+        };
+      }
+      const flResults: SourceMangaResult[] = [];
+      const seen = new Set<string>();
+      const cardRegex = /<a[^>]+href="(https?:\/\/[^"]+\/manga\/([^"/?#]+))"[^>]*>([\s\S]*?)<\/a>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = cardRegex.exec(flHtml)) !== null) {
+        if (seen.has(m[1])) continue;
+        seen.add(m[1]);
+        const img = extractImageAttr(m[3]);
+        const title = stripTags(m[3]) || m[2].replace(/-/g, ' ');
+        if (scoreTitleMatch(q, title) < 20) continue;
+        flResults.push({
+          id: m[2],
+          title,
+          url: m[1],
+          coverUrl: img ? decodeObfuscatedImageUrl(img, ctx.baseUrl) : null,
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+        });
+      }
+      flResults.sort((a, b) => scoreTitleMatch(q, b.title) - scoreTitleMatch(q, a.title));
+      if (flResults.length > 0) {
+        return { status: 'ok', results: flResults.slice(0, 24) };
+      }
+      if (lastParseError) {
+        return {
+          status: 'parse',
+          results: [],
+          error: `Error de estructura JSON en ${ctx.name}: ${lastParseError}`,
+        };
+      }
+      return { status: 'empty', results: [] };
+    }
+
+    if (ctx.adapterId === 'anzmanga') {
+      const res = await fetchWithRealisticRetryDirect(
+        `${ctx.baseUrl}/search?query=${encodeURIComponent(q)}`,
+        ctx.baseUrl,
+        ctx.headers,
+        10000,
+        { Accept: 'application/json, */*' },
+      );
+      const text = res.text;
+      if (looksLikeChallenge(res.status, text)) {
+        return {
+          status: 'cloudflare',
+          results: [],
+          requiresHeaders: true,
+          error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${res.status}).`,
+        };
+      }
+      const parsed = parseJsonSearchArray(text, ctx);
+      if (parsed.results.length > 0) {
+        return { status: 'ok', results: parsed.results.slice(0, 24) };
+      }
+      const flRes = await fetchWithRealisticRetryDirect(
+        `${ctx.baseUrl}/filterList?page=1&sortBy=name&asc=true&alpha=${encodeURIComponent(q)}`,
+        ctx.baseUrl,
+        ctx.headers,
+      );
+      const flHtml = flRes.text;
+      if (looksLikeChallenge(flRes.status, flHtml)) {
+        return {
+          status: 'cloudflare',
+          results: [],
+          requiresHeaders: true,
+          error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${flRes.status}).`,
+        };
+      }
+      const results: SourceMangaResult[] = [];
+      const cardRegex = /<a[^>]+href="(https?:\/\/[^"]+\/manga\/([^"/?#]+))"[^>]*>([\s\S]*?)<\/a>/gi;
+      const seen = new Set<string>();
+      let m: RegExpExecArray | null;
+      while ((m = cardRegex.exec(flHtml)) !== null) {
+        if (seen.has(m[1])) continue;
+        seen.add(m[1]);
+        const img = extractImageAttr(m[3]);
+        const title = stripTags(m[3]) || m[2].replace(/-/g, ' ');
+        results.push({
+          id: m[2],
+          title,
+          url: m[1],
+          coverUrl: img ? toAbsoluteUrl(img, ctx.baseUrl) : null,
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+        });
+      }
+      return {
+        status: results.length > 0 ? 'ok' : 'empty',
+        results: results.slice(0, 24),
+      };
+    }
+
+    if (ctx.adapterId === 'visormanga') {
+      const res = await fetchWithRealisticRetryDirect(
+        `${ctx.baseUrl}/biblioteca?search=${encodeURIComponent(q)}`,
+        ctx.baseUrl,
+        ctx.headers,
+      );
+      const html = res.text;
+      if (looksLikeChallenge(res.status, html)) {
+        return {
+          status: 'cloudflare',
+          results: [],
+          requiresHeaders: true,
+          error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${res.status}).`,
+        };
+      }
+      const results: SourceMangaResult[] = [];
+      const seen = new Set<string>();
+      const regex =
+        /<a[^>]+href="(https:\/\/visormanga\.com\/manga\/([^"/?#]+))"[^>]*title="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = regex.exec(html)) !== null) {
+        if (seen.has(m[1])) continue;
+        seen.add(m[1]);
+        const img = extractImageAttr(m[4]);
+        results.push({
+          id: m[2],
+          title: decodeHtmlEntities(m[3] || m[2].replace(/-/g, ' ')),
+          url: m[1],
+          coverUrl: img ? toAbsoluteUrl(img, ctx.baseUrl) : null,
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+        });
+      }
+      return {
+        status: results.length > 0 ? 'ok' : 'empty',
+        results: results.slice(0, 24),
+      };
+    }
+
+    if (ctx.adapterId === 'mangapill') {
+      for (const variant of variants) {
+        const res = await fetchWithRealisticRetryDirect(
+          `${ctx.baseUrl}/search?q=${encodeURIComponent(variant)}`,
+          ctx.baseUrl,
+          ctx.headers,
+        );
+        const html = res.text;
+        if (looksLikeChallenge(res.status, html)) {
+          return {
+            status: 'cloudflare',
+            results: [],
+            requiresHeaders: true,
+            error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${res.status}).`,
+          };
+        }
+        const results: SourceMangaResult[] = [];
+        const cardRegex = /<a[^>]+href="(\/manga\/(\d+\/[^"]+))"[^>]*>([\s\S]*?)<\/a>/gi;
+        const seen = new Set<string>();
+        let m: RegExpExecArray | null;
+        while ((m = cardRegex.exec(html)) !== null) {
+          const pathUrl = m[1];
+          const fullUrl = toAbsoluteUrl(pathUrl, ctx.baseUrl);
+          if (seen.has(fullUrl)) continue;
+          const inner = m[3];
+          const img = extractImageAttr(inner);
+          const alt = inner.match(/alt="([^"]+)"/i)?.[1];
+          const slugTitle = pathUrl.split('/').pop()?.replace(/-/g, ' ') || 'Manga';
+          const title = decodeHtmlEntities(alt || stripTags(inner) || slugTitle);
+          if (!img && !alt && title.length < 2) continue;
+          seen.add(fullUrl);
+          results.push({
+            id: m[2],
+            title,
+            url: fullUrl,
+            coverUrl: img ? toAbsoluteUrl(img, ctx.baseUrl) : null,
+            sourceId: ctx.sourceId,
+            sourceName: ctx.name,
+            lang: ctx.lang,
+            baseUrl: ctx.baseUrl,
+          });
+        }
+        if (results.length > 0) {
+          return { status: 'ok', results: results.slice(0, 24) };
+        }
+      }
+      return { status: 'empty', results: [] };
+    }
+
+    if (ctx.adapterId === 'weebcentral') {
+      for (const variant of variants) {
+        const searchUrl = `${ctx.baseUrl}/search/data?text=${encodeURIComponent(variant)}&sort=Best+Match&order=Descending&display_mode=Full+Display`;
+        const res = await fetchWithRealisticRetryDirect(searchUrl, ctx.baseUrl, ctx.headers);
+        const html = res.text;
+        if (looksLikeChallenge(res.status, html)) {
+          return {
+            status: 'cloudflare',
+            results: [],
+            requiresHeaders: true,
+            error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${res.status}).`,
+          };
+        }
+        const results: SourceMangaResult[] = [];
+        const seen = new Set<string>();
+        const artRegex = /<article[^>]*>([\s\S]*?)<\/article>/gi;
+        let m: RegExpExecArray | null;
+        while ((m = artRegex.exec(html)) !== null) {
+          const block = m[1];
+          const href = block.match(/href="(https:\/\/weebcentral\.com\/series\/([^"/?#]+)\/[^"]+)"/i)?.[1];
+          if (!href || seen.has(href)) continue;
+          seen.add(href);
+          const img = extractImageAttr(block);
+          const alt = block.match(/alt="([^"]+)"/i)?.[1]?.replace(/\s+cover$/i, '');
+          const slugTitle = href.split('/').pop()?.replace(/-/g, ' ') || '';
+          results.push({
+            id: href.split('/')[4] || href,
+            title: decodeHtmlEntities(alt || slugTitle),
+            url: href,
+            coverUrl: img ? toAbsoluteUrl(img, ctx.baseUrl) : null,
+            sourceId: ctx.sourceId,
+            sourceName: ctx.name,
+            lang: ctx.lang,
+            baseUrl: ctx.baseUrl,
+          });
+        }
+        if (results.length > 0) {
+          return { status: 'ok', results: results.slice(0, 24) };
+        }
+      }
+      return { status: 'empty', results: [] };
+    }
+
+    // Generic CMS / Keiyoushi baseUrl scraper (JSON autocomplete, WP-Madara, MangaThemesia, myMangaReaderCMS, LectorTMO clones)
+    const primaryQ = variants[0] || q;
+    const candidateSearchUrls = [
+      `${ctx.baseUrl}/?s=${encodeURIComponent(primaryQ)}&post_type=wp-manga`,
+      `${ctx.baseUrl}/search?q=${encodeURIComponent(primaryQ)}`,
+      `${ctx.baseUrl}/library?title=${encodeURIComponent(primaryQ)}`,
+      `${ctx.baseUrl}/search?query=${encodeURIComponent(primaryQ)}`,
+      `${ctx.baseUrl}/manga/?title=${encodeURIComponent(primaryQ)}`,
+    ].slice(0, maxVariants >= 2 ? 4 : 2);
+
+    let blockedStatus: number | null = null;
+    let firstNetworkErr: unknown = null;
+    let lastParseErr: string | undefined;
+
+    for (const candidateUrl of candidateSearchUrls) {
+      let res: NativeTextResponse;
+      try {
+        res = await fetchWithRealisticRetryDirect(candidateUrl, ctx.baseUrl, ctx.headers, 5500);
+      } catch (err) {
+        if (!firstNetworkErr) firstNetworkErr = err;
+        if (isDnsError(err)) break;
+        continue;
+      }
+      const body = res.text;
+      if (looksLikeChallenge(res.status, body)) {
+        blockedStatus = res.status;
+        continue;
+      }
+      if (!res.ok) continue;
+
+      const jsonParsed = parseJsonSearchArray(body, ctx);
+      if (jsonParsed.parseError) lastParseErr = jsonParsed.parseError;
+      if (jsonParsed.results.length > 0) {
+        return { status: 'ok', results: jsonParsed.results.slice(0, 20) };
+      }
+
+      // Collect & merge anchors by normalized URL so WP-Madara thumb + heading links combine cleanly
+      const byUrl = new Map<string, { title: string; coverUrl: string | null }>();
+      const linkRegex =
+        /<a[^>]+href="([^"]*\/(?:manga|series|comic|comics|manhwa|obra|title|leer|library|ver)\/[^"#?]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = linkRegex.exec(body)) !== null) {
+        const abs = toAbsoluteUrl(m[1], ctx.baseUrl).replace(/\/+$/, '');
+        if (
+          !abs ||
+          abs.includes('/chapter') ||
+          abs.includes('/capitulo') ||
+          abs.includes('/genre') ||
+          abs.includes('/genero') ||
+          abs.includes('/tag/')
+        ) {
+          continue;
+        }
+        const inner = m[2];
+        const attrTitle = m[0].match(/\btitle="([^"]+)"/i)?.[1];
+        const imgAlt = inner.match(/\balt="([^"]+)"/i)?.[1];
+        const textTitle = stripTags(inner);
+        const candidateTitle = decodeHtmlEntities(attrTitle || textTitle || imgAlt || '');
+        const img = extractImageAttr(inner);
+        const cleanCover = img ? decodeObfuscatedImageUrl(img, ctx.baseUrl) : null;
+
+        const existing = byUrl.get(abs);
+        if (!existing) {
+          byUrl.set(abs, { title: candidateTitle, coverUrl: cleanCover });
+        } else {
+          if (!existing.coverUrl && cleanCover) existing.coverUrl = cleanCover;
+          if (
+            candidateTitle.length > existing.title.length ||
+            scoreTitleMatch(primaryQ, candidateTitle) > scoreTitleMatch(primaryQ, existing.title)
+          ) {
+            existing.title = candidateTitle;
+          }
+        }
+      }
+
+      const results: SourceMangaResult[] = [];
+      for (const [abs, info] of byUrl.entries()) {
+        const fallbackSlug = abs.split('/').filter(Boolean).pop()?.replace(/-/g, ' ') || '';
+        const title = info.title.length >= 2 ? info.title : decodeHtmlEntities(fallbackSlug);
+        if (title.length < 2) continue;
+        if (scoreTitleMatch(primaryQ, title) < 20) continue;
+        results.push({
+          id: abs.split('/').filter(Boolean).pop() || abs,
+          title,
+          url: abs,
+          coverUrl: info.coverUrl,
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+        });
+      }
+
+      if (results.length > 0) {
+        results.sort((a, b) => scoreTitleMatch(primaryQ, b.title) - scoreTitleMatch(primaryQ, a.title));
+        return { status: 'ok', results: results.slice(0, 20) };
+      }
+    }
+
+    if (blockedStatus != null) {
+      return {
+        status: 'cloudflare',
+        results: [],
+        requiresHeaders: true,
+        error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${blockedStatus}). Configura Cookie/User-Agent en Cabeceras.`,
+      };
+    }
+
+    if (lastParseErr) {
+      return {
+        status: 'parse',
+        results: [],
+        error: `Error de estructura JSON en ${ctx.name}: ${lastParseErr}`,
+      };
+    }
+
+    if (firstNetworkErr) {
+      return {
+        ...classifyNetworkOrParseError(firstNetworkErr, ctx.name, ctx.baseUrl),
+        results: [],
+      };
+    }
+
+    return { status: 'empty', results: [] };
+  } catch (err) {
+    return {
+      ...classifyNetworkOrParseError(err, ctx.name, ctx.baseUrl),
+      results: [],
+    };
+  }
+}
+
+async function withHardTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () => T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(onTimeout()), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function searchSourceDirect(params: {
+  sourceId: string;
+  sourceName?: string;
+  lang?: string;
+  baseUrl?: string;
+  query: string;
+  alternativeTitles?: string[];
+  customHeaders?: SourceCustomHeaders;
+}): Promise<{
+  sourceId: string;
+  sourceName: string;
+  lang: string;
+  baseUrl: string;
+  status: GlobalSourceSearchStatus;
+  results: SourceMangaResult[];
+  matchedQuery?: string;
+  testedQueries?: string[];
+  requiresHeaders?: boolean;
+  error?: string;
+}> {
+  const ctx = resolveAdapterContext(
+    params.sourceId,
+    params.baseUrl,
+    params.customHeaders,
+    params.sourceName,
+    params.lang,
+  );
+  const q = params.query.trim();
+  const titleBatch = buildTitleBatch(q, params.alternativeTitles);
+  if (titleBatch.length === 0) {
+    return {
+      sourceId: ctx.sourceId,
+      sourceName: ctx.name,
+      lang: ctx.lang,
+      baseUrl: ctx.baseUrl,
+      status: 'empty',
+      results: [],
+      testedQueries: [],
+    };
+  }
+
+  const langLower = ctx.lang.toLowerCase();
+  const isLatinSite = langLower.startsWith('es') || langLower.startsWith('en');
+  const orderedBatch = isLatinSite
+    ? [
+        ...titleBatch.filter((t) => /[a-zA-Z]/.test(t)),
+        ...titleBatch.filter((t) => !/[a-zA-Z]/.test(t)),
+      ]
+    : titleBatch;
+
+  type SearchOut = {
+    sourceId: string;
+    sourceName: string;
+    lang: string;
+    baseUrl: string;
+    status: GlobalSourceSearchStatus;
+    results: SourceMangaResult[];
+    matchedQuery?: string;
+    testedQueries: string[];
+    requiresHeaders?: boolean;
+    error?: string;
+  };
+
+  const runSearchLoop = async (): Promise<SearchOut> => {
+    const testedQueries: string[] = [];
+    let bestFailure: SingleSearchOutcome | null = null;
+    let cloudflareHits = 0;
+
+    for (let i = 0; i < orderedBatch.length; i += 1) {
+      const candidateQ = orderedBatch[i];
+      if (i > 0 && ctx.adapterId === 'mangasin') {
+        await new Promise((r) => setTimeout(r, 220));
+      }
+      testedQueries.push(candidateQ);
+      const maxVars = i === 0 ? (ctx.adapterId === 'mangasin' ? 2 : 3) : 1;
+      const outcome = await runSingleTitleSearch(ctx, candidateQ, maxVars);
+      if (outcome.status === 'ok' && outcome.results.length > 0) {
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+          status: 'ok',
+          results: outcome.results,
+          matchedQuery: candidateQ,
+          testedQueries,
+        };
+      }
+      if (!bestFailure || bestFailure.status === 'empty') {
+        bestFailure = outcome;
+      }
+      if (outcome.status === 'dns') {
+        bestFailure = outcome;
+        break;
+      }
+      if (outcome.status === 'cloudflare') {
+        cloudflareHits += 1;
+        bestFailure = outcome;
+        if (cloudflareHits >= 1) break;
+      }
+    }
+
+    return {
+      sourceId: ctx.sourceId,
+      sourceName: ctx.name,
+      lang: ctx.lang,
+      baseUrl: ctx.baseUrl,
+      status: bestFailure?.status ?? 'empty',
+      results: [],
+      testedQueries,
+      requiresHeaders: bestFailure?.requiresHeaders,
+      error: bestFailure?.error,
+    };
+  };
+
+  return withHardTimeout<SearchOut>(runSearchLoop(), 11000, () => ({
+    sourceId: ctx.sourceId,
+    sourceName: ctx.name,
+    lang: ctx.lang,
+    baseUrl: ctx.baseUrl,
+    status: 'error',
+    results: [],
+    testedQueries: orderedBatch,
+    error: `Tiempo agotado (11s) al consultar ${ctx.name}.`,
+  }));
+}
+
+export async function globalSearchSourcesDirect(params: {
+  query: string;
+  alternativeTitles?: string[];
+  sources: CatalogSourceItem[];
+  sourceHeaders?: Record<string, SourceCustomHeaders>;
+  concurrency?: number;
+}): Promise<GlobalSourceSearchResponse> {
+  const cleanQuery = params.query.trim();
+  const titleBatch = buildTitleBatch(cleanQuery, params.alternativeTitles);
+  if (titleBatch.length === 0 || !Array.isArray(params.sources) || params.sources.length === 0) {
+    return { query: cleanQuery, testedQueries: titleBatch, groups: [], totalResults: 0 };
+  }
+
+  const ordered = [...params.sources].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+  const poolSize = Math.min(4, Math.max(1, params.concurrency ?? 4), ordered.length);
+  const groups: GlobalSourceSearchGroup[] = new Array(ordered.length);
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < ordered.length) {
+      const idx = cursor++;
+      const src = ordered[idx];
+      const started = Date.now();
+      const customHeaders = params.sourceHeaders?.[src.id];
+
+      const searchOut = await withHardTimeout(
+        searchSourceDirect({
+          sourceId: src.id,
+          sourceName: src.name,
+          lang: src.lang,
+          baseUrl: src.baseUrl,
+          query: cleanQuery,
+          alternativeTitles: params.alternativeTitles,
+          customHeaders,
+        }),
+        18000,
+        () => ({
+          sourceId: src.id,
+          sourceName: src.name,
+          lang: src.lang,
+          baseUrl: src.baseUrl,
+          status: 'error' as GlobalSourceSearchStatus,
+          results: [] as SourceMangaResult[],
+          testedQueries: titleBatch,
+          error: `Tiempo agotado al consultar ${src.name}.`,
+        }),
+      );
+
+      groups[idx] = {
+        sourceId: src.id,
+        sourceName: src.name || searchOut.sourceName,
+        lang: src.lang || searchOut.lang,
+        baseUrl: src.baseUrl || searchOut.baseUrl,
+        iconUrl: src.iconUrl ?? null,
+        status: searchOut.status,
+        results: searchOut.results.map((r) => ({ ...r, sourceId: src.id, sourceName: src.name })),
+        matchedQuery: searchOut.matchedQuery,
+        testedQueries: searchOut.testedQueries,
+        requiresHeaders: searchOut.requiresHeaders,
+        error: searchOut.error,
+        durationMs: Date.now() - started,
+      };
+    }
+  }
+
+  await Promise.all(Array.from({ length: poolSize }, () => worker()));
+  const validGroups = groups.filter(Boolean);
+  const totalResults = validGroups.reduce((acc, g) => acc + g.results.length, 0);
+
+  return {
+    query: cleanQuery,
+    testedQueries: titleBatch,
+    groups: validGroups,
+    totalResults,
+  };
+}
+
+export async function fetchSourceChaptersDirect(params: {
+  sourceId: string;
+  baseUrl?: string;
+  seriesTitle: string;
+  alternativeTitles?: string[];
+  mangaUrl?: string;
+  customHeaders?: SourceCustomHeaders;
+}): Promise<{
+  sourceId: string;
+  sourceName: string;
+  baseUrl: string;
+  matchedManga: SourceMangaResult | null;
+  chapters: ChapterInfo[];
+  requiresHeaders?: boolean;
+  error?: string;
+}> {
+  const ctx = resolveAdapterContext(params.sourceId, params.baseUrl, params.customHeaders);
+
+  try {
+    let targetMangaUrl = params.mangaUrl;
+    let matchedManga: SourceMangaResult | null = null;
+
+    if (!targetMangaUrl) {
+      const latinAlts = (params.alternativeTitles ?? []).filter((t) => /[a-zA-Z]/.test(t));
+      const otherAlts = (params.alternativeTitles ?? []).filter((t) => !/[a-zA-Z]/.test(t));
+      const queries = Array.from(new Set([params.seriesTitle, ...latinAlts, ...otherAlts].filter(Boolean))).slice(0, 5);
+      let best: { item: SourceMangaResult; score: number } | null = null;
+
+      for (const q of queries) {
+        const searchRes = await searchSourceDirect({
+          sourceId: ctx.sourceId,
+          baseUrl: ctx.baseUrl,
+          query: q,
+          customHeaders: ctx.headers,
+        });
+        if (searchRes.requiresHeaders && searchRes.results.length === 0) {
+          return {
+            sourceId: ctx.sourceId,
+            sourceName: ctx.name,
+            baseUrl: ctx.baseUrl,
+            matchedManga: null,
+            chapters: [],
+            requiresHeaders: true,
+            error: searchRes.error,
+          };
+        }
+        for (const item of searchRes.results) {
+          const sc = Math.max(scoreTitleMatch(params.seriesTitle, item.title), scoreTitleMatch(q, item.title));
+          if (!best || sc > best.score) {
+            best = { item, score: sc };
+          }
+        }
+        if (best && best.score >= 70) break;
+      }
+
+      if (!best || best.score < 20) {
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+          matchedManga: null,
+          chapters: [],
+          error: `No se encontró "${params.seriesTitle}" automáticamente en ${ctx.name}. Usa el buscador manual de fuente.`,
+        };
+      }
+      matchedManga = best.item;
+      targetMangaUrl = best.item.url;
+    }
+
+    if (ctx.adapterId === 'mangadex') {
+      const uuidMatch = targetMangaUrl.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+      const mangaUuid = uuidMatch?.[1] || matchedManga?.id;
+      if (!mangaUuid) {
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+          matchedManga,
+          chapters: [],
+          error: 'No se pudo resolver el UUID de MangaDex.',
+        };
+      }
+      const feedUrl =
+        `https://api.mangadex.org/manga/${encodeURIComponent(mangaUuid)}/feed` +
+        `?limit=500&order[chapter]=desc&includes[]=scanlation_group&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica&contentRating[]=pornographic`;
+      const res = await fetchMangaDexApiDirect(feedUrl, ctx.headers, 12000);
+      const text = res.text;
+      if (looksLikeChallenge(res.status, text)) {
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+          matchedManga,
+          chapters: [],
+          requiresHeaders: true,
+          error: `MangaDex respondió HTTP ${res.status}.`,
+        };
+      }
+      type MdFeedEntry = {
+        id: string;
+        attributes?: {
+          chapter?: string | null;
+          volume?: string | null;
+          title?: string | null;
+          translatedLanguage?: string | null;
+          publishAt?: string | null;
+          readableAt?: string | null;
+          pages?: number;
+        };
+        relationships?: Array<{ type?: string; attributes?: { name?: string } }>;
+      };
+      const json = JSON.parse(text) as {
+        total?: number;
+        data?: MdFeedEntry[];
+      };
+
+      const feedMap = new Map<string, MdFeedEntry>();
+      for (const item of json.data ?? []) {
+        if (item?.id) feedMap.set(item.id, item);
+      }
+
+      if ((json.total ?? 0) > 500) {
+        try {
+          const esRes = await fetchMangaDexApiDirect(
+            `https://api.mangadex.org/manga/${encodeURIComponent(mangaUuid)}/feed` +
+              `?limit=500&translatedLanguage[]=es&translatedLanguage[]=es-la&order[chapter]=desc&includes[]=scanlation_group` +
+              `&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica&contentRating[]=pornographic`,
+            ctx.headers,
+            8000,
+          );
+          if (esRes.ok) {
+            const esJson = JSON.parse(esRes.text) as { data?: MdFeedEntry[] };
+            for (const item of esJson.data ?? []) {
+              if (item?.id) feedMap.set(item.id, item);
+            }
+          }
+        } catch {
+          // Optional extra Spanish page fetch
+        }
+      }
+
+      const chapters: ChapterInfo[] = Array.from(feedMap.values())
+        .filter((ch) => Boolean(ch?.id) && (ch.attributes?.pages ?? 1) > 0)
+        .map((ch) => {
+          const attr = ch.attributes ?? {};
+          const chNumStr = attr.chapter || '0';
+          const num = parseChapterNumber(chNumStr);
+          const groupName =
+            ch.relationships?.find((r) => r.type === 'scanlation_group')?.attributes?.name || 'MangaDex';
+          const chLang = (attr.translatedLanguage || 'en').toLowerCase();
+          const titleSuffix = attr.title ? ` · ${attr.title}` : '';
+          return {
+            id: ch.id,
+            number: num,
+            title: `Cap. ${chNumStr}${titleSuffix} [${chLang.toUpperCase()}]`,
+            url: `https://mangadex.org/chapter/${ch.id}`,
+            date: (attr.readableAt || attr.publishAt || '').slice(0, 10) || 'Disponible',
+            group: groupName,
+            lang: chLang,
+            sourceId: ctx.sourceId,
+            sourceName: ctx.name,
+            baseUrl: ctx.baseUrl,
+          };
+        });
+      chapters.sort((a, b) => {
+        if (b.number !== a.number) return b.number - a.number;
+        const aEs = a.lang?.startsWith('es') ? 1 : 0;
+        const bEs = b.lang?.startsWith('es') ? 1 : 0;
+        return bEs - aEs;
+      });
+      return {
+        sourceId: ctx.sourceId,
+        sourceName: ctx.name,
+        baseUrl: ctx.baseUrl,
+        matchedManga,
+        chapters,
+        error: chapters.length === 0 ? 'MangaDex no devolvió capítulos alojados directamente para esta serie.' : undefined,
+      };
+    }
+
+    if (ctx.adapterId === 'weebcentral') {
+      const idMatch = targetMangaUrl.match(/\/series\/([^/?#]+)/);
+      const seriesSlugId = idMatch?.[1];
+      const listUrl = seriesSlugId ? `${ctx.baseUrl}/series/${seriesSlugId}/full-chapter-list` : targetMangaUrl;
+      const res = await fetchWithRealisticRetryDirect(listUrl, ctx.baseUrl, ctx.headers);
+      const html = res.text;
+      if (looksLikeChallenge(res.status, html)) {
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+          matchedManga,
+          chapters: [],
+          requiresHeaders: true,
+          error: `WeebCentral respondió HTTP ${res.status}.`,
+        };
+      }
+      const chapters: ChapterInfo[] = [];
+      const seen = new Set<string>();
+      const chRegex =
+        /<a[^>]+href="((?:https:\/\/weebcentral\.com)?\/chapters\/([^"/?#]+))"[^>]*>([\s\S]*?)<\/a>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = chRegex.exec(html)) !== null) {
+        const chUrl = toAbsoluteUrl(m[1], ctx.baseUrl);
+        if (seen.has(chUrl)) continue;
+        seen.add(chUrl);
+        const text = stripTags(m[3]);
+        const titleClean = text.replace(/\b\d{4}-\d{2}-\d{2}T[\d:.Z]+/g, '').trim() || `Chapter ${chapters.length + 1}`;
+        const num = parseChapterNumber(titleClean);
+        const dateMatch = text.match(/(\d{4}-\d{2}-\d{2})/);
+        chapters.push({
+          id: m[2],
+          number: num,
+          title: titleClean,
+          url: chUrl,
+          date: dateMatch?.[1] || 'Reciente',
+          group: 'WeebCentral',
+          lang: 'en',
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+        });
+      }
+      return { sourceId: ctx.sourceId, sourceName: ctx.name, baseUrl: ctx.baseUrl, matchedManga, chapters };
+    }
+
+    const res = await fetchWithRealisticRetryDirect(targetMangaUrl, ctx.baseUrl, ctx.headers, 12000);
+    const html = res.text;
+    if (looksLikeChallenge(res.status, html)) {
+      return {
+        sourceId: ctx.sourceId,
+        sourceName: ctx.name,
+        baseUrl: ctx.baseUrl,
+        matchedManga,
+        chapters: [],
+        requiresHeaders: true,
+        error: `${ctx.name} respondió HTTP ${res.status} al cargar capítulos. Configura Cookie/Referer en Fuentes.`,
+      };
+    }
+
+    const chapters: ChapterInfo[] = [];
+    const seen = new Set<string>();
+
+    if (ctx.adapterId === 'mangasin') {
+      const usaMatch = html.match(/(?:const|var|let)\s+UsaPoncho\s*=\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*;/);
+      if (usaMatch?.[1]) {
+        const rawLiteral = usaMatch[1];
+        let encryptedStr = rawLiteral;
+        try {
+          encryptedStr = JSON.parse(
+            rawLiteral.startsWith("'") ? `"${rawLiteral.slice(1, -1).replace(/"/g, '\\"')}"` : rawLiteral,
+          );
+        } catch {
+          encryptedStr = rawLiteral.slice(1, -1);
+        }
+
+        let key = await fetchMangasInKeyDirect(ctx.baseUrl, ctx.headers, false);
+        let decodedItems: Awaited<ReturnType<typeof decryptMangasInPayloadDirect>> = [];
+        if (key) {
+          try {
+            decodedItems = await decryptMangasInPayloadDirect(encryptedStr, key);
+          } catch {
+            key = await fetchMangasInKeyDirect(ctx.baseUrl, ctx.headers, true);
+            if (key) {
+              try {
+                decodedItems = await decryptMangasInPayloadDirect(encryptedStr, key);
+              } catch {
+                decodedItems = [];
+              }
+            }
+          }
+        }
+
+        const cleanBaseSeries = targetMangaUrl.replace(/\/+$/, '');
+        for (const item of decodedItems) {
+          const slug = String(item.slug ?? item.number ?? item.id ?? '').trim();
+          if (!slug) continue;
+          const chUrl = `${cleanBaseSeries}/${slug}`;
+          if (seen.has(chUrl)) continue;
+          seen.add(chUrl);
+          const rawNum = item.number != null ? String(item.number) : slug;
+          const num = parseChapterNumber(rawNum);
+          const subName = typeof item.name === 'string' ? item.name.trim() : '';
+          const title = subName ? `Cap. ${rawNum} · ${subName}` : `Capítulo ${rawNum}`;
+          chapters.push({
+            id: String(item.id ?? slug),
+            number: num,
+            title,
+            url: chUrl,
+            date: item.created_at ? String(item.created_at).slice(0, 10) : 'Disponible',
+            group: 'Mangas.in',
+            lang: 'es',
+            sourceId: ctx.sourceId,
+            sourceName: ctx.name,
+            baseUrl: ctx.baseUrl,
+          });
+        }
+      }
+
+      if (chapters.length === 0) {
+        const seriesPath = new URL(targetMangaUrl).pathname.replace(/\/+$/, '');
+        const escapedPath = seriesPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const chRegex = new RegExp(`href="(https?:\\/\\/[^"]*${escapedPath}\\/([^"?#]+))"`, 'gi');
+        let m: RegExpExecArray | null;
+        while ((m = chRegex.exec(html)) !== null) {
+          const chUrl = m[1];
+          const seg = m[2];
+          if (seen.has(chUrl) || seg.includes('cover')) continue;
+          seen.add(chUrl);
+          const num = parseChapterNumber(seg);
+          chapters.push({
+            id: seg,
+            number: num,
+            title: `Capítulo ${num || seg}`,
+            url: chUrl,
+            date: 'Disponible',
+            group: 'Mangas.in',
+            lang: 'es',
+            sourceId: ctx.sourceId,
+            sourceName: ctx.name,
+            baseUrl: ctx.baseUrl,
+          });
+        }
+      }
+      chapters.sort((a, b) => b.number - a.number);
+    } else if (ctx.adapterId === 'eternalmangas') {
+      const seriesPath = new URL(targetMangaUrl).pathname.replace(/\/+$/, '');
+      const chRegex = new RegExp(
+        `href="(https:\\/\\/eternalmangas\\.org${seriesPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\/([^"?#]+))"`,
+        'gi',
+      );
+      let m: RegExpExecArray | null;
+      while ((m = chRegex.exec(html)) !== null) {
+        const chUrl = m[1];
+        const seg = m[2];
+        if (seen.has(chUrl)) continue;
+        seen.add(chUrl);
+        const num = parseChapterNumber(decodeURIComponent(seg));
+        chapters.push({
+          id: seg,
+          number: num,
+          title: `Capítulo ${num || decodeURIComponent(seg)}`,
+          url: chUrl,
+          date: 'Disponible',
+          group: 'EternalMangas',
+          lang: 'es',
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+        });
+      }
+      chapters.sort((a, b) => b.number - a.number);
+    } else if (ctx.adapterId === 'anzmanga') {
+      const seriesPath = new URL(targetMangaUrl).pathname.replace(/\/+$/, '');
+      const chRegex = new RegExp(
+        `href="(https?:\\/\\/[^"]*${seriesPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\/([^"?#]+))"`,
+        'gi',
+      );
+      let m: RegExpExecArray | null;
+      while ((m = chRegex.exec(html)) !== null) {
+        const chUrl = m[1];
+        const seg = m[2];
+        if (seen.has(chUrl) || seg.includes('cover')) continue;
+        seen.add(chUrl);
+        const num = parseChapterNumber(seg);
+        chapters.push({
+          id: seg,
+          number: num,
+          title: `Capítulo ${num || seg}`,
+          url: chUrl,
+          date: 'Disponible',
+          group: 'AnzManga',
+          lang: 'es',
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+        });
+      }
+      chapters.sort((a, b) => b.number - a.number);
+    } else if (ctx.adapterId === 'visormanga') {
+      const chRegex = /href="(https:\/\/visormanga\.com\/leer\/([^"?#]+))"/gi;
+      let m: RegExpExecArray | null;
+      while ((m = chRegex.exec(html)) !== null) {
+        const chUrl = m[1];
+        const seg = m[2];
+        if (seen.has(chUrl)) continue;
+        seen.add(chUrl);
+        const numMatch = seg.match(/-(\d+(?:\.\d+)?)$/);
+        const num = numMatch ? Number.parseFloat(numMatch[1]) : parseChapterNumber(seg);
+        chapters.push({
+          id: seg,
+          number: num,
+          title: `Capítulo ${num || seg}`,
+          url: chUrl,
+          date: 'Disponible',
+          group: 'VisorManga',
+          lang: 'es',
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+        });
+      }
+      chapters.sort((a, b) => b.number - a.number);
+    } else if (ctx.adapterId === 'mangapill') {
+      const chRegex = /<a[^>]+href="(\/chapters\/([^"?#]+))"[^>]*>([\s\S]*?)<\/a>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = chRegex.exec(html)) !== null) {
+        const chUrl = toAbsoluteUrl(m[1], ctx.baseUrl);
+        if (seen.has(chUrl)) continue;
+        seen.add(chUrl);
+        const label = stripTags(m[3]) || m[2];
+        const num = parseChapterNumber(label);
+        chapters.push({
+          id: m[2],
+          number: num,
+          title: label,
+          url: chUrl,
+          date: 'Disponible',
+          group: 'MangaPill',
+          lang: 'en',
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+        });
+      }
+    } else {
+      const extractGenericChaptersFromHtml = (sourceHtml: string) => {
+        const seriesPath = new URL(targetMangaUrl!).pathname.replace(/\/+$/, '');
+        const escapedPath = seriesPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const pathChRegex = new RegExp(
+          `href="((?:https?:\\/\\/[^"]*)?${escapedPath}\\/([^"?#]+))"[^>]*>([\\s\\S]*?)<\\/a>`,
+          'gi',
+        );
+        let m: RegExpExecArray | null;
+        while ((m = pathChRegex.exec(sourceHtml)) !== null) {
+          const chUrl = toAbsoluteUrl(m[1], ctx.baseUrl);
+          const seg = m[2];
+          if (seen.has(chUrl) || chUrl.replace(/\/+$/, '') === targetMangaUrl!.replace(/\/+$/, '') || seg.includes('cover')) {
+            continue;
+          }
+          seen.add(chUrl);
+          const label = stripTags(m[3]) || `Capítulo ${parseChapterNumber(seg) || seg}`;
+          const num = parseChapterNumber(label) || parseChapterNumber(seg);
+          chapters.push({
+            id: seg,
+            number: num,
+            title: label.slice(0, 80),
+            url: chUrl,
+            date: 'Disponible',
+            group: ctx.name,
+            lang: ctx.lang,
+            sourceId: ctx.sourceId,
+            sourceName: ctx.name,
+            baseUrl: ctx.baseUrl,
+          });
+        }
+
+        if (chapters.length === 0) {
+          const chRegex =
+            /<a[^>]+href="([^"]*(?:chapter|capitulo|cap|leer|read|\/c\d|\/view_uploads)[^"#]*)"[^>]*>([\s\S]*?)<\/a>/gi;
+          while ((m = chRegex.exec(sourceHtml)) !== null) {
+            const chUrl = toAbsoluteUrl(m[1], ctx.baseUrl);
+            if (seen.has(chUrl) || chUrl.replace(/\/+$/, '') === targetMangaUrl!.replace(/\/+$/, '')) continue;
+            seen.add(chUrl);
+            const label = stripTags(m[2]) || chUrl.split('/').filter(Boolean).pop() || 'Capítulo';
+            const num = parseChapterNumber(label) || parseChapterNumber(chUrl);
+            chapters.push({
+              id: chUrl,
+              number: num,
+              title: label.slice(0, 80),
+              url: chUrl,
+              date: 'Disponible',
+              group: ctx.name,
+              lang: ctx.lang,
+              sourceId: ctx.sourceId,
+              sourceName: ctx.name,
+              baseUrl: ctx.baseUrl,
+            });
+          }
+        }
+      };
+
+      extractGenericChaptersFromHtml(html);
+
+      // WP-Madara v2 AJAX chapters fallback
+      if (chapters.length === 0) {
+        try {
+          const ajaxUrl = `${targetMangaUrl.replace(/\/+$/, '')}/ajax/chapters/`;
+          const ajaxRes = await fetchWithRealisticRetryDirect(
+            ajaxUrl,
+            ctx.baseUrl,
+            ctx.headers,
+            8000,
+            { 'X-Requested-With': 'XMLHttpRequest', Referer: targetMangaUrl },
+            'POST',
+          );
+          if (ajaxRes.ok && ajaxRes.text && !looksLikeChallenge(ajaxRes.status, ajaxRes.text)) {
+            extractGenericChaptersFromHtml(ajaxRes.text);
+          }
+        } catch {
+          // Optional WP-Madara fallback
+        }
+      }
+
+      chapters.sort((a, b) => b.number - a.number);
+    }
+
+    return {
+      sourceId: ctx.sourceId,
+      sourceName: ctx.name,
+      baseUrl: ctx.baseUrl,
+      matchedManga,
+      chapters,
+      error:
+        chapters.length === 0
+          ? `La serie se encontró en ${ctx.name}, pero no se detectaron capítulos públicos.`
+          : undefined,
+    };
+  } catch (err) {
+    return {
+      sourceId: ctx.sourceId,
+      sourceName: ctx.name,
+      baseUrl: ctx.baseUrl,
+      matchedManga: null,
+      chapters: [],
+      error: `Error al listar capítulos de ${ctx.name}: ${err instanceof Error ? err.message : 'error de red'}`,
+    };
+  }
+}
+
+export async function fetchReaderPagesDirect(params: {
+  sourceId: string;
+  chapterUrl?: string;
+  seriesId?: number;
+  chapter?: number;
+  baseUrl?: string;
+  customHeaders?: SourceCustomHeaders;
+}): Promise<ReaderPagesResult> {
+  const ctx = resolveAdapterContext(params.sourceId, params.baseUrl, params.customHeaders);
+
+  if (!params.chapterUrl || !params.chapterUrl.startsWith('http')) {
+    return {
+      pages: [],
+      sourceId: ctx.sourceId,
+      sourceName: ctx.name,
+      baseUrl: ctx.baseUrl,
+      error: 'Este capítulo no tiene URL de fuente real. Selecciona una fuente en Fuentes.',
+    };
+  }
+
+  try {
+    if (ctx.adapterId === 'mangadex') {
+      const uuidMatch = params.chapterUrl.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+      const chapterUuid = uuidMatch?.[1];
+      if (!chapterUuid) {
+        return {
+          pages: [],
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+          error: 'UUID de capítulo de MangaDex inválido.',
+        };
+      }
+      const atHomeRes = await fetchMangaDexApiDirect(
+        `https://api.mangadex.org/at-home/server/${encodeURIComponent(chapterUuid)}`,
+        ctx.headers,
+        14000,
+      );
+      const bodyText = atHomeRes.text;
+      if (!atHomeRes.ok || looksLikeChallenge(atHomeRes.status, bodyText)) {
+        return {
+          pages: [],
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+          requiresHeaders: atHomeRes.status === 403 || atHomeRes.status === 429,
+          error: `MangaDex At-Home respondió HTTP ${atHomeRes.status}.`,
+        };
+      }
+      const json = JSON.parse(bodyText) as {
+        baseUrl?: string;
+        chapter?: { hash?: string; data?: string[]; dataSaver?: string[] };
+      };
+      const baseHost = (json.baseUrl || '').replace(/\/+$/, '');
+      const hash = json.chapter?.hash || '';
+      const files =
+        json.chapter?.data && json.chapter.data.length > 0
+          ? json.chapter.data.map((f) => `${baseHost}/data/${hash}/${f}`)
+          : (json.chapter?.dataSaver ?? []).map((f) => `${baseHost}/data-saver/${hash}/${f}`);
+      if (!baseHost || !hash || files.length === 0) {
+        return {
+          pages: [],
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+          error: 'El capítulo de MangaDex no tiene páginas disponibles o es un enlace externo.',
+        };
+      }
+      return {
+        pages: files,
+        sourceId: ctx.sourceId,
+        sourceName: ctx.name,
+        baseUrl: ctx.baseUrl,
+        isFallback: false,
+      };
+    }
+
+    let targetUrl = params.chapterUrl;
+    if (ctx.adapterId === 'weebcentral' && !targetUrl.includes('/images')) {
+      targetUrl = `${targetUrl.replace(/\/+$/, '')}/images?is_prev=False&current_page=1&reading_style=long_strip`;
+    }
+
+    const res = await fetchWithRealisticRetryDirect(targetUrl, ctx.baseUrl, ctx.headers, 14000);
+    const html = res.text;
+    if (looksLikeChallenge(res.status, html)) {
+      return {
+        pages: [],
+        sourceId: ctx.sourceId,
+        sourceName: ctx.name,
+        baseUrl: ctx.baseUrl,
+        requiresHeaders: true,
+        error: `${ctx.name} bloqueó la carga del capítulo (HTTP ${res.status}). Configura Referer/User-Agent/Cookie en Fuentes.`,
+      };
+    }
+
+    const rawImages: string[] = [];
+    const seen = new Set<string>();
+    const addImg = (u?: string) => {
+      if (!u) return;
+      const abs = decodeObfuscatedImageUrl(u, ctx.baseUrl);
+      if (!abs.startsWith('http')) return;
+      const lower = abs.toLowerCase();
+      if (
+        lower.includes('favicon') ||
+        lower.includes('loading.gif') ||
+        lower.includes('logo') ||
+        lower.includes('avatar') ||
+        lower.includes('img_404') ||
+        lower.includes('chapter-badge') ||
+        (lower.includes('/cover') && !lower.includes('chapter'))
+      ) {
+        return;
+      }
+      if (!seen.has(abs)) {
+        seen.add(abs);
+        rawImages.push(abs);
+      }
+    };
+
+    if (ctx.adapterId === 'mangasin') {
+      const allStart = html.indexOf('id="all"');
+      const allEnd = allStart > -1 ? html.indexOf('id="ppp"', allStart) : -1;
+      const scope =
+        allStart > -1 ? html.slice(allStart, allEnd > allStart ? allEnd : allStart + 65000) : html;
+      const imgTagRegex = /<img[^>]+>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = imgTagRegex.exec(scope)) !== null) {
+        const tag = m[0];
+        if (!tag.includes('img-responsive') && allStart === -1) continue;
+        addImg(extractImageAttr(tag));
+      }
+    } else if (ctx.adapterId === 'eternalmangas') {
+      const imgTagRegex = /<img[^>]+class="[^"]*em-reader-img[^"]*"[^>]*>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = imgTagRegex.exec(html)) !== null) {
+        addImg(extractImageAttr(m[0]));
+      }
+      if (rawImages.length === 0) {
+        const fallbackRegex =
+          /https:\/\/storage\.eternalmangas\.org\/upload\/series\/[^"'\s<>]+\.(?:webp|jpg|jpeg|png)/gi;
+        while ((m = fallbackRegex.exec(html)) !== null) {
+          addImg(m[0]);
+        }
+      }
+    } else if (ctx.adapterId === 'anzmanga') {
+      const containerMatch = html.match(/<div[^>]+id="all"[^>]*>([\s\S]*?)<\/div>\s*<div/i);
+      const scope = containerMatch?.[1] || html;
+      const imgRegex = /<img[^>]+>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = imgRegex.exec(scope)) !== null) {
+        const u = extractImageAttr(m[0]);
+        if (
+          u &&
+          (u.includes('blogger.googleusercontent.com') || u.includes('/manga/') || u.includes('/uploads/'))
+        ) {
+          addImg(u);
+        }
+      }
+    } else if (ctx.adapterId === 'mangapill') {
+      const imgRegex = /<img[^>]+class="[^"]*js-page[^"]*"[^>]*>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = imgRegex.exec(html)) !== null) {
+        addImg(extractImageAttr(m[0]));
+      }
+      if (rawImages.length === 0) {
+        const cdnRegex = /https:\/\/cdn\.[^"'\s<>]+\/file\/mangap\/[^"'\s<>]+/gi;
+        while ((m = cdnRegex.exec(html)) !== null) addImg(m[0]);
+      }
+    } else if (ctx.adapterId === 'weebcentral') {
+      const imgRegex = /<img[^>]+>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = imgRegex.exec(html)) !== null) {
+        addImg(extractImageAttr(m[0]));
+      }
+    } else {
+      const readerTagRegex = /<img[^>]+>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = readerTagRegex.exec(html)) !== null) {
+        const fullTag = m[0];
+        const url = extractImageAttr(fullTag);
+        if (!url) continue;
+        const hasReaderHint =
+          fullTag.includes('wp-manga-chapter-img') ||
+          fullTag.includes('img-responsive') ||
+          fullTag.includes('chapter') ||
+          fullTag.includes('viewer-image') ||
+          url.includes('/content/') ||
+          url.includes('/chapter') ||
+          url.includes('/wp-content/uploads/') ||
+          url.includes('aHR0');
+        if (hasReaderHint && !url.includes('thumb')) {
+          addImg(url);
+        }
+      }
+    }
+
+    if (rawImages.length === 0) {
+      return {
+        pages: [],
+        sourceId: ctx.sourceId,
+        sourceName: ctx.name,
+        baseUrl: ctx.baseUrl,
+        error: `No se encontraron imágenes de páginas en ${ctx.name} (puede usar visor protegido o requerir otra fuente).`,
+      };
+    }
+
+    return {
+      pages: rawImages,
+      sourceId: ctx.sourceId,
+      sourceName: ctx.name,
+      baseUrl: ctx.baseUrl,
+      isFallback: false,
+    };
+  } catch (err) {
+    return {
+      pages: [],
+      sourceId: ctx.sourceId,
+      sourceName: ctx.name,
+      baseUrl: ctx.baseUrl,
+      error: `Error al obtener páginas desde ${ctx.name}: ${err instanceof Error ? err.message : 'red no disponible'}`,
+    };
+  }
+}

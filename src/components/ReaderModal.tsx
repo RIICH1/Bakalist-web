@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { fetchReaderPages } from '../api';
+import { fetchNativeImageObjectUrl, isNativeRuntime } from '../nativeHttp';
 import type { SourceCustomHeaders } from '../types';
 
 export function ReaderModal({
@@ -45,6 +46,26 @@ export function ReaderModal({
   const [marked, setMarked] = useState(false);
   const [failedPages, setFailedPages] = useState<Record<number, boolean>>({});
   const [pageRetries, setPageRetries] = useState<Record<number, number>>({});
+  const [nativeImageFallbacks, setNativeImageFallbacks] = useState<Record<number, string>>({});
+  const attemptedNativeRef = useRef<Record<number, boolean>>({});
+  const blobUrlsRef = useRef<string[]>([]);
+
+  const revokeBlobUrls = useCallback(() => {
+    for (const u of blobUrlsRef.current) {
+      try {
+        URL.revokeObjectURL(u);
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    blobUrlsRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      revokeBlobUrls();
+    };
+  }, [revokeBlobUrls]);
 
   const loadPages = useCallback(async () => {
     setLoading(true);
@@ -52,6 +73,9 @@ export function ReaderModal({
     setRequiresHeaders(false);
     setFailedPages({});
     setPageRetries({});
+    setNativeImageFallbacks({});
+    attemptedNativeRef.current = {};
+    revokeBlobUrls();
     setCurrentPage(0);
     try {
       const res = await fetchReaderPages({
@@ -69,20 +93,46 @@ export function ReaderModal({
     } finally {
       setLoading(false);
     }
-  }, [seriesId, chapter, sourceId, sourceName, chapterUrl, baseUrl, customHeaders]);
+  }, [seriesId, chapter, sourceId, sourceName, chapterUrl, baseUrl, customHeaders, revokeBlobUrls]);
 
   useEffect(() => {
     loadPages();
   }, [loadPages]);
 
   function getPageSrc(rawSrc: string, idx: number): string {
+    if (nativeImageFallbacks[idx]) return nativeImageFallbacks[idx];
     const attempt = pageRetries[idx] ?? 0;
     if (attempt === 0) return rawSrc;
     const sep = rawSrc.includes('?') ? '&' : '?';
     return `${rawSrc}${sep}_r=${attempt}`;
   }
 
+  async function handlePageError(rawSrc: string, idx: number) {
+    if (isNativeRuntime() && !attemptedNativeRef.current[idx] && rawSrc.startsWith('http')) {
+      attemptedNativeRef.current[idx] = true;
+      const nativeHeaders: Record<string, string> = {};
+      const ref = customHeaders?.referer?.trim() || (baseUrl ? `${baseUrl.replace(/\/+$/, '')}/` : '');
+      if (ref) nativeHeaders.Referer = ref;
+      if (customHeaders?.userAgent?.trim()) nativeHeaders['User-Agent'] = customHeaders.userAgent.trim();
+      if (customHeaders?.cookie?.trim()) nativeHeaders.Cookie = customHeaders.cookie.trim();
+      const objUrl = await fetchNativeImageObjectUrl(rawSrc, nativeHeaders);
+      if (objUrl) {
+        blobUrlsRef.current.push(objUrl);
+        setNativeImageFallbacks((prev) => ({ ...prev, [idx]: objUrl }));
+        return;
+      }
+    }
+    setFailedPages((prev) => ({ ...prev, [idx]: true }));
+  }
+
   function retrySinglePage(idx: number) {
+    attemptedNativeRef.current[idx] = false;
+    setNativeImageFallbacks((prev) => {
+      if (!prev[idx]) return prev;
+      const next = { ...prev };
+      delete next[idx];
+      return next;
+    });
     setFailedPages((prev) => ({ ...prev, [idx]: false }));
     setPageRetries((prev) => ({ ...prev, [idx]: (prev[idx] ?? 0) + 1 }));
   }
@@ -183,7 +233,8 @@ export function ReaderModal({
                     src={getPageSrc(rawSrc, idx)}
                     alt={`Página ${idx + 1}`}
                     loading={idx < 3 ? 'eager' : 'lazy'}
-                    onError={() => setFailedPages((prev) => ({ ...prev, [idx]: true }))}
+                    referrerPolicy="no-referrer"
+                    onError={() => void handlePageError(rawSrc, idx)}
                     className="mx-auto block w-full"
                   />
                 )}
@@ -211,7 +262,8 @@ export function ReaderModal({
               <img
                 src={getPageSrc(pages[currentPage], currentPage)}
                 alt={`Página ${currentPage + 1}`}
-                onError={() => setFailedPages((prev) => ({ ...prev, [currentPage]: true }))}
+                referrerPolicy="no-referrer"
+                onError={() => void handlePageError(pages[currentPage], currentPage)}
                 className="max-h-[78vh] w-auto rounded-lg object-contain"
               />
             )}

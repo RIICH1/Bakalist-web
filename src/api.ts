@@ -19,6 +19,12 @@ import {
 import { HttpStatusError, isNativeRuntime, requestJson } from './nativeHttp';
 import { getOriginFlag } from './origin';
 import { extractMuAvatarUrl } from './sensitive';
+import {
+  fetchReaderPagesDirect,
+  fetchSourceChaptersDirect,
+  globalSearchSourcesDirect,
+  searchSourceDirect,
+} from './sourcesClient';
 import type {
   AccountSettings,
   CatalogSourceItem,
@@ -916,9 +922,14 @@ export function hydrateCatalogIcons(items: CatalogSourceItem[]): CatalogSourceIt
     if (cached && cached.startsWith('data:')) {
       return { ...item, iconUrl: cached };
     }
+    const rawIcon = item.iconUrl;
+    if (!rawIcon) return item;
+    if (isCapacitorNative() && (rawIcon.startsWith('/api/image-proxy?') || rawIcon.startsWith('/api/cover?'))) {
+      return { ...item, iconUrl: unwrapProxyImageUrl(rawIcon) || null };
+    }
     return {
       ...item,
-      iconUrl: item.iconUrl ? resolveApiUrl(item.iconUrl) : item.iconUrl,
+      iconUrl: resolveApiUrl(rawIcon),
     };
   });
 }
@@ -931,7 +942,11 @@ export async function cacheExtensionIcon(sourceId: string, iconUrl: string | nul
     writeExtIconCache(cache);
     return iconUrl;
   }
-  const resolved = resolveApiUrl(iconUrl);
+  const resolved =
+    isCapacitorNative() && (iconUrl.startsWith('/api/image-proxy?') || iconUrl.startsWith('/api/cover?'))
+      ? unwrapProxyImageUrl(iconUrl) || ''
+      : resolveApiUrl(iconUrl);
+  if (!resolved) return null;
   try {
     const res = await fetch(resolved);
     if (!res.ok) return null;
@@ -1021,6 +1036,13 @@ export async function searchInSource(params: {
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
   }
+  if (isCapacitorNative()) {
+    const directRes = await searchSourceDirect(payload);
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    return directRes;
+  }
   const res = await apiFetch<{
     sourceId: string;
     sourceName: string;
@@ -1052,6 +1074,14 @@ export async function searchGlobalInSources(params: {
   sources: CatalogSourceItem[];
   sourceHeaders?: Record<string, SourceCustomHeaders>;
 }): Promise<GlobalSourceSearchResponse> {
+  if (isCapacitorNative()) {
+    return globalSearchSourcesDirect({
+      query: params.query,
+      alternativeTitles: params.alternativeTitles,
+      sources: params.sources,
+      sourceHeaders: params.sourceHeaders,
+    });
+  }
   return apiFetch<GlobalSourceSearchResponse>('/api/sources/global-search', {
     method: 'POST',
     body: {
@@ -1094,6 +1124,16 @@ export async function fetchSourceChapters(params: {
   customHeaders?: SourceCustomHeaders;
 }): Promise<SourceChaptersResponse> {
   try {
+    if (isCapacitorNative()) {
+      return await fetchSourceChaptersDirect({
+        sourceId: params.sourceId,
+        baseUrl: params.baseUrl,
+        seriesTitle: params.seriesTitle,
+        alternativeTitles: params.alternativeTitles,
+        mangaUrl: params.mangaUrl,
+        customHeaders: params.customHeaders,
+      });
+    }
     const res = await apiFetch<SourceChaptersResponse>('/api/sources/chapters', {
       method: 'POST',
       body: {
@@ -1135,6 +1175,16 @@ export async function fetchReaderPages(params: {
   customHeaders?: SourceCustomHeaders;
 }): Promise<ReaderPagesResult> {
   try {
+    if (isCapacitorNative()) {
+      return await fetchReaderPagesDirect({
+        sourceId: params.sourceId,
+        chapterUrl: params.chapterUrl,
+        seriesId: params.seriesId,
+        chapter: params.chapter,
+        baseUrl: params.baseUrl,
+        customHeaders: params.customHeaders,
+      });
+    }
     const res = await apiFetch<ReaderPagesResult>('/api/sources/pages', {
       method: 'POST',
       body: {
