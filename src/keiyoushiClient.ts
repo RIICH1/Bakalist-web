@@ -1,4 +1,9 @@
 import { Directory, Filesystem } from '@capacitor/filesystem';
+import {
+  cleanExtensionAppLabel,
+  getNativeInstalledExtensions,
+  type NativeDetectedExtension,
+} from './extensionDetector';
 import { HttpStatusError, isNativeRuntime, requestBytes } from './nativeHttp';
 import { classifySensitiveLabel } from './sensitive';
 import type { CatalogSourceItem } from './types';
@@ -715,9 +720,42 @@ function synthesizeFromApkFilename(filename: string): CatalogSourceItem | null {
   };
 }
 
+function synthesizeFromNativeExtension(ext: NativeDetectedExtension): CatalogSourceItem {
+  const displayName = cleanExtensionAppLabel(ext.appName, ext.sourceName);
+  const matched =
+    matchDedicatedSource(ext.packageName) ||
+    matchDedicatedSource(ext.sourceName) ||
+    matchDedicatedSource(displayName);
+
+  const cleanSourceSlug = ext.sourceName
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '');
+  const guessedHost = cleanSourceSlug.includes('_')
+    ? cleanSourceSlug.replace(/_/g, '.')
+    : `${cleanSourceSlug || 'source'}.org`;
+  const baseUrl = matched?.baseUrl || `https://${guessedHost}`;
+
+  return {
+    id: matched?.id ?? ext.packageName.toLowerCase(),
+    name: displayName,
+    pkg: ext.packageName,
+    lang: (ext.sourceLang || 'all').toLowerCase(),
+    baseUrl,
+    iconUrl: ext.icon,
+    version: ext.versionName || undefined,
+    nsfw: ext.isNsfw ? '18+' : 'SFW',
+    repoOrigin: 'APK instalado en dispositivo',
+    adapterSupported: true,
+    adapterKind: matched ? 'dedicated' : 'generic',
+    note: matched?.note || `Paquete Android: ${ext.packageName}`,
+  };
+}
+
 export interface DetectedExtensionsResult {
   items: CatalogSourceItem[];
   fromStorageCount: number;
+  deviceDetectedCount: number;
+  deviceInstalledPkgs: string[];
 }
 
 export async function detectCachedAndInstalledExtensions(params: {
@@ -727,6 +765,7 @@ export async function detectCachedAndInstalledExtensions(params: {
   preferredSourceId?: string;
   allowSensitive: boolean;
   includeCatalogCacheFallback?: boolean;
+  forceRefreshNative?: boolean;
 }): Promise<DetectedExtensionsResult> {
   const activeIds = new Set(params.activeInstalled.map((s) => s.id.toLowerCase()));
   const activePkgs = new Set(
@@ -734,16 +773,29 @@ export async function detectCachedAndInstalledExtensions(params: {
   );
 
   const catalogById = new Map<string, CatalogSourceItem>();
-  const catalogByPkg = new Map<string, CatalogSourceItem>();
+  const catalogByPkg = new Map<string, CatalogSourceItem[]>();
+  const catalogByName = new Map<string, CatalogSourceItem>();
 
   const registerCatalog = (list: CatalogSourceItem[]) => {
     for (const item of list) {
       if (!item?.id) continue;
-      if (!catalogById.has(item.id.toLowerCase())) {
-        catalogById.set(item.id.toLowerCase(), item);
+      const idKey = item.id.toLowerCase();
+      if (!catalogById.has(idKey)) {
+        catalogById.set(idKey, item);
       }
-      if (item.pkg && !catalogByPkg.has(item.pkg.toLowerCase())) {
-        catalogByPkg.set(item.pkg.toLowerCase(), item);
+      if (item.pkg) {
+        const pkgKey = item.pkg.toLowerCase();
+        const arr = catalogByPkg.get(pkgKey) ?? [];
+        if (!arr.some((x) => x.id.toLowerCase() === idKey)) {
+          arr.push(item);
+          catalogByPkg.set(pkgKey, arr);
+        }
+      }
+      if (item.name) {
+        const nameKey = item.name.trim().toLowerCase();
+        if (nameKey && !catalogByName.has(nameKey)) {
+          catalogByName.set(nameKey, item);
+        }
       }
     }
   };
@@ -765,6 +817,48 @@ export async function detectCachedAndInstalledExtensions(params: {
     }
   };
 
+  // 0. Real Android PackageManager scan (Tachiyomi / Mihon / Keiyoushi APKs installed on device)
+  const nativeExtensions = await getNativeInstalledExtensions(Boolean(params.forceRefreshNative));
+  const deviceInstalledPkgs: string[] = [];
+
+  for (const ext of nativeExtensions) {
+    if (!params.allowSensitive && ext.isNsfw) continue;
+    deviceInstalledPkgs.push(ext.packageName.toLowerCase());
+    const pkgLower = ext.packageName.toLowerCase();
+    const displayName = cleanExtensionAppLabel(ext.appName, ext.sourceName);
+    const catalogMatches = catalogByPkg.get(pkgLower);
+
+    if (catalogMatches && catalogMatches.length > 0) {
+      for (const catItem of catalogMatches) {
+        addCandidate({
+          ...catItem,
+          name: catItem.name || displayName,
+          pkg: ext.packageName,
+          lang: catItem.lang || ext.sourceLang || 'all',
+          version: ext.versionName || catItem.version,
+          iconUrl: ext.icon || catItem.iconUrl || null,
+          nsfw: ext.isNsfw ? '18+' : catItem.nsfw || 'SFW',
+          repoOrigin: 'APK instalado en dispositivo',
+        });
+      }
+    } else {
+      const nameMatch = catalogByName.get(displayName.toLowerCase());
+      if (nameMatch) {
+        addCandidate({
+          ...nameMatch,
+          pkg: ext.packageName,
+          lang: nameMatch.lang || ext.sourceLang || 'all',
+          version: ext.versionName || nameMatch.version,
+          iconUrl: ext.icon || nameMatch.iconUrl || null,
+          nsfw: ext.isNsfw ? '18+' : nameMatch.nsfw || 'SFW',
+          repoOrigin: 'APK instalado en dispositivo',
+        });
+      } else {
+        addCandidate(synthesizeFromNativeExtension(ext));
+      }
+    }
+  }
+
   // 1. Extensions previously cached/downloaded in persistent app history
   for (const known of readKnownCachedExtensions()) {
     const resolved = catalogById.get(known.id.toLowerCase()) || known;
@@ -785,7 +879,8 @@ export async function detectCachedAndInstalledExtensions(params: {
     referencedIds.add(params.preferredSourceId);
   }
   for (const refId of referencedIds) {
-    const match = catalogById.get(refId.toLowerCase()) || catalogByPkg.get(refId.toLowerCase());
+    const match =
+      catalogById.get(refId.toLowerCase()) || catalogByPkg.get(refId.toLowerCase())?.[0];
     if (match) {
       addCandidate({
         ...match,
@@ -798,7 +893,7 @@ export async function detectCachedAndInstalledExtensions(params: {
   for (const legacy of readLegacyCachedExtensions()) {
     const match =
       (legacy.id && catalogById.get(legacy.id.toLowerCase())) ||
-      (legacy.pkg && catalogByPkg.get(legacy.pkg.toLowerCase()));
+      (legacy.pkg && catalogByPkg.get(legacy.pkg.toLowerCase())?.[0]);
     if (match) {
       addCandidate(match);
     } else if (legacy.id && legacy.name && legacy.baseUrl) {
@@ -823,9 +918,9 @@ export async function detectCachedAndInstalledExtensions(params: {
   for (const filename of apkFiles) {
     const lowerFile = filename.toLowerCase();
     let matched: CatalogSourceItem | undefined;
-    for (const [pkg, item] of catalogByPkg.entries()) {
-      if (pkg && lowerFile.includes(pkg)) {
-        matched = item;
+    for (const [pkg, items] of catalogByPkg.entries()) {
+      if (pkg && lowerFile.includes(pkg) && items[0]) {
+        matched = items[0];
         break;
       }
     }
@@ -857,5 +952,10 @@ export async function detectCachedAndInstalledExtensions(params: {
   }
 
   const items = Array.from(detectedMap.values()).sort((a, b) => a.name.localeCompare(b.name));
-  return { items, fromStorageCount };
+  return {
+    items,
+    fromStorageCount,
+    deviceDetectedCount: deviceInstalledPkgs.length,
+    deviceInstalledPkgs,
+  };
 }

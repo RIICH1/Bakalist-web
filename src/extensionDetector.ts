@@ -1,0 +1,151 @@
+import { registerPlugin } from '@capacitor/core';
+import { isNativeRuntime } from './nativeHttp';
+
+export interface NativeDetectedExtension {
+  packageName: string;
+  appName: string;
+  versionName: string;
+  versionCode: number;
+  icon: string | null;
+  sourceLang: string;
+  sourceName: string;
+  isNsfw: boolean;
+  isInstalled: boolean;
+}
+
+interface ExtensionDetectorPlugin {
+  getInstalledExtensions(): Promise<{ extensions?: NativeDetectedExtension[] }>;
+}
+
+const ExtensionDetector = registerPlugin<ExtensionDetectorPlugin>('ExtensionDetector');
+
+const NATIVE_SCAN_CACHE_KEY = 'bakalist_native_ext_scan_v1';
+const NATIVE_SCAN_TTL_MS = 5 * 60 * 1000;
+
+let memoryCache: { fetchedAt: number; items: NativeDetectedExtension[] } | null = null;
+let inflightPromise: Promise<NativeDetectedExtension[]> | null = null;
+
+function sanitizeDetectedItem(raw: unknown): NativeDetectedExtension | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const packageName = typeof obj.packageName === 'string' ? obj.packageName.trim() : '';
+  if (!packageName) return null;
+
+  const appName =
+    typeof obj.appName === 'string' && obj.appName.trim() ? obj.appName.trim() : packageName;
+  const versionName = typeof obj.versionName === 'string' ? obj.versionName.trim() : '';
+  const versionCode = typeof obj.versionCode === 'number' && Number.isFinite(obj.versionCode) ? obj.versionCode : 0;
+  const icon = typeof obj.icon === 'string' && obj.icon.startsWith('data:image/') ? obj.icon : null;
+  const sourceLang =
+    typeof obj.sourceLang === 'string' && obj.sourceLang.trim()
+      ? obj.sourceLang.trim().toLowerCase()
+      : 'all';
+  const sourceName =
+    typeof obj.sourceName === 'string' && obj.sourceName.trim()
+      ? obj.sourceName.trim()
+      : packageName.split('.').pop() || appName;
+
+  return {
+    packageName,
+    appName,
+    versionName,
+    versionCode,
+    icon,
+    sourceLang,
+    sourceName,
+    isNsfw: Boolean(obj.isNsfw),
+    isInstalled: obj.isInstalled !== false,
+  };
+}
+
+function readLocalScanCache(): NativeDetectedExtension[] | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(NATIVE_SCAN_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { fetchedAt?: number; items?: unknown[] };
+    if (
+      typeof parsed?.fetchedAt !== 'number' ||
+      Date.now() - parsed.fetchedAt >= NATIVE_SCAN_TTL_MS ||
+      !Array.isArray(parsed.items)
+    ) {
+      return null;
+    }
+    return parsed.items.map(sanitizeDetectedItem).filter((x): x is NativeDetectedExtension => x !== null);
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalScanCache(items: NativeDetectedExtension[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    // Strip heavy base64 icons if needed so localStorage never overflows
+    const lightweight = items.map((item) => ({
+      ...item,
+      icon: item.icon && item.icon.length <= 16_000 ? item.icon : null,
+    }));
+    localStorage.setItem(
+      NATIVE_SCAN_CACHE_KEY,
+      JSON.stringify({ fetchedAt: Date.now(), items: lightweight }),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function cleanExtensionAppLabel(appName: string, fallbackSourceName: string): string {
+  const cleaned = appName
+    .replace(/^(?:Tachiyomi|Mihon|Keiyoushi|Aniyomi)\s*:\s*/i, '')
+    .trim();
+  if (cleaned) return cleaned;
+  return fallbackSourceName
+    .replace(/[-_]+/g, ' ')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+export async function getNativeInstalledExtensions(
+  forceRefresh = false,
+): Promise<NativeDetectedExtension[]> {
+  if (!isNativeRuntime()) return [];
+
+  if (!forceRefresh && memoryCache && Date.now() - memoryCache.fetchedAt < NATIVE_SCAN_TTL_MS) {
+    return memoryCache.items;
+  }
+
+  if (!forceRefresh && !memoryCache) {
+    const stored = readLocalScanCache();
+    if (stored) {
+      memoryCache = { fetchedAt: Date.now(), items: stored };
+      return stored;
+    }
+  }
+
+  if (inflightPromise && !forceRefresh) {
+    return inflightPromise;
+  }
+
+  const run = async (): Promise<NativeDetectedExtension[]> => {
+    try {
+      const res = await ExtensionDetector.getInstalledExtensions();
+      const rawList = Array.isArray(res?.extensions) ? res.extensions : [];
+      const parsed = rawList
+        .map(sanitizeDetectedItem)
+        .filter((x): x is NativeDetectedExtension => x !== null);
+
+      memoryCache = { fetchedAt: Date.now(), items: parsed };
+      writeLocalScanCache(parsed);
+      return parsed;
+    } catch {
+      return memoryCache?.items ?? [];
+    } finally {
+      if (inflightPromise === currentPromise) {
+        inflightPromise = null;
+      }
+    }
+  };
+
+  const currentPromise = run();
+  inflightPromise = currentPromise;
+  return currentPromise;
+}

@@ -70,6 +70,10 @@ export function SourcesManagerModal({
   const [headerDraft, setHeaderDraft] = useState<SourceCustomHeaders>({});
 
   const [detectedPending, setDetectedPending] = useState<CatalogSourceItem[]>([]);
+  const [deviceDetectedCount, setDeviceDetectedCount] = useState(0);
+  const [deviceInstalledPkgs, setDeviceInstalledPkgs] = useState<Set<string>>(new Set());
+  const [installedFilter, setInstalledFilter] = useState('');
+  const [installedLang, setInstalledLang] = useState<'Todos' | 'Español' | 'English'>('Todos');
   const [detectingExtensions, setDetectingExtensions] = useState(false);
   const [detectFeedback, setDetectFeedback] = useState<string | null>(null);
   const [confirmQueue, setConfirmQueue] = useState<CatalogSourceItem[] | null>(null);
@@ -220,6 +224,8 @@ export function SourcesManagerModal({
     }).then((res) => {
       if (!cancelled) {
         setDetectedPending(res.items);
+        setDeviceDetectedCount(res.deviceDetectedCount);
+        setDeviceInstalledPkgs(new Set(res.deviceInstalledPkgs));
       }
     });
     return () => {
@@ -244,17 +250,33 @@ export function SourcesManagerModal({
         preferredSourceId: settings.preferredSourceId,
         allowSensitive,
         includeCatalogCacheFallback: true,
+        forceRefreshNative: true,
       });
+      setDeviceDetectedCount(res.deviceDetectedCount);
+      setDeviceInstalledPkgs(new Set(res.deviceInstalledPkgs));
       if (res.items.length === 0) {
         setDetectFeedback(
-          'No se detectaron extensiones descargadas o en caché pendientes de agregar.',
+          res.deviceDetectedCount > 0
+            ? `Todas las ${res.deviceDetectedCount} extensiones detectadas en tu dispositivo ya están activas.`
+            : 'No se detectaron extensiones Tachiyomi/Mihon instaladas ni en caché pendientes de agregar.',
         );
       } else {
+        setDetectedPending(res.items);
         openConfirmDialog(res.items, 'detected');
       }
     } finally {
       setDetectingExtensions(false);
     }
+  }
+
+  function handleActivateSingleDetected(item: CatalogSourceItem) {
+    if (!allowSensitive && isSensitiveExtension(item)) return;
+    if (onInstallBatch) {
+      onInstallBatch([item]);
+    } else {
+      onInstall(item);
+    }
+    setDetectedPending((prev) => prev.filter((x) => x.id !== item.id));
   }
 
   function toggleConfirmSelection(id: string) {
@@ -291,6 +313,37 @@ export function SourcesManagerModal({
     setConfirmQueue(null);
     setSelectedConfirmIds(new Set());
   }
+
+  const matchesInstalledFilter = useCallback(
+    (src: CatalogSourceItem) => {
+      if (!allowSensitive && isSensitiveExtension(src)) return false;
+      const langNorm = (src.lang || 'all').toLowerCase();
+      if (installedLang === 'Español' && langNorm !== 'es' && langNorm !== 'all') return false;
+      if (installedLang === 'English' && langNorm !== 'en' && langNorm !== 'all') return false;
+      const q = installedFilter.trim().toLowerCase();
+      if (q) {
+        return (
+          src.name.toLowerCase().includes(q) ||
+          src.lang.toLowerCase().includes(q) ||
+          src.pkg.toLowerCase().includes(q) ||
+          src.baseUrl.toLowerCase().includes(q) ||
+          (src.version || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    },
+    [allowSensitive, installedLang, installedFilter],
+  );
+
+  const filteredInstalledSources = useMemo(
+    () => installedSources.filter(matchesInstalledFilter),
+    [installedSources, matchesInstalledFilter],
+  );
+
+  const filteredDetectedPending = useMemo(
+    () => detectedPending.filter(matchesInstalledFilter),
+    [detectedPending, matchesInstalledFilter],
+  );
 
   const filteredCatalog = useMemo(() => {
     const q = catalogFilter.trim().toLowerCase();
@@ -339,7 +392,9 @@ export function SourcesManagerModal({
             <div>
               <h3 className="text-base font-bold text-white">Extensiones y Fuentes (Mihon)</h3>
               <p className="text-[11px] text-[#8A93A6]">
-                {installedSources.length} instaladas en caché · {catalogTotal || '—'} en catálogo Keiyoushi
+                {installedSources.length} activas
+                {deviceDetectedCount > 0 ? ` · ${deviceDetectedCount} APK en dispositivo` : ''}
+                {` · ${catalogTotal || '—'} en catálogo Keiyoushi`}
               </p>
             </div>
           </div>
@@ -356,7 +411,8 @@ export function SourcesManagerModal({
               activeTab === 'installed' ? 'border-b-2 border-[#2D5BFF] text-white' : 'text-[#8A93A6] hover:text-white'
             }`}
           >
-            Instaladas ({installedSources.length})
+            Instaladas ({installedSources.length}
+            {detectedPending.length > 0 ? ` · +${detectedPending.length}` : ''})
           </button>
           <button
             type="button"
@@ -377,11 +433,11 @@ export function SourcesManagerModal({
                   <p className="font-semibold text-white">
                     {detectedPending.length}{' '}
                     {detectedPending.length === 1
-                      ? 'extensión guardada detectada en caché'
-                      : 'extensiones guardadas detectadas en caché'}
+                      ? 'extensión detectada lista para activar'
+                      : 'extensiones detectadas listas para activar'}
                   </p>
                   <p className="truncate text-[11px] text-[#A3AFC4]">
-                    Revisa y confirma cuáles deseas añadir a tus fuentes activas.
+                    Detectadas desde APKs instalados en tu dispositivo o caché local.
                   </p>
                 </div>
                 <button
@@ -404,7 +460,7 @@ export function SourcesManagerModal({
         {activeTab === 'installed' ? (
           <div className="flex-1 space-y-2.5 overflow-y-auto p-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-[#0B0F1A] px-3 py-2 text-[11px] text-[#8A93A6]">
-              <span>Solo las extensiones instaladas aquí se usan para buscar y leer capítulos.</span>
+              <span>Solo las fuentes activas se usan para buscar y leer capítulos.</span>
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 <button
                   type="button"
@@ -438,12 +494,43 @@ export function SourcesManagerModal({
               </div>
             </div>
 
-            {installedSources.length === 0 ? (
+            {(installedSources.length > 0 || detectedPending.length > 0) && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-3 gap-2">
+                  {(['Todos', 'Español', 'English'] as const).map((langOpt) => (
+                    <button
+                      key={langOpt}
+                      type="button"
+                      onClick={() => setInstalledLang(langOpt)}
+                      className={`rounded-lg py-1.5 font-semibold ${
+                        installedLang === langOpt
+                          ? 'bg-[#2D5BFF] text-white'
+                          : 'bg-[#0B0F1A] text-[#8A93A6]'
+                      }`}
+                    >
+                      {langOpt}
+                    </button>
+                  ))}
+                </div>
+                <div className="relative">
+                  <Search className="absolute top-2 left-2.5 h-3.5 w-3.5 text-[#8A93A6]" />
+                  <input
+                    type="text"
+                    value={installedFilter}
+                    onChange={(e) => setInstalledFilter(e.target.value)}
+                    placeholder="Buscar por nombre, idioma o versión..."
+                    className="w-full rounded-lg border border-white/10 bg-[#0B0F1A] py-1.5 pr-3 pl-8 text-xs text-white"
+                  />
+                </div>
+              </div>
+            )}
+
+            {installedSources.length === 0 && detectedPending.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 bg-[#0B0F1A]/70 px-6 py-12 text-center">
                 <Puzzle className="h-10 w-10 text-[#6EA8FF]/70" />
                 <p className="mt-3 text-sm font-bold text-white">No tienes extensiones instaladas</p>
                 <p className="mt-1 max-w-sm text-xs text-[#8A93A6]">
-                  Explora el catálogo de Keiyoushi e instala solo las fuentes que quieras usar (por ejemplo EternalMangas, AnzManga, MangaPill o WeebCentral).
+                  Explora el catálogo de Keiyoushi o pulsa Detectar instaladas para escanear los APKs de Tachiyomi/Mihon en tu dispositivo.
                 </p>
                 <button
                   type="button"
@@ -454,40 +541,54 @@ export function SourcesManagerModal({
                   Explorar Catálogo Keiyoushi
                 </button>
               </div>
+            ) : filteredInstalledSources.length === 0 && filteredDetectedPending.length === 0 ? (
+              <div className="py-10 text-center text-[#8A93A6]">
+                No hay extensiones instaladas que coincidan con el filtro.
+              </div>
             ) : (
-              installedSources.map((src) => {
-                const isDefault = settings.preferredSourceId === src.id;
-                const hasCustomHeaders = Boolean(
-                  settings.sourceHeaders?.[src.id]?.referer ||
-                    settings.sourceHeaders?.[src.id]?.userAgent ||
-                    settings.sourceHeaders?.[src.id]?.cookie,
-                );
-                return (
-                  <div key={src.id} className="rounded-xl border border-white/[0.06] bg-[#0B0F1A] p-3">
-                    <div className="flex items-center gap-3">
-                      <ExtensionIcon iconUrl={src.iconUrl} name={src.name} sourceId={src.id} size="md" />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-bold text-white">{src.name}</span>
-                          <span className="rounded bg-[#1A2233] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#6EA8FF]">
-                            {src.lang}
-                          </span>
-                          {src.version && (
-                            <span className="rounded bg-[#1A2233] px-1.5 py-0.5 text-[10px] text-[#B8C0D2]">
-                              v{src.version}
+              <>
+                {filteredInstalledSources.map((src) => {
+                  const isDefault = settings.preferredSourceId === src.id;
+                  const isDeviceApk = Boolean(src.pkg && deviceInstalledPkgs.has(src.pkg.toLowerCase()));
+                  const hasCustomHeaders = Boolean(
+                    settings.sourceHeaders?.[src.id]?.referer ||
+                      settings.sourceHeaders?.[src.id]?.userAgent ||
+                      settings.sourceHeaders?.[src.id]?.cookie,
+                  );
+                  return (
+                    <div key={src.id} className="rounded-xl border border-white/[0.06] bg-[#0B0F1A] p-3">
+                      <div className="flex items-center gap-3">
+                        <ExtensionIcon iconUrl={src.iconUrl} name={src.name} sourceId={src.id} size="md" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-white">{src.name}</span>
+                            <span className="rounded bg-[#1A2233] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#6EA8FF]">
+                              {src.lang}
                             </span>
-                          )}
-                          {renderNsfwBadge(src.nsfw)}
-                          {src.adapterKind === 'dedicated' && (
-                            <span className="rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#00D68F]">
-                              Adaptador directo
+                            {src.version && (
+                              <span className="rounded bg-[#1A2233] px-1.5 py-0.5 text-[10px] text-[#B8C0D2]">
+                                v{src.version}
+                              </span>
+                            )}
+                            {renderNsfwBadge(src.nsfw)}
+                            <span className="rounded bg-[#2D5BFF]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#6EA8FF]">
+                              Activa
                             </span>
-                          )}
+                            {isDeviceApk && (
+                              <span className="rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#00D68F]">
+                                APK instalado
+                              </span>
+                            )}
+                            {src.adapterKind === 'dedicated' && (
+                              <span className="rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#00D68F]">
+                                Adaptador directo
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 truncate text-[11px] text-[#8A93A6]">
+                            {src.repoOrigin || 'Keiyoushi'} · {src.baseUrl}
+                          </p>
                         </div>
-                        <p className="mt-0.5 truncate text-[11px] text-[#8A93A6]">
-                          {src.repoOrigin || 'Keiyoushi'} · {src.baseUrl}
-                        </p>
-                      </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         {onTogglePin && (
                           <button
@@ -583,7 +684,65 @@ export function SourcesManagerModal({
                     )}
                   </div>
                 );
-              })
+              })}
+                {filteredDetectedPending.length > 0 && (
+                  <div className="space-y-2 pt-2">
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#8A93A6]">
+                        Instaladas en dispositivo · sin activar ({filteredDetectedPending.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openConfirmDialog(filteredDetectedPending, 'detected')}
+                        className="text-[11px] font-semibold text-[#6EA8FF] hover:underline"
+                      >
+                        Seleccionar varias
+                      </button>
+                    </div>
+                    {filteredDetectedPending.map((src) => {
+                      const isDeviceApk = Boolean(
+                        src.pkg && deviceInstalledPkgs.has(src.pkg.toLowerCase()),
+                      );
+                      return (
+                        <div
+                          key={`pending-${src.id}`}
+                          className="flex items-center gap-3 rounded-xl border border-[#2D5BFF]/25 bg-[#0B0F1A]/90 p-3"
+                        >
+                          <ExtensionIcon iconUrl={src.iconUrl} name={src.name} sourceId={src.id} size="md" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-white">{src.name}</span>
+                              <span className="rounded bg-[#1A2233] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#6EA8FF]">
+                                {src.lang}
+                              </span>
+                              {src.version && (
+                                <span className="rounded bg-[#1A2233] px-1.5 py-0.5 text-[10px] text-[#B8C0D2]">
+                                  v{src.version}
+                                </span>
+                              )}
+                              {renderNsfwBadge(src.nsfw)}
+                              <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#C7D0E0]">
+                                {isDeviceApk ? 'APK instalado · Inactiva' : 'En caché · Inactiva'}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 truncate text-[11px] text-[#8A93A6]">
+                              {src.pkg || src.repoOrigin} · {src.baseUrl}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleActivateSingleDetected(src)}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#2D5BFF] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#1E46D9]"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            Activar
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             )}
           </div>
         ) : (
