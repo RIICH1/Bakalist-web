@@ -61,7 +61,7 @@ export const DEFAULT_SETTINGS: AccountSettings = {
   autoUpdateExtensions: true,
   wifiOnly: true,
   extensionLang: 'Todos',
-  preferredSourceId: 'eternalmangas',
+  favoriteSources: {},
   sourceHeaders: {},
 };
 
@@ -318,14 +318,25 @@ export function loadSettings(): AccountSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return DEFAULT_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<AccountSettings>;
+    const parsed = JSON.parse(raw) as Partial<AccountSettings> & { preferredSourceId?: unknown };
+    const rawParsed = parsed;
+    const cleanFavoriteSources: Record<string, string | null> = {};
+    if (rawParsed.favoriteSources && typeof rawParsed.favoriteSources === 'object') {
+      for (const [k, v] of Object.entries(rawParsed.favoriteSources)) {
+        if (typeof v === 'string' && v.trim()) {
+          cleanFavoriteSources[k] = v.trim();
+        }
+      }
+    }
     const merged: AccountSettings = {
       ...DEFAULT_SETTINGS,
-      ...parsed,
+      ...rawParsed,
+      favoriteSources: cleanFavoriteSources,
       // Fail-closed: never trust client-stored local birthdate or isAdult flag
       birthDate: '',
       isAdult: false,
     };
+    delete (merged as { preferredSourceId?: unknown }).preferredSourceId;
     if (
       !merged.keiyoushiRepoUrl ||
       merged.keiyoushiRepoUrl.endsWith('/index.min.proto') ||
@@ -392,7 +403,13 @@ export function saveRpgState(state: RpgState) {
 
 async function apiFetch<T>(
   path: string,
-  init?: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; headers?: Record<string, string>; body?: unknown; timeoutMs?: number },
+  init?: {
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+    headers?: Record<string, string>;
+    body?: unknown;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  },
 ): Promise<T> {
   const token = getStoredToken();
   const headers: Record<string, string> = {
@@ -408,6 +425,7 @@ async function apiFetch<T>(
     headers,
     body: init?.body,
     timeoutMs: init?.timeoutMs,
+    signal: init?.signal,
   });
 }
 
@@ -1019,6 +1037,7 @@ export async function searchInSource(params: {
   query: string;
   alternativeTitles?: string[];
   customHeaders?: SourceCustomHeaders;
+  mangaId?: string;
   signal?: AbortSignal;
 }): Promise<{
   sourceId: string;
@@ -1037,7 +1056,7 @@ export async function searchInSource(params: {
     throw new DOMException('Aborted', 'AbortError');
   }
   if (isCapacitorNative()) {
-    const directRes = await searchSourceDirect(payload);
+    const directRes = await searchSourceDirect({ ...payload, signal });
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
@@ -1057,7 +1076,8 @@ export async function searchInSource(params: {
   }>('/api/sources/search', {
     method: 'POST',
     body: payload,
-    timeoutMs: 65000,
+    timeoutMs: 85000,
+    signal,
   });
   return {
     ...res,
@@ -1073,6 +1093,7 @@ export async function searchGlobalInSources(params: {
   alternativeTitles?: string[];
   sources: CatalogSourceItem[];
   sourceHeaders?: Record<string, SourceCustomHeaders>;
+  mangaId?: string;
 }): Promise<GlobalSourceSearchResponse> {
   if (isCapacitorNative()) {
     return globalSearchSourcesDirect({
@@ -1080,11 +1101,12 @@ export async function searchGlobalInSources(params: {
       alternativeTitles: params.alternativeTitles,
       sources: params.sources,
       sourceHeaders: params.sourceHeaders,
+      mangaId: params.mangaId,
     });
   }
   return apiFetch<GlobalSourceSearchResponse>('/api/sources/global-search', {
     method: 'POST',
-    timeoutMs: 75000,
+    timeoutMs: 95000,
     body: {
       query: params.query,
       alternativeTitles: params.alternativeTitles,
@@ -1124,7 +1146,12 @@ export async function fetchSourceChapters(params: {
   mangaUrl?: string;
   customHeaders?: SourceCustomHeaders;
   forceRefresh?: boolean;
+  mangaId?: string;
+  signal?: AbortSignal;
 }): Promise<SourceChaptersResponse> {
+  if (params.signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
   try {
     if (isCapacitorNative()) {
       return await fetchSourceChaptersDirect({
@@ -1139,7 +1166,8 @@ export async function fetchSourceChapters(params: {
     }
     const res = await apiFetch<SourceChaptersResponse>('/api/sources/chapters', {
       method: 'POST',
-      timeoutMs: 65000,
+      timeoutMs: 85000,
+      signal: params.signal,
       body: {
         sourceId: params.sourceId,
         baseUrl: params.baseUrl,

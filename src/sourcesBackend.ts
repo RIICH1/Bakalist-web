@@ -21,12 +21,10 @@ import {
   matchDedicatedSource,
 } from './cmsExtractors.ts';
 import {
-  clearDomainCooldown,
   enqueueDomainRequest,
-  getDomainCooldown,
   isTimeoutErrorLike,
+  logSourceError,
   runWithBackoffRetry,
-  setDomainCooldown,
   sleepMs,
 } from './domainRequestQueue.ts';
 
@@ -238,7 +236,6 @@ async function solveWithFlareSolverr(
         saveBackendCfSession(finalUrl, cookieStr, ua);
         saveBackendCfSession(targetUrl, cookieStr, ua);
       }
-      clearDomainCooldown(targetUrl);
       return {
         html: sol.response || '',
         cookie: cookieStr,
@@ -469,7 +466,6 @@ async function fetchMangaDexApi(
   if (cookie) headers.Cookie = cookie;
   return enqueueDomainRequest(url, () =>
     runWithBackoffRetry(() => fetchWithTimeout(url, { headers }, timeoutMs), {
-      maxRetries: 3,
       shouldAbortError: isDnsError,
     }),
   );
@@ -573,7 +569,7 @@ async function fetchWithRealisticRetry(
         }
         return out;
       },
-      { maxRetries: 3, shouldAbortError: (err) => isDnsError(err) || isTimeoutErrorLike(err) },
+      { shouldAbortError: isDnsError },
     ),
   );
 
@@ -625,10 +621,16 @@ function classifyNetworkOrParseError(
   }
 
   if (rawMsg.includes('FLARESOLVERR_COLD_START')) {
-    if (baseUrl) setDomainCooldown(baseUrl, 'cold_start', sourceName, 60 * 1000);
+    const msg = `Servidor iniciando, espera 30s e intenta de nuevo en ${sourceName}.`;
+    logSourceError({
+      sourceId: sourceName,
+      host: baseUrl || sourceName,
+      kind: 'cold_start',
+      error: msg,
+    });
     return {
       status: 'error',
-      error: `Servidor iniciando, espera 30s e intenta de nuevo en ${sourceName}.`,
+      error: msg,
     };
   }
 
@@ -641,9 +643,16 @@ function classifyNetworkOrParseError(
     lowerMsg.includes('getaddrinfo') ||
     lowerMsg.includes('unable to resolve host')
   ) {
+    const msg = `Host no resuelto / error de DNS (${host}). El dominio puede haber cambiado o estar caído.`;
+    logSourceError({
+      sourceId: sourceName,
+      host: baseUrl || sourceName,
+      kind: 'dns',
+      error: msg,
+    });
     return {
       status: 'dns',
-      error: `Host no resuelto / error de DNS (${host}). El dominio puede haber cambiado o estar caído.`,
+      error: msg,
     };
   }
 
@@ -660,40 +669,63 @@ function classifyNetworkOrParseError(
   }
 
   if (anyErr?.name === 'AbortError' || lowerMsg.includes('abort') || lowerMsg.includes('timeout')) {
-    if (baseUrl) {
-      const cd = setDomainCooldown(baseUrl, 'timeout', sourceName);
-      return { status: 'error', error: cd.message };
-    }
+    const msg = `Tiempo de espera agotado al conectar con ${sourceName}. Puedes reintentar.`;
+    logSourceError({
+      sourceId: sourceName,
+      host: baseUrl || sourceName,
+      kind: 'timeout',
+      error: msg,
+    });
     return {
       status: 'error',
-      error: `Fuente no disponible en ${sourceName}, reintenta más tarde.`,
+      error: msg,
     };
   }
 
+  const msg = `Error al conectar con ${sourceName}: ${rawMsg}`;
+  logSourceError({
+    sourceId: sourceName,
+    host: baseUrl || sourceName,
+    kind: 'network',
+    error: msg,
+  });
   return {
     status: 'error',
-    error: `Error al conectar con ${sourceName}: ${rawMsg}`,
+    error: msg,
   };
 }
 
 function buildBlockedHttpOutcome(
   httpStatus: number,
-  ctx: { name: string; baseUrl: string },
+  ctx: { sourceId?: string; name: string; baseUrl: string },
 ): { status: GlobalSourceSearchStatus; results: SourceMangaResult[]; requiresHeaders: boolean; error: string } {
   if (httpStatus === 429) {
-    const cd = setDomainCooldown(ctx.baseUrl, 'rate_limit', ctx.name);
+    const msg = `Demasiadas peticiones en ${ctx.name} (HTTP 429). Reintenta en unos segundos.`;
+    logSourceError({
+      sourceId: ctx.sourceId || ctx.name,
+      host: ctx.baseUrl,
+      kind: 'rate_limit',
+      error: msg,
+    });
     return {
       status: 'error',
       results: [],
       requiresHeaders: false,
-      error: cd.message,
+      error: msg,
     };
   }
+  const msg = `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${httpStatus}).`;
+  logSourceError({
+    sourceId: ctx.sourceId || ctx.name,
+    host: ctx.baseUrl,
+    kind: 'cloudflare',
+    error: msg,
+  });
   return {
     status: 'cloudflare',
     results: [],
     requiresHeaders: true,
-    error: `Fallo al evitar Cloudflare en ${ctx.name} (HTTP ${httpStatus}).`,
+    error: msg,
   };
 }
 
@@ -2060,21 +2092,6 @@ export async function searchSourceCatalog(params: {
     error?: string;
   };
 
-  const activeCooldown = getDomainCooldown(ctx.baseUrl);
-  if (activeCooldown) {
-    return {
-      sourceId: ctx.sourceId,
-      sourceName: ctx.name,
-      lang: ctx.lang,
-      baseUrl: ctx.baseUrl,
-      status: 'error',
-      results: [],
-      testedQueries: [],
-      requiresHeaders: false,
-      error: activeCooldown.message,
-    };
-  }
-
   const runSearchLoop = async (): Promise<SearchCatalogOut> => {
     const testedQueries: string[] = [];
     let bestFailure: SingleSearchOutcome | null = null;
@@ -2109,10 +2126,6 @@ export async function searchSourceCatalog(params: {
         bestFailure = outcome;
         if (cloudflareHits >= 1) break;
       }
-      if (getDomainCooldown(ctx.baseUrl)) {
-        bestFailure = outcome;
-        break;
-      }
     }
 
     return {
@@ -2128,9 +2141,15 @@ export async function searchSourceCatalog(params: {
     };
   };
 
-  const hardTimeoutMs = resolveFlareSolverrEndpoint() ? 65000 : 35000;
+  const hardTimeoutMs = resolveFlareSolverrEndpoint() ? 85000 : 75000;
   return withHardTimeout<SearchCatalogOut>(runSearchLoop(), hardTimeoutMs, () => {
-    const cd = setDomainCooldown(ctx.baseUrl, 'timeout', ctx.name);
+    const errMsg = `Tiempo de espera agotado al consultar ${ctx.name}. Puedes reintentar.`;
+    logSourceError({
+      sourceId: ctx.sourceId,
+      host: ctx.baseUrl,
+      kind: 'timeout',
+      error: errMsg,
+    });
     return {
       sourceId: ctx.sourceId,
       sourceName: ctx.name,
@@ -2139,7 +2158,7 @@ export async function searchSourceCatalog(params: {
       status: 'error',
       results: [],
       testedQueries: orderedBatch,
-      error: cd.message,
+      error: errMsg,
     };
   });
 }
@@ -2183,7 +2202,7 @@ export async function globalSearchInstalledSources(params: {
       const started = Date.now();
       const customHeaders = params.sourceHeaders?.[src.id];
 
-      const globalTimeoutMs = resolveFlareSolverrEndpoint() ? 70000 : 40000;
+      const globalTimeoutMs = resolveFlareSolverrEndpoint() ? 90000 : 80000;
       const searchOut = await withHardTimeout(
         searchSourceCatalog({
           sourceId: src.id,
@@ -2196,7 +2215,13 @@ export async function globalSearchInstalledSources(params: {
         }),
         globalTimeoutMs,
         () => {
-          const cd = setDomainCooldown(src.baseUrl, 'timeout', src.name);
+          const errMsg = `Tiempo de espera agotado al consultar ${src.name}. Puedes reintentar.`;
+          logSourceError({
+            sourceId: src.id,
+            host: src.baseUrl,
+            kind: 'timeout',
+            error: errMsg,
+          });
           return {
             sourceId: src.id,
             sourceName: src.name,
@@ -2205,7 +2230,7 @@ export async function globalSearchInstalledSources(params: {
             status: 'error' as GlobalSourceSearchStatus,
             results: [] as SourceMangaResult[],
             testedQueries: titleBatch,
-            error: cd.message,
+            error: errMsg,
           };
         },
       );
@@ -2298,21 +2323,6 @@ export async function fetchSourceChaptersFromSite(params: {
     if (cached) backendChaptersCache.delete(cacheKey);
   }
 
-  if (!params.forceRefresh) {
-    const cooldown = getDomainCooldown(ctx.baseUrl);
-    if (cooldown) {
-      return {
-        sourceId: ctx.sourceId,
-        sourceName: ctx.name,
-        baseUrl: ctx.baseUrl,
-        matchedManga: null,
-        chapters: [],
-        requiresHeaders: false,
-        error: cooldown.message,
-      };
-    }
-  }
-
   const returnChapters = (out: CachedChaptersResult['data']): CachedChaptersResult['data'] => {
     if (canCache && out.chapters.length > 0 && !out.requiresHeaders) {
       if (backendChaptersCache.size >= 300) {
@@ -2348,7 +2358,6 @@ export async function fetchSourceChaptersFromSite(params: {
           searchRes.results.length === 0 &&
           searchRes.error &&
           (searchRes.requiresHeaders ||
-            getDomainCooldown(ctx.baseUrl) ||
             searchRes.status === 'dns' ||
             searchRes.status === 'error')
         ) {
@@ -2857,20 +2866,6 @@ export async function fetchReaderPagesFromSite(params: {
       return cached.data;
     }
     if (cached) backendPagesCache.delete(pageCacheKey);
-  }
-
-  if (!params.forceRefresh) {
-    const cooldown = getDomainCooldown(ctx.baseUrl);
-    if (cooldown) {
-      return {
-        pages: [],
-        sourceId: ctx.sourceId,
-        sourceName: ctx.name,
-        baseUrl: ctx.baseUrl,
-        requiresHeaders: false,
-        error: cooldown.message,
-      };
-    }
   }
 
   const storePages = (result: ReaderPagesResult): ReaderPagesResult => {

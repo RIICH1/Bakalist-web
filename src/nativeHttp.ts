@@ -57,6 +57,7 @@ export interface NativeRequestOptions {
   headers?: Record<string, string>;
   body?: unknown;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export async function requestJson<T>(url: string, options: NativeRequestOptions = {}): Promise<T> {
@@ -111,8 +112,17 @@ export async function requestJson<T>(url: string, options: NativeRequestOptions 
     return res.data as T;
   }
 
+  if (options.signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  options.signal?.addEventListener('abort', onExternalAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   try {
     const bodyString =
       options.body === undefined
@@ -156,12 +166,16 @@ export async function requestJson<T>(url: string, options: NativeRequestOptions 
 
     return (await res.json()) as T;
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
+    if (options.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (timedOut || (err instanceof DOMException && err.name === 'AbortError')) {
       throw new HttpStatusError(`Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s) en ${url}.`, 408);
     }
     throw err;
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onExternalAbort);
   }
 }
 
@@ -370,8 +384,17 @@ export async function requestText(
     };
   }
 
+  if (options.signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  options.signal?.addEventListener('abort', onExternalAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   try {
     const bodyString =
       options.body === undefined
@@ -402,7 +425,10 @@ export async function requestText(
       headers: lowerHeaders,
     };
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
+    if (options.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (timedOut || (err instanceof DOMException && err.name === 'AbortError')) {
       throw new HttpStatusError(
         `Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s) al conectar con ${url}.`,
         408,
@@ -411,6 +437,7 @@ export async function requestText(
     throw err;
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onExternalAbort);
   }
 }
 

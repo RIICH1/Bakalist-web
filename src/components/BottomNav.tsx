@@ -9,6 +9,7 @@ import {
   UserCircle2,
 } from 'lucide-react';
 import type { TopDestination } from '../types';
+import { SearchBadge } from './SearchBadge';
 
 const NAV_ITEMS: Array<{
   id: TopDestination;
@@ -28,11 +29,13 @@ export function BottomNav({
   current,
   hasAppUpdate = false,
   pendingExtUpdatesCount = 0,
+  activeSearchesCount = 0,
   onSelect,
 }: {
   current: TopDestination;
   hasAppUpdate?: boolean;
   pendingExtUpdatesCount?: number;
+  activeSearchesCount?: number;
   onSelect: (dest: TopDestination) => void;
 }) {
   return (
@@ -70,15 +73,19 @@ export function BottomNav({
             >
               <div className="relative">
                 <Icon className="h-5 w-5" />
-                {showBadge && (
-                  <span
-                    title={
-                      pendingExtUpdatesCount > 0
-                        ? `${pendingExtUpdatesCount} actualizaciones de extensiones pendientes`
-                        : 'Nueva actualización disponible'
-                    }
-                    className="absolute -top-0.5 -right-1 h-2 w-2 rounded-full bg-[#EF4444] ring-2 ring-[#0B0F1A]"
-                  />
+                {item.id === 'account' && activeSearchesCount > 0 ? (
+                  <SearchBadge count={activeSearchesCount} />
+                ) : (
+                  showBadge && (
+                    <span
+                      title={
+                        pendingExtUpdatesCount > 0
+                          ? `${pendingExtUpdatesCount} actualizaciones de extensiones pendientes`
+                          : 'Nueva actualización disponible'
+                      }
+                      className="absolute -top-0.5 -right-1 h-2 w-2 rounded-full bg-[#EF4444] ring-2 ring-[#0B0F1A]"
+                    />
+                  )
                 )}
               </div>
               <span className="text-[10px] font-medium">{item.label}</span>

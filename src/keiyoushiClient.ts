@@ -832,7 +832,6 @@ export async function detectCachedAndInstalledExtensions(params: {
   activeInstalled: CatalogSourceItem[];
   catalogItems?: CatalogSourceItem[];
   sourceHeaders?: Record<string, unknown>;
-  preferredSourceId?: string;
   allowSensitive: boolean;
   includeCatalogCacheFallback?: boolean;
   forceRefreshNative?: boolean;
@@ -938,15 +937,12 @@ export async function detectCachedAndInstalledExtensions(params: {
     });
   }
 
-  // 2. Cached icons, custom headers, or previous preferred source
+  // 2. Cached icons or custom headers
   const referencedIds = new Set<string>(readCachedIconKeys());
   if (params.sourceHeaders) {
     for (const key of Object.keys(params.sourceHeaders)) {
       referencedIds.add(key);
     }
-  }
-  if (params.preferredSourceId) {
-    referencedIds.add(params.preferredSourceId);
   }
   for (const refId of referencedIds) {
     const match =

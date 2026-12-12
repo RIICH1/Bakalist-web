@@ -235,7 +235,7 @@ export interface AccountSettings {
   autoUpdateExtensions: boolean;
   wifiOnly: boolean;
   extensionLang: string;
-  preferredSourceId?: string;
+  favoriteSources?: Record<string, string | null>;
   sourceHeaders?: Record<string, SourceCustomHeaders>;
 }
 

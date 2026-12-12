@@ -49,7 +49,7 @@ import type {
   GenrePref,
   UserProfile,
 } from '../types';
-import { AppHeader, ExtensionIcon } from './Common';
+import { AppHeader } from './Common';
 import { SourcesWorkspace } from './SourcesWorkspace';
 
 export function AccountScreen({
@@ -346,9 +346,6 @@ export function AccountScreen({
     onUpdateSettings({ ...settings, genrePrefs: lockedPrefs });
   }
 
-  const activeDefaultSource =
-    installedSources.find((c) => c.id === settings.preferredSourceId) || installedSources[0] || null;
-
   if (section === 'fuentes') {
     return (
       <div className="mx-auto max-w-4xl pb-24">
@@ -391,6 +388,7 @@ export function AccountScreen({
             installedSources={installedSources}
             settings={settings}
             pendingExtUpdatesCount={pendingExtUpdatesCount}
+            onUpdateSettings={onUpdateSettings}
             onTogglePin={onTogglePin}
             onOpenSourcesManager={onOpenSourcesManager}
             onOpenReader={onOpenReader}
@@ -804,18 +802,9 @@ export function AccountScreen({
               onClick={() => onOpenSourcesManager(installedSources.length === 0 ? 'catalog' : 'installed')}
               className="flex w-full items-center gap-3 rounded-xl border border-white/[0.06] bg-[#1A2233] p-3 text-left hover:border-[#2D5BFF]/60"
             >
-              {activeDefaultSource ? (
-                <ExtensionIcon
-                  iconUrl={activeDefaultSource.iconUrl}
-                  name={activeDefaultSource.name}
-                  sourceId={activeDefaultSource.id}
-                  size="md"
-                />
-              ) : (
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0B0F1A] text-white">
-                  <Puzzle className="h-5 w-5" />
-                </div>
-              )}
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0B0F1A] text-[#6EA8FF]">
+                <Puzzle className="h-5 w-5" />
+              </div>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="text-sm font-bold text-white">Configuración de Fuentes</p>
@@ -829,7 +818,7 @@ export function AccountScreen({
                   {pendingExtUpdatesCount > 0
                     ? `${pendingExtUpdatesCount} ${pendingExtUpdatesCount === 1 ? 'actualización pendiente' : 'actualizaciones pendientes'} · ${installedSources.length} instaladas`
                     : installedSources.length > 0
-                      ? `${installedSources.length} instaladas · Principal: ${activeDefaultSource?.name}`
+                      ? `${installedSources.length} instaladas · Fuente favorita editable por manga`
                       : 'Ninguna instalada aún · Abre el catálogo Keiyoushi'}
                 </p>
               </div>

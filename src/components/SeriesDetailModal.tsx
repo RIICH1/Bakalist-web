@@ -16,8 +16,10 @@ import {
   X,
 } from 'lucide-react';
 import { fetchSeriesDetail, getCachedCover, safeExternalUrl } from '../api';
+import { useBackgroundSearch } from '../hooks/useBackgroundSearch';
 import { getOriginFlag } from '../origin';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
+import { getMangaKey } from '../services/manga-sources';
 import type {
   AccountSettings,
   CatalogSourceItem,
@@ -64,6 +66,8 @@ export function SeriesDetailModal({
   user,
   blockedSeriesIds,
   installedSources,
+  initialTab,
+  onUpdateSettings,
   onOpenSourcesManager,
   onTogglePin,
   onClose,
@@ -80,6 +84,8 @@ export function SeriesDetailModal({
   user?: UserProfile | null;
   blockedSeriesIds?: Set<number>;
   installedSources: CatalogSourceItem[];
+  initialTab?: 'info' | 'sources';
+  onUpdateSettings?: (next: AccountSettings) => void;
   onOpenSourcesManager?: (tab?: 'installed' | 'catalog') => void;
   onTogglePin?: (sourceId: string) => void;
   onClose: () => void;
@@ -100,7 +106,7 @@ export function SeriesDetailModal({
   const [loadingDetail, setLoadingDetail] = useState(true);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [tab, setTab] = useState<'info' | 'sources'>(directSourceManga ? 'sources' : 'info');
+  const [tab, setTab] = useState<'info' | 'sources'>(initialTab ?? (directSourceManga ? 'sources' : 'info'));
   const [sourcesChapterCount, setSourcesChapterCount] = useState<number | null>(null);
 
   const sensitivePolicy = useMemo(
@@ -190,6 +196,16 @@ export function SeriesDetailModal({
     : (detail?.coverUrl ?? preview?.coverUrl ?? getCachedCover(effectiveSeriesId));
   const effectiveOrigin = getOriginFlag(detail ?? preview ?? { origin: 'UNKNOWN' });
   const cleanSearchTitle = /^Serie #\d+$/.test(effectiveTitle) ? '' : effectiveTitle;
+  const mangaKey = useMemo(
+    () =>
+      getMangaKey({
+        seriesId: effectiveSeriesId,
+        directSourceManga,
+        title: cleanSearchTitle,
+      }),
+    [effectiveSeriesId, directSourceManga, cleanSearchTitle],
+  );
+  const { job: bgSearchJob, isSearching: bgSearchRunning } = useBackgroundSearch(mangaKey);
 
   const visibleRelated = useMemo(
     () => (detail?.related ?? []).filter((rel) => !blockedSeriesIds?.has(rel.id)),
@@ -257,11 +273,22 @@ export function SeriesDetailModal({
           <button
             type="button"
             onClick={() => setTab('sources')}
-            className={`py-2.5 text-xs font-semibold ${
+            className={`inline-flex items-center justify-center gap-1.5 py-2.5 text-xs font-semibold tabular-nums ${
               tab === 'sources' ? 'border-b-2 border-[#2D5BFF] text-white' : 'text-[#8A93A6]'
             }`}
           >
-            {sourcesChapterCount != null ? `Fuentes (${sourcesChapterCount})` : 'Fuentes'}
+            {bgSearchRunning && bgSearchJob ? (
+              <>
+                <RefreshCw className="h-3 w-3 animate-spin text-[#6EA8FF]" />
+                <span>
+                  Fuentes ({bgSearchJob.progress.completed}/{bgSearchJob.progress.total})
+                </span>
+              </>
+            ) : sourcesChapterCount != null ? (
+              `Fuentes (${sourcesChapterCount})`
+            ) : (
+              'Fuentes'
+            )}
           </button>
         </div>
       )}
@@ -767,6 +794,7 @@ export function SeriesDetailModal({
               directSourceManga={directSourceManga}
               installedSources={installedSources}
               settings={settings}
+              onUpdateSettings={onUpdateSettings}
               onTogglePin={onTogglePin}
               onOpenSourcesManager={onOpenSourcesManager}
               onOpenReader={onOpenReader}

@@ -11,7 +11,6 @@ import {
   Puzzle,
   RefreshCw,
   Search,
-  Star,
   Trash2,
   X,
 } from 'lucide-react';
@@ -256,7 +255,6 @@ export function SourcesManagerModal({
       activeInstalled: installedSources,
       catalogItems: catalog,
       sourceHeaders: settings.sourceHeaders,
-      preferredSourceId: settings.preferredSourceId,
       allowSensitive,
       includeCatalogCacheFallback: false,
     }).then((res) => {
@@ -273,7 +271,6 @@ export function SourcesManagerModal({
     installedSources,
     catalog,
     settings.sourceHeaders,
-    settings.preferredSourceId,
     allowSensitive,
   ]);
 
@@ -285,7 +282,6 @@ export function SourcesManagerModal({
         activeInstalled: installedSources,
         catalogItems: catalog,
         sourceHeaders: settings.sourceHeaders,
-        preferredSourceId: settings.preferredSourceId,
         allowSensitive,
         includeCatalogCacheFallback: true,
         forceRefreshNative: true,
@@ -689,7 +685,6 @@ export function SourcesManagerModal({
             ) : (
               <>
                 {filteredInstalledSources.map((src) => {
-                  const isDefault = settings.preferredSourceId === src.id;
                   const isDeviceApk = Boolean(src.pkg && deviceInstalledPkgs.has(src.pkg.toLowerCase()));
                   const hasCustomHeaders = Boolean(
                     settings.sourceHeaders?.[src.id]?.referer ||
@@ -754,19 +749,6 @@ export function SourcesManagerModal({
                           }`}
                         >
                           <KeyRound className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onUpdateSettings({ ...settings, preferredSourceId: src.id })}
-                          title="Marcar como fuente principal"
-                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${
-                            isDefault
-                              ? 'bg-[#2D5BFF] text-white'
-                              : 'bg-[#1A2233] text-[#8A93A6] hover:text-white'
-                          }`}
-                        >
-                          <Star className={`h-3 w-3 ${isDefault ? 'fill-white' : ''}`} />
-                          {isDefault ? 'Principal' : 'Usar'}
                         </button>
                         <button
                           type="button"

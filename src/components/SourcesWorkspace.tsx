@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FileWarning,
   Globe,
+  Heart,
   KeyRound,
   Pin,
   Plus,
@@ -20,20 +21,25 @@ import {
 } from 'lucide-react';
 import {
   fetchSourceChapters,
-  resolveAlternativeTitles,
   safeExternalUrl,
-  searchInSource,
 } from '../api';
 import {
   isNativeCfSolverAvailable,
   solveCloudflareOnDevice,
 } from '../cloudflareSolver';
+import { useBackgroundSearch } from '../hooks/useBackgroundSearch';
+import {
+  getFavoriteSource,
+  getMangaKey,
+  searchChaptersWithFavoriteFallback,
+  setFavoriteSource,
+  sortSourcesForManga,
+} from '../services/manga-sources';
 import type {
   AccountSettings,
   CatalogSourceItem,
   ChapterInfo,
   GlobalSourceSearchGroup,
-  GlobalSourceSearchStatus,
   SourceMangaResult,
 } from '../types';
 import { ExtensionIcon, MangaCover } from './Common';
@@ -72,6 +78,7 @@ export function SourcesWorkspace({
   installedSources,
   settings,
   pendingExtUpdatesCount = 0,
+  onUpdateSettings,
   onTogglePin,
   onOpenSourcesManager,
   onOpenReader,
@@ -84,6 +91,7 @@ export function SourcesWorkspace({
   installedSources: CatalogSourceItem[];
   settings: AccountSettings;
   pendingExtUpdatesCount?: number;
+  onUpdateSettings?: (next: AccountSettings) => void;
   onTogglePin?: (sourceId: string) => void;
   onOpenSourcesManager?: (tab?: 'installed' | 'catalog') => void;
   onOpenReader: (payload: {
@@ -118,13 +126,35 @@ export function SourcesWorkspace({
     return installedSources;
   }, [installedSources, directSourceManga]);
 
-  const [query, setQuery] = useState(initialQuery);
-  const [submittedQuery, setSubmittedQuery] = useState('');
+  const mangaKey = useMemo(
+    () =>
+      getMangaKey({
+        seriesId,
+        directSourceManga,
+        title: initialQuery,
+      }),
+    [seriesId, directSourceManga, initialQuery],
+  );
+  const favoriteSourceId = useMemo(
+    () => getFavoriteSource(mangaKey, settings),
+    [mangaKey, settings],
+  );
+
+  const {
+    job: bgJob,
+    isSearching: searching,
+    startSearch: startBgSearch,
+    retrySingleSource: retryBgSingleSource,
+    cancelSearch: cancelBgSearch,
+  } = useBackgroundSearch(mangaKey);
+
+  const [query, setQuery] = useState(() => bgJob?.query || initialQuery);
   const [alternativeTitles, setAlternativeTitles] = useState<string[]>(() =>
-    initialAlternativeTitles.filter(Boolean).slice(0, 4),
+    (bgJob?.alternativeTitles?.length ? bgJob.alternativeTitles : initialAlternativeTitles)
+      .filter(Boolean)
+      .slice(0, 4),
   );
   const [customAltInput, setCustomAltInput] = useState('');
-  const [resolvingAlts, setResolvingAlts] = useState(false);
 
   // Unified language filter for sources & chapters
   const [langFilter, setLangFilter] = useState<WorkspaceLangFilter>('ALL');
@@ -132,19 +162,22 @@ export function SourcesWorkspace({
   const [searchScope, setSearchScope] = useState<string>('ALL');
   const [resultFilterTab, setResultFilterTab] = useState<SourceResultFilterTab>('ALL');
 
-  // Search state
-  const [searching, setSearching] = useState(false);
-  const [groupsById, setGroupsById] = useState<Record<string, GlobalSourceSearchGroup>>({});
-  const [loadingIds, setLoadingIds] = useState<Record<string, boolean>>({});
   const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
-  const [searchTotalCount, setSearchTotalCount] = useState(0);
-  const [showSearchResults, setShowSearchResults] = useState(!directSourceManga);
+  const [showSearchResults, setShowSearchResults] = useState(
+    () => Boolean(bgJob && (bgJob.status === 'running' || Object.keys(bgJob.groupsById).length > 0)) || !directSourceManga,
+  );
+
+  const submittedQuery = bgJob?.query ?? '';
+  const groupsById = bgJob?.groupsById ?? {};
+  const loadingIds = bgJob?.loadingIds ?? {};
+  const searchTotalCount = bgJob?.progress.total ?? 0;
+  const resolvingAlts = bgJob?.resolvingAlts ?? false;
 
   // Selected manga & chapters state (all inline on same screen!)
   const [selectedSourceId, setSelectedSourceId] = useState<string>(() => {
     if (directSourceManga?.sourceId) return directSourceManga.sourceId;
-    if (settings.preferredSourceId && installedSources.some((s) => s.id === settings.preferredSourceId)) {
-      return settings.preferredSourceId;
+    if (favoriteSourceId && installedSources.some((s) => s.id === favoriteSourceId)) {
+      return favoriteSourceId;
     }
     return installedSources[0]?.id || '';
   });
@@ -158,7 +191,7 @@ export function SourcesWorkspace({
   const [slowLoadHint, setSlowLoadHint] = useState(false);
   const canUseNativeCfSolver = isNativeCfSolverAvailable();
 
-  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const lastInitialQueryRef = useRef<string>(initialQuery);
   const lastAltResolvedQueryRef = useRef<string>(
     initialAlternativeTitles.length > 0 ? initialQuery.trim().toLowerCase() : '',
@@ -166,8 +199,9 @@ export function SourcesWorkspace({
   const initialChapterBootedRef = useRef(false);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      abortRef.current?.abort();
+      mountedRef.current = false;
     };
   }, []);
 
@@ -189,33 +223,25 @@ export function SourcesWorkspace({
   }, [initialQuery]);
 
   useEffect(() => {
+    if (bgJob?.alternativeTitles && bgJob.alternativeTitles.length > 0 && alternativeTitles.length === 0) {
+      setAlternativeTitles(bgJob.alternativeTitles.slice(0, 4));
+      return;
+    }
     if (initialAlternativeTitles.length > 0 && alternativeTitles.length === 0) {
       setAlternativeTitles(initialAlternativeTitles.filter(Boolean).slice(0, 4));
       if (initialQuery.trim()) {
         lastAltResolvedQueryRef.current = initialQuery.trim().toLowerCase();
       }
     }
-  }, [initialAlternativeTitles, initialQuery, alternativeTitles.length]);
+  }, [bgJob?.alternativeTitles, initialAlternativeTitles, initialQuery, alternativeTitles.length]);
 
   useEffect(() => {
     onChaptersCountChange?.(chapters.length);
   }, [chapters.length, onChaptersCountChange]);
 
   const orderedSources = useMemo(() => {
-    return [...availableSources].sort((a, b) => {
-      const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
-      if (pinDiff !== 0) return pinDiff;
-      if (langFilter !== 'ALL') {
-        const aExact = normalizeLangCode(a.lang) === langFilter ? 1 : 0;
-        const bExact = normalizeLangCode(b.lang) === langFilter ? 1 : 0;
-        if (bExact !== aExact) return bExact - aExact;
-      }
-      const prefDiff =
-        Number(b.id === settings.preferredSourceId) - Number(a.id === settings.preferredSourceId);
-      if (prefDiff !== 0) return prefDiff;
-      return a.name.localeCompare(b.name);
-    });
-  }, [availableSources, settings.preferredSourceId, langFilter]);
+    return sortSourcesForManga(availableSources, mangaKey, settings, langFilter);
+  }, [availableSources, mangaKey, settings, langFilter]);
 
   const scopedSources = useMemo(() => {
     const byScope =
@@ -229,6 +255,16 @@ export function SourcesWorkspace({
     });
     return filtered.length > 0 ? filtered : byScope;
   }, [orderedSources, searchScope, langFilter]);
+
+  const handleToggleMangaFavoriteSource = useCallback(
+    (sourceId: string) => {
+      const currentFav = getFavoriteSource(mangaKey, settings);
+      const nextFav = currentFav === sourceId ? null : sourceId;
+      const updated = setFavoriteSource(mangaKey, nextFav, settings);
+      onUpdateSettings?.(updated);
+    },
+    [mangaKey, settings, onUpdateSettings],
+  );
 
   const loadChapters = useCallback(
     async (srcId: string, overrideManga?: SourceMangaResult, forceRefresh = false) => {
@@ -256,16 +292,74 @@ export function SourcesWorkspace({
           mangaUrl: overrideManga?.url,
           customHeaders: settings.sourceHeaders?.[srcId],
           forceRefresh,
+          mangaId: mangaKey,
         });
+        if (!mountedRef.current) return;
         setChapters(res.chapters);
         if (res.matchedManga) setLinkedManga(res.matchedManga);
         setChaptersError(res.error);
         setRequiresHeaders(Boolean(res.requiresHeaders));
       } finally {
-        setChaptersLoading(false);
+        if (mountedRef.current) {
+          setChaptersLoading(false);
+        }
       }
     },
-    [availableSources, initialQuery, query, seriesId, alternativeTitles, settings.sourceHeaders],
+    [availableSources, initialQuery, query, seriesId, alternativeTitles, settings.sourceHeaders, mangaKey],
+  );
+
+  const loadChaptersWithFallback = useCallback(
+    async (forceRefresh = false) => {
+      const searchTitle = (initialQuery || query).trim();
+      if (!searchTitle || orderedSources.length === 0) return;
+
+      setChaptersLoading(true);
+      setChaptersError(undefined);
+      setRequiresHeaders(false);
+
+      try {
+        const fallbackOutcome = await searchChaptersWithFavoriteFallback({
+          mangaId: mangaKey,
+          seriesId,
+          seriesTitle: searchTitle,
+          alternativeTitles: alternativeTitles.slice(0, 4),
+          sources: orderedSources,
+          sourceHeaders: settings.sourceHeaders,
+          favoriteSourceId,
+          preferredFirstSourceId: selectedSourceId,
+          forceRefresh,
+          onAttemptSource: (src) => {
+            if (mountedRef.current) {
+              setSelectedSourceId(src.id);
+            }
+          },
+        });
+        if (!mountedRef.current || !fallbackOutcome) return;
+
+        setSelectedSourceId(fallbackOutcome.chosenSourceId);
+        setChapters(fallbackOutcome.result.chapters);
+        if (fallbackOutcome.result.matchedManga) {
+          setLinkedManga(fallbackOutcome.result.matchedManga);
+        }
+        setChaptersError(fallbackOutcome.result.error);
+        setRequiresHeaders(Boolean(fallbackOutcome.result.requiresHeaders));
+      } finally {
+        if (mountedRef.current) {
+          setChaptersLoading(false);
+        }
+      }
+    },
+    [
+      initialQuery,
+      query,
+      orderedSources,
+      mangaKey,
+      seriesId,
+      alternativeTitles,
+      settings.sourceHeaders,
+      favoriteSourceId,
+      selectedSourceId,
+    ],
   );
 
   async function handleSolveCloudflare(
@@ -300,7 +394,7 @@ export function SourcesWorkspace({
     }
   }
 
-  // Auto-load initial chapters once if opened directly from a source manga or a MangaUpdates series with preferred source
+  // Auto-load initial chapters once if opened directly from a source manga or a MangaUpdates series (favorite first + fallback)
   useEffect(() => {
     if (initialChapterBootedRef.current) return;
     if (directSourceManga) {
@@ -308,139 +402,47 @@ export function SourcesWorkspace({
       loadChapters(directSourceManga.sourceId, directSourceManga);
       return;
     }
-    if (seriesId > 0 && initialQuery.trim() && selectedSourceId) {
+    if (seriesId > 0 && initialQuery.trim() && orderedSources.length > 0) {
       initialChapterBootedRef.current = true;
-      loadChapters(selectedSourceId);
+      void loadChaptersWithFallback(false);
     }
-  }, [directSourceManga, seriesId, initialQuery, selectedSourceId, loadChapters]);
+  }, [directSourceManga, seriesId, initialQuery, orderedSources.length, loadChapters, loadChaptersWithFallback]);
 
   const runSearch = useCallback(
-    async (e?: React.FormEvent, overrideQuery?: string, overrideAlts?: string[]) => {
+    (e?: React.FormEvent, overrideQuery?: string, overrideAlts?: string[]) => {
       e?.preventDefault();
       const clean = (overrideQuery ?? query).trim();
       const targetSources = scopedSources;
       if (!clean || targetSources.length === 0) return;
 
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-
-      setSearching(true);
-      setShowSearchResults(true);
-      setSubmittedQuery(clean);
-      setSearchTotalCount(targetSources.length);
-      setGroupsById({});
-
       const cleanLower = clean.toLowerCase();
-      let activeAlts = (overrideAlts ?? alternativeTitles).filter(Boolean).slice(0, 4);
+      const activeAlts = (overrideAlts ?? alternativeTitles)
+        .filter((t) => Boolean(t && t.trim()) && t.trim().toLowerCase() !== cleanLower)
+        .slice(0, 4);
+      const skipAltResolution =
+        Boolean(overrideAlts) ||
+        (activeAlts.length > 0 && lastAltResolvedQueryRef.current === cleanLower);
 
-      if (
-        !overrideAlts &&
-        (activeAlts.length === 0 || lastAltResolvedQueryRef.current !== cleanLower)
-      ) {
-        setResolvingAlts(true);
-        try {
-          const resolved = await resolveAlternativeTitles(clean);
-          if (controller.signal.aborted) return;
-          activeAlts = resolved.alternativeTitles
-            .filter((t) => t.trim().toLowerCase() !== cleanLower)
-            .slice(0, 4);
-          setAlternativeTitles(activeAlts);
-          lastAltResolvedQueryRef.current = cleanLower;
-        } finally {
-          if (!controller.signal.aborted) {
-            setResolvingAlts(false);
-          }
-        }
-      }
+      setShowSearchResults(true);
+      lastAltResolvedQueryRef.current = cleanLower;
 
-      if (controller.signal.aborted) return;
-
-      const initialLoading: Record<string, boolean> = {};
-      for (const s of targetSources) initialLoading[s.id] = true;
-      setLoadingIds(initialLoading);
-
-      const poolSize = Math.min(4, targetSources.length);
-      let cursor = 0;
-
-      async function worker() {
-        while (cursor < targetSources.length && !controller.signal.aborted) {
-          const src = targetSources[cursor++];
-          const started = Date.now();
-          try {
-            const res = await searchInSource({
-              sourceId: src.id,
-              sourceName: src.name,
-              lang: src.lang,
-              baseUrl: src.baseUrl,
-              query: clean,
-              alternativeTitles: activeAlts,
-              customHeaders: settings.sourceHeaders?.[src.id],
-              signal: controller.signal,
-            });
-            if (controller.signal.aborted) return;
-
-            const status: GlobalSourceSearchStatus =
-              res.status ??
-              (res.results.length > 0
-                ? 'ok'
-                : res.requiresHeaders
-                  ? 'cloudflare'
-                  : res.error
-                    ? 'error'
-                    : 'empty');
-
-            setGroupsById((prev) => ({
-              ...prev,
-              [src.id]: {
-                sourceId: src.id,
-                sourceName: src.name,
-                lang: src.lang,
-                baseUrl: src.baseUrl,
-                iconUrl: src.iconUrl ?? null,
-                status,
-                results: res.results.map((r) => ({ ...r, sourceId: src.id, sourceName: src.name })),
-                matchedQuery: res.matchedQuery,
-                testedQueries: res.testedQueries,
-                requiresHeaders: res.requiresHeaders,
-                error: res.error,
-                durationMs: Date.now() - started,
-              },
-            }));
-          } catch (err) {
-            if (controller.signal.aborted) return;
-            setGroupsById((prev) => ({
-              ...prev,
-              [src.id]: {
-                sourceId: src.id,
-                sourceName: src.name,
-                lang: src.lang,
-                baseUrl: src.baseUrl,
-                iconUrl: src.iconUrl ?? null,
-                status: 'error',
-                results: [],
-                error: err instanceof Error ? err.message : `Error al consultar ${src.name}`,
-                durationMs: Date.now() - started,
-              },
-            }));
-          } finally {
-            if (!controller.signal.aborted) {
-              setLoadingIds((prev) => ({ ...prev, [src.id]: false }));
-            }
-          }
-        }
-      }
-
-      try {
-        await Promise.all(Array.from({ length: poolSize }, () => worker()));
-      } finally {
-        if (!controller.signal.aborted) {
-          setSearching(false);
-          setLoadingIds({});
-        }
-      }
+      startBgSearch({
+        mangaTitle: initialQuery.trim() || clean,
+        query: clean,
+        alternativeTitles: activeAlts,
+        sources: targetSources,
+        sourceHeaders: settings.sourceHeaders,
+        skipAltResolution,
+      });
     },
-    [query, scopedSources, alternativeTitles, settings.sourceHeaders],
+    [
+      query,
+      scopedSources,
+      alternativeTitles,
+      initialQuery,
+      settings.sourceHeaders,
+      startBgSearch,
+    ],
   );
 
   async function retrySingleSource(src: CatalogSourceItem, customQ?: string) {
@@ -448,68 +450,23 @@ export function SourcesWorkspace({
     if (!clean) return;
 
     setRetryingIds((prev) => ({ ...prev, [src.id]: true }));
-    const started = Date.now();
     try {
-      const res = await searchInSource({
-        sourceId: src.id,
-        sourceName: src.name,
-        lang: src.lang,
-        baseUrl: src.baseUrl,
+      await retryBgSingleSource({
+        mangaTitle: initialQuery.trim() || clean,
+        source: src,
         query: clean,
         alternativeTitles: alternativeTitles.slice(0, 4),
         customHeaders: settings.sourceHeaders?.[src.id],
       });
-      const status: GlobalSourceSearchStatus =
-        res.status ??
-        (res.results.length > 0
-          ? 'ok'
-          : res.requiresHeaders
-            ? 'cloudflare'
-            : res.error
-              ? 'error'
-              : 'empty');
-
-      setGroupsById((prev) => ({
-        ...prev,
-        [src.id]: {
-          sourceId: src.id,
-          sourceName: src.name,
-          lang: src.lang,
-          baseUrl: src.baseUrl,
-          iconUrl: src.iconUrl ?? null,
-          status,
-          results: res.results.map((r) => ({ ...r, sourceId: src.id, sourceName: src.name })),
-          matchedQuery: res.matchedQuery,
-          testedQueries: res.testedQueries,
-          requiresHeaders: res.requiresHeaders,
-          error: res.error,
-          durationMs: Date.now() - started,
-        },
-      }));
-    } catch (err) {
-      setGroupsById((prev) => ({
-        ...prev,
-        [src.id]: {
-          sourceId: src.id,
-          sourceName: src.name,
-          lang: src.lang,
-          baseUrl: src.baseUrl,
-          iconUrl: src.iconUrl ?? null,
-          status: 'error',
-          results: [],
-          error: err instanceof Error ? err.message : 'Error al consultar la fuente',
-          durationMs: Date.now() - started,
-        },
-      }));
     } finally {
-      setRetryingIds((prev) => ({ ...prev, [src.id]: false }));
+      if (mountedRef.current) {
+        setRetryingIds((prev) => ({ ...prev, [src.id]: false }));
+      }
     }
   }
 
   function handleStopSearch() {
-    abortRef.current?.abort();
-    setSearching(false);
-    setLoadingIds({});
+    cancelBgSearch();
   }
 
   function handleSelectResultManga(manga: SourceMangaResult) {
@@ -1008,6 +965,12 @@ export function SourcesWorkspace({
                               Buscando...
                             </span>
                           )}
+                          {favoriteSourceId === src.id && (
+                            <span className="inline-flex items-center gap-1 rounded bg-[#EF4444]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#FCA5A5]">
+                              <Heart className="h-2.5 w-2.5 fill-[#EF4444] text-[#EF4444]" />
+                              Favorita
+                            </span>
+                          )}
                           {group && !isSourceBusy && count > 0 && (
                             <span className="rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#34D399]">
                               {count} resultados
@@ -1024,20 +987,47 @@ export function SourcesWorkspace({
                       </div>
                     </div>
 
-                    {onTogglePin && (
+                    <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => onTogglePin(src.id)}
-                        title={src.pinned ? 'Quitar de ancladas' : 'Anclar fuente'}
+                        onClick={() => handleToggleMangaFavoriteSource(src.id)}
+                        title={
+                          favoriteSourceId === src.id
+                            ? 'Quitar fuente favorita de este manga'
+                            : 'Marcar como fuente favorita para este manga'
+                        }
+                        aria-label={
+                          favoriteSourceId === src.id
+                            ? `Quitar ${src.name} como favorita`
+                            : `Marcar ${src.name} como favorita`
+                        }
                         className={`rounded-lg p-1.5 transition ${
-                          src.pinned
-                            ? 'bg-[#2D5BFF]/20 text-[#6EA8FF]'
-                            : 'text-[#8A93A6] hover:bg-[#0B0F1A] hover:text-white'
+                          favoriteSourceId === src.id
+                            ? 'bg-[#EF4444]/20 text-[#EF4444]'
+                            : 'text-[#8A93A6] hover:bg-[#0B0F1A] hover:text-[#FCA5A5]'
                         }`}
                       >
-                        <Pin className={`h-3.5 w-3.5 ${src.pinned ? 'fill-[#6EA8FF]' : ''}`} />
+                        <Heart
+                          className={`h-3.5 w-3.5 ${
+                            favoriteSourceId === src.id ? 'fill-[#EF4444] text-[#EF4444]' : ''
+                          }`}
+                        />
                       </button>
-                    )}
+                      {onTogglePin && (
+                        <button
+                          type="button"
+                          onClick={() => onTogglePin(src.id)}
+                          title={src.pinned ? 'Quitar de ancladas' : 'Anclar fuente'}
+                          className={`rounded-lg p-1.5 transition ${
+                            src.pinned
+                              ? 'bg-[#2D5BFF]/20 text-[#6EA8FF]'
+                              : 'text-[#8A93A6] hover:bg-[#0B0F1A] hover:text-white'
+                          }`}
+                        >
+                          <Pin className={`h-3.5 w-3.5 ${src.pinned ? 'fill-[#6EA8FF]' : ''}`} />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="mt-2.5">
@@ -1150,6 +1140,29 @@ export function SourcesWorkspace({
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
+              {selectedSourceId && (
+                <button
+                  type="button"
+                  onClick={() => handleToggleMangaFavoriteSource(selectedSourceId)}
+                  title={
+                    favoriteSourceId === selectedSourceId
+                      ? 'Quitar favorita de este manga'
+                      : 'Usar como fuente favorita para este manga'
+                  }
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                    favoriteSourceId === selectedSourceId
+                      ? 'bg-[#EF4444]/20 text-[#FCA5A5]'
+                      : 'bg-[#0B0F1A] text-[#8A93A6] hover:text-white'
+                  }`}
+                >
+                  <Heart
+                    className={`h-3 w-3 ${
+                      favoriteSourceId === selectedSourceId ? 'fill-[#EF4444] text-[#EF4444]' : ''
+                    }`}
+                  />
+                  Favorita
+                </button>
+              )}
               {submittedQuery && !showSearchResults && (
                 <button
                   type="button"

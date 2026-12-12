@@ -1,5 +1,4 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import { clearDomainCooldown } from './domainRequestQueue';
 
 export interface CloudflareSolveResult {
   solved: boolean;
@@ -199,8 +198,6 @@ export async function solveCloudflareOnDevice(
         userAgent: options.userAgent,
       });
       if (res?.solved) {
-        clearDomainCooldown(res.url || url);
-        clearDomainCooldown(url);
         if (res.cookie) {
           saveCfSession(res.url || url, res.cookie, res.userAgent || '');
           saveCfSession(url, res.cookie, res.userAgent || '');

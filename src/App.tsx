@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, X } from 'lucide-react';
 import {
   cacheExtensionIcon,
@@ -21,12 +21,15 @@ import {
   updateEntryRemote,
   verifySession,
 } from './api';
+import { useActiveBackgroundSearches } from './hooks/useBackgroundSearch';
 import { useExtensionUpdates } from './hooks/useExtensionUpdates';
 import { isSensitiveExtension, rememberCachedExtension } from './keiyoushiClient';
 import { isNativeRuntime } from './nativeHttp';
 import { getOriginFlag } from './origin';
 import { calculatePlayerDamage } from './rpg';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from './sensitive';
+import type { SearchJob } from './services/background-search';
+import { removeSourceFromFavorites } from './services/manga-sources';
 import {
   autoCleanupResidualApksOnStartup,
   checkGithubLatestRelease,
@@ -53,6 +56,7 @@ import type {
 } from './types';
 import { AccountScreen } from './components/AccountScreen';
 import { AgendaScreen } from './components/AgendaScreen';
+import { BackgroundSearchIndicator } from './components/BackgroundSearchIndicator';
 import { BottomNav } from './components/BottomNav';
 import { ExploreScreen } from './components/ExploreScreen';
 import { LoginScreen } from './components/LoginScreen';
@@ -91,6 +95,13 @@ export function App() {
     onSourcesChanged: reloadInstalledSourcesFromStorage,
   });
   const pendingExtUpdatesCount = pendingExtUpdates.length;
+
+  const {
+    activeCount: activeBgSearchCount,
+    completedJobs: completedBgJobs,
+  } = useActiveBackgroundSearches();
+  const notifiedBgJobIdsRef = useRef<Set<string>>(new Set());
+  const [detailInitialTab, setDetailInitialTab] = useState<'info' | 'sources' | undefined>(undefined);
   const [releases, setReleases] = useState<ReleaseItem[]>([]);
   const [releasesPage, setReleasesPage] = useState(1);
   const [releasesHasMore, setReleasesHasMore] = useState(false);
@@ -639,9 +650,6 @@ export function App() {
         return next;
       });
 
-      if (!settings.preferredSourceId || !installedSources.some((item) => item.id === settings.preferredSourceId)) {
-        handleUpdateSettings({ ...settings, preferredSourceId: entries[0].id });
-      }
       showToast(
         entries.length === 1
           ? `Extensión instalada: ${entries[0].name}`
@@ -662,7 +670,7 @@ export function App() {
         });
       }
     },
-    [installedSources, settings, sensitivePolicy.mustBlockAllSensitive, handleUpdateSettings, showToast],
+    [sensitivePolicy.mustBlockAllSensitive, showToast],
   );
 
   const handleInstallSource = useCallback(
@@ -679,8 +687,9 @@ export function App() {
       setInstalledSources(next);
       saveInstalledSources(next);
 
-      if (settings.preferredSourceId === sourceId) {
-        handleUpdateSettings({ ...settings, preferredSourceId: next[0]?.id });
+      const cleanedSettings = removeSourceFromFavorites(sourceId, settings);
+      if (cleanedSettings) {
+        handleUpdateSettings(cleanedSettings);
       }
       if (removed) {
         showToast(`Extensión desinstalada: ${removed.name}`);
@@ -688,6 +697,32 @@ export function App() {
     },
     [installedSources, settings, handleUpdateSettings, showToast],
   );
+
+  useEffect(() => {
+    for (const job of completedBgJobs) {
+      if (notifiedBgJobIdsRef.current.has(job.id)) continue;
+      notifiedBgJobIdsRef.current.add(job.id);
+      if (job.progress.total > 0) {
+        showToast(
+          `Búsqueda completada: ${job.mangaTitle} · ${job.totalResults} ${
+            job.totalResults === 1 ? 'resultado' : 'resultados'
+          }`,
+        );
+      }
+    }
+  }, [completedBgJobs, showToast]);
+
+  const handleOpenBackgroundSearchJob = useCallback((job: SearchJob) => {
+    if (/^\d+$/.test(job.mangaId) && Number(job.mangaId) > 0) {
+      setClickedReleasePreview(null);
+      setDirectSourceManga(null);
+      setDetailInitialTab('sources');
+      setDetailSeriesId(Number(job.mangaId));
+      return;
+    }
+    setAccountSection('fuentes');
+    setDest('account');
+  }, []);
 
   const handleTogglePinSource = useCallback(
     (sourceId: string) => {
@@ -955,6 +990,7 @@ export function App() {
         current={dest}
         hasAppUpdate={Boolean(releaseCheck?.hasUpdate)}
         pendingExtUpdatesCount={pendingExtUpdatesCount}
+        activeSearchesCount={activeBgSearchCount}
         onSelect={(nextDest) => {
           if (nextDest === 'account' && dest === 'account') {
             setAccountSection('main');
@@ -962,6 +998,13 @@ export function App() {
           setDest(nextDest);
         }}
       />
+
+      {detailSeriesId == null && (
+        <BackgroundSearchIndicator
+          hasToastAbove={Boolean(toast)}
+          onOpenJob={handleOpenBackgroundSearchJob}
+        />
+      )}
 
       {detailSeriesId != null && (
         <SeriesDetailModal
@@ -974,10 +1017,13 @@ export function App() {
           user={user}
           blockedSeriesIds={blockedSeriesIds}
           installedSources={installedSources}
+          initialTab={detailInitialTab}
+          onUpdateSettings={handleUpdateSettings}
           onOpenSourcesManager={handleOpenSourcesManager}
           onTogglePin={handleTogglePinSource}
           onClose={() => {
             setDetailSeriesId(null);
+            setDetailInitialTab(undefined);
             setClickedReleasePreview(null);
             setDirectSourceManga(null);
           }}
@@ -987,6 +1033,7 @@ export function App() {
           onSelectRelated={(id) => {
             setClickedReleasePreview(null);
             setDirectSourceManga(null);
+            setDetailInitialTab(undefined);
             setDetailSeriesId(id);
           }}
         />
