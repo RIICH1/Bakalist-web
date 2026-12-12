@@ -354,6 +354,149 @@ export function scoreTitleMatch(query: string, candidate: string): number {
   return Math.max(35, Math.round(ratio * 70));
 }
 
+export const DEFAULT_SPA_WAIT_SELECTOR =
+  'a[href*="/manga"], a[href*="/library/"], a[href*="/chapter"], .manga-item, .element, .media-list, .chapter-item, .upload-link, img.viewer-image, .reading-content img';
+
+const NON_HTML_API_HOSTS = new Set([
+  'api.mangadex.org',
+  'api.mangaupdates.com',
+  'graphql.anilist.co',
+  'api.jikan.moe',
+  'api.mangaplus.shueisha.co.jp',
+]);
+
+export function isLikelyHtmlDocumentUrl(
+  url: string,
+  contentType?: string,
+  method = 'GET',
+  isXhr = false,
+): boolean {
+  if (method.toUpperCase() !== 'GET' || isXhr) return false;
+  if (contentType) {
+    const ct = contentType.toLowerCase();
+    if (!ct.includes('text/html') && !ct.includes('application/xhtml')) {
+      return false;
+    }
+  }
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (NON_HTML_API_HOSTS.has(host)) return false;
+    const path = parsed.pathname.toLowerCase();
+    if (
+      path.includes('/wp-json/') ||
+      path.includes('/wp-api/') ||
+      path.startsWith('/api/') ||
+      path.includes('/api/v') ||
+      path === '/graphql'
+    ) {
+      return false;
+    }
+    if (/\.(?:js|mjs|css|json|xml|txt|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|pdf|zip|apk)$/i.test(path)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function createSpaDomainCache(maxEntries = 500, ttlMs = 6 * 60 * 60 * 1000) {
+  const store = new Map<string, { isSpa: boolean; expiresAt: number }>();
+
+  const toOriginKey = (rawUrl: string): string | null => {
+    try {
+      return new URL(rawUrl).origin.toLowerCase();
+    } catch {
+      return null;
+    }
+  };
+
+  return {
+    get(rawUrl: string): boolean | undefined {
+      const key = toOriginKey(rawUrl);
+      if (!key) return undefined;
+      const entry = store.get(key);
+      if (!entry) return undefined;
+      if (entry.expiresAt <= Date.now()) {
+        store.delete(key);
+        return undefined;
+      }
+      return entry.isSpa;
+    },
+    set(rawUrl: string, isSpa: boolean): void {
+      const key = toOriginKey(rawUrl);
+      if (!key) return;
+      if (store.size >= maxEntries && !store.has(key)) {
+        const oldest = store.keys().next().value;
+        if (oldest) store.delete(oldest);
+      }
+      store.set(key, { isSpa, expiresAt: Date.now() + ttlMs });
+    },
+    clear(): void {
+      store.clear();
+    },
+  };
+}
+
+export function isSpaEmptyShell(html: string): boolean {
+  if (!html) return true;
+  const trimmed = html.trim();
+  // Strip inline <script>/<style>/<noscript> before checking rendered DOM so JS configs don't look like content
+  const renderedMarkup = trimmed
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ');
+
+  const hasContentLinks =
+    /\/library\/(?:manga|manhwa|manhua|one_shot|doujinshi|novel|oel)\//i.test(renderedMarkup) ||
+    /\/(?:manga|chapter|capitulo|view_uploads)\/[^"'#?\s]+/i.test(renderedMarkup) ||
+    /class=["'][^"']*(?:upload-link|chapter-item|chapter-list-item|wp-manga-chapter|media-list|viewer-image|reading-content|manga-item|page-item-detail|wp-manga)[^"']*["']/i.test(
+      renderedMarkup,
+    ) ||
+    /<(?:h1|h2|article)\b[^>]*>[\s\S]*?\S[\s\S]*?<\/(?:h1|h2|article)>/i.test(renderedMarkup);
+  if (hasContentLinks) return false;
+  if (trimmed.length < 400) return true;
+
+  const lower = trimmed.toLowerCase();
+  const hasRootMount =
+    /<div[^>]+id=["'](?:root|app|__next)["'][^>]*>\s*<\/div>/i.test(renderedMarkup) ||
+    /<div[^>]+data-reactroot\b[^>]*>\s*<\/div>/i.test(renderedMarkup) ||
+    /<app-root\b[^>]*>\s*<\/app-root>/i.test(renderedMarkup) ||
+    lower.includes('<div id="root"></div>') ||
+    lower.includes("<div id='root'></div>");
+  if (hasRootMount) return true;
+
+  const hasAnySpaRoot =
+    /id=["'](?:root|app|__next)["']|data-reactroot|<app-root\b/i.test(renderedMarkup);
+  if (hasAnySpaRoot) {
+    const bodyInner = (renderedMarkup.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i)?.[1] ?? renderedMarkup)
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (bodyInner.length < 40) return true;
+  }
+
+  return false;
+}
+
+export function extractSpaSiteConfig(html: string): {
+  apiUrl?: string;
+  imageUrl?: string;
+  mangaPrefix?: string;
+} | null {
+  const idx = html.indexOf('window.siteConfig');
+  if (idx === -1) return null;
+  const slice = html.slice(idx, idx + 4000);
+  const apiUrl = slice.match(/\bapiUrl\s*:\s*['"](https?:\/\/[^'"]+)['"]/i)?.[1]?.replace(/\/+$/, '');
+  const imageUrl = slice.match(/\bimageUrl\s*:\s*['"](https?:\/\/[^'"]+)['"]/i)?.[1]?.replace(/\/+$/, '');
+  const mangaPrefix = slice
+    .match(/(?:["']manga["']|\bmanga)\s*:\s*["']([^"']+)["']/i)?.[1]
+    ?.replace(/\\\//g, '/');
+  if (!apiUrl && !imageUrl) return null;
+  return { apiUrl, imageUrl, mangaPrefix };
+}
+
 export function extractZonaTmoCards(
   html: string,
   baseUrl: string,
@@ -412,7 +555,9 @@ export function extractZonaTmoCards(
       lowerUrl.includes('/chapter') ||
       lowerUrl.includes('/capitulo') ||
       lowerUrl.includes('/genre') ||
-      lowerUrl.includes('/tag/')
+      lowerUrl.includes('/genero') ||
+      lowerUrl.includes('/tag/') ||
+      /\/(?:library|manga|series)\/?$/i.test(lowerUrl)
     ) {
       return;
     }
@@ -421,7 +566,7 @@ export function extractZonaTmoCards(
       block.match(/<h4[^>]*\btitle=["']([^"']+)["'][^>]*>/i)?.[1] ||
       block.match(/<h4[^>]*>([\s\S]*?)<\/h4>/i)?.[1];
     const headingTitle =
-      block.match(/class=["'][^"']*(?:media-title|list-group-item-heading|card-title)[^"']*["'][^>]*>([\s\S]*?)<\/(?:h\d|div|span|a|p)>/i)?.[1];
+      block.match(/class=["'][^"']*(?:media-title|list-group-item-heading|card-title|manga-title)[^"']*["'][^>]*>([\s\S]*?)<\/(?:h\d|div|span|a|p)>/i)?.[1];
     const anchorTitle = block.match(/\btitle=["']([^"']+)["']/i)?.[1];
     const altTitle = block.match(/\balt=["']([^"']+)["']/i)?.[1];
     const anchorInner = block.match(/<a[^>]+href=["'][^"']+["'][^>]*>([\s\S]*?)<\/a>/i)?.[1];
@@ -454,8 +599,8 @@ export function extractZonaTmoCards(
     });
   };
 
-  // 1. Split by known card containers (.element, .media, .list-group-item, .card) without greedy cross-card spanning
-  const containerMarkers = /<(?:div|li|article)[^>]+class=["'][^"']*\b(?:element|media|list-group-item|card)\b[^"']*["'][^>]*>/gi;
+  // 1. Split by known card containers (.element, .media, .list-group-item, .card, .manga-item) without greedy cross-card spanning
+  const containerMarkers = /<(?:div|li|article)[^>]+class=["'][^"']*\b(?:element|media|list-group-item|card|manga-item)\b[^"']*["'][^>]*>/gi;
   const markerIndices: number[] = [];
   let mm: RegExpExecArray | null;
   while ((mm = containerMarkers.exec(html)) !== null) {
@@ -470,7 +615,7 @@ export function extractZonaTmoCards(
     pushBlock(html.slice(start, end));
   }
 
-  // 2. Fallback: direct anchor scan for /library/... or /series/... links
+  // 2. Fallback: direct anchor scan for /library/... or /series/... or /manga/... links
   const anchorRegex =
     /<a[^>]+href=["']([^"']*\/(?:library\/(?:manga|manhwa|manhua|one_shot|doujinshi|novel|oel)|series|manga)\/[^"'#?]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let am: RegExpExecArray | null;
@@ -671,11 +816,10 @@ export function extractChaptersFromHtml(
     }
   }
 
-  // 3. ZonaTMO / LectorTMO (`ul.list-group` chapter headers + `upload-link` rows)
+  // 3. ZonaTMO / LectorTMO (`ul.list-group` chapter headers + `upload-link` rows or `.chapter-list .chapter-item`)
   const tmoChapterSections = html.split(/<li[^>]+class=["'][^"']*list-group-item[^"']*upload-link/i);
   if (tmoChapterSections.length > 1) {
-    // Capture preceding chapter headings cleanly
-    const blockRegex = /(<h4[^>]*>[\s\S]*?<\/h4>[\s\S]{0,4000}?)(?=<h4[^>]*>|<\/div>\s*<\/div>\s*<\/div>|$)/gi;
+    const blockRegex = /(<h4[^>]*>[\s\S]*?<\/h4>[\s\S]{0,6000}?)(?=<h4[^>]*>|<\/div>\s*<\/div>\s*<\/div>|$)/gi;
     let secMatch: RegExpExecArray | null;
     while ((secMatch = blockRegex.exec(html)) !== null) {
       const sec = secMatch[1];
@@ -684,7 +828,7 @@ export function extractChaptersFromHtml(
       const uploadRegex = /<li[^>]+class=["'][^"']*upload-link[^"']*["'][^>]*>([\s\S]*?)<\/li>/gi;
       let um: RegExpExecArray | null;
       while ((um = uploadRegex.exec(sec)) !== null) {
-        const href = um[1].match(/href=["']([^"']*(?:view_uploads|news|leer)[^"']*)["']/i)?.[1];
+        const href = um[1].match(/href=["']([^"']*(?:view_uploads|news|leer|chapter|viewer)[^"']*)["']/i)?.[1];
         if (!href) continue;
         const scanText = stripTags(um[1]).replace(/\s+/g, ' ').trim();
         const label = scanText ? `${heading} · ${scanText}` : heading;
@@ -696,10 +840,19 @@ export function extractChaptersFromHtml(
     const tmoRegex = /<li[^>]+class=["'][^"']*upload-link[^"']*["'][^>]*>([\s\S]*?)<\/li>/gi;
     while ((m = tmoRegex.exec(html)) !== null) {
       const block = m[1];
-      const href = block.match(/href=["']([^"']*(?:view_uploads|news|leer)[^"']*)["']/i)?.[1];
+      const href = block.match(/href=["']([^"']*(?:view_uploads|news|leer|chapter|viewer)[^"']*)["']/i)?.[1];
       if (!href) continue;
       const label = stripTags(block) || href.split('/').filter(Boolean).pop() || 'Capítulo';
       pushChapter(href, label);
+    }
+  }
+  if (chapters.length === 0) {
+    const spaChItemRegex = /<[^>]+class=["'][^"']*(?:chapter-item|chapter-list-item)[^"']*["'][^>]*>([\s\S]*?)<\/(?:li|div|article)>/gi;
+    while ((m = spaChItemRegex.exec(html)) !== null) {
+      const aMatch = m[1].match(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
+      if (!aMatch) continue;
+      const label = stripTags(aMatch[2]) || stripTags(m[1]) || aMatch[1].split('/').filter(Boolean).pop() || 'Capítulo';
+      pushChapter(aMatch[1], label);
     }
   }
   if (chapters.length > 0) {

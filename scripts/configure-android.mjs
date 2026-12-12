@@ -493,6 +493,9 @@ public class CloudflareSolverPlugin extends Plugin {
         int requestedTimeout = call.getInt("timeoutMs", interactive ? 60000 : 25000);
         long timeoutMs = Math.max(3000L, Math.min(90000L, requestedTimeout));
         String customUa = call.getString("userAgent", "");
+        String waitForSelector = call.getString("waitForSelector", "");
+        int requestedWaitMs = call.getInt("waitForTimeoutMs", 0);
+        long waitForTimeoutMs = Math.max(0L, Math.min(15000L, requestedWaitMs));
 
         Activity activity = getActivity();
         if (activity == null || activity.isFinishing()) {
@@ -501,7 +504,7 @@ public class CloudflareSolverPlugin extends Plugin {
         }
 
         Handler mainHandler = new Handler(Looper.getMainLooper());
-        mainHandler.post(() -> startChallengeSession(activity, mainHandler, call, rawUrl, interactive, timeoutMs, customUa));
+        mainHandler.post(() -> startChallengeSession(activity, mainHandler, call, rawUrl, interactive, timeoutMs, customUa, waitForSelector, waitForTimeoutMs));
     }
 
     private void startChallengeSession(
@@ -511,7 +514,9 @@ public class CloudflareSolverPlugin extends Plugin {
         String targetUrl,
         boolean interactive,
         long timeoutMs,
-        String customUa
+        String customUa,
+        String waitForSelector,
+        long waitForTimeoutMs
     ) {
         AtomicBoolean finished = new AtomicBoolean(false);
         final WebView[] webViewRef = new WebView[1];
@@ -519,6 +524,7 @@ public class CloudflareSolverPlugin extends Plugin {
         final FrameLayout[] hiddenHostRef = new FrameLayout[1];
         final TextView[] subTvRef = new TextView[1];
         final String[] hostLabelRef = new String[] { targetUrl };
+        final long[] cfClearedAtRef = new long[] { 0L };
 
         Runnable cleanup = () -> {
             mainHandler.removeCallbacksAndMessages(null);
@@ -695,6 +701,10 @@ public class CloudflareSolverPlugin extends Plugin {
 
             webView.loadUrl(targetUrl);
 
+            final String trimmedSelector = waitForSelector != null ? waitForSelector.trim() : "";
+            final String selectorLiteral = !trimmedSelector.isEmpty()
+                ? org.json.JSONObject.quote(trimmedSelector)
+                : "null";
             final long startedAt = System.currentTimeMillis();
             Runnable pollTask = new Runnable() {
                 @Override
@@ -725,9 +735,13 @@ public class CloudflareSolverPlugin extends Plugin {
                     }
 
                     String jsProbe =
-                        "(function(){try{return JSON.stringify({" +
+                        "(function(){try{" +
+                        "var sel=" + selectorLiteral + ";" +
+                        "var sr=!sel||Boolean(document.querySelector(sel));" +
+                        "return JSON.stringify({" +
                         "t:document.title||''," +
                         "u:location.href||''," +
+                        "sr:sr," +
                         "h:document.documentElement?document.documentElement.outerHTML:''" +
                         "});}catch(e){return '';}})()";
 
@@ -740,6 +754,7 @@ public class CloudflareSolverPlugin extends Plugin {
                                 String pageTitle = json.optString("t", "").toLowerCase(Locale.ROOT);
                                 String currentUrl = json.optString("u", targetUrl);
                                 String html = json.optString("h", "");
+                                boolean selectorReady = json.optBoolean("sr", true);
                                 String htmlLower = html.substring(0, Math.min(html.length(), 8000)).toLowerCase(Locale.ROOT);
 
                                 boolean stillChallenge =
@@ -758,7 +773,17 @@ public class CloudflareSolverPlugin extends Plugin {
                                 boolean hasRealContent = html.length() > 2500 && (htmlLower.contains("<a ") || htmlLower.contains("{"));
 
                                 if (!stillChallenge && (hasClearance || hasRealContent)) {
-                                    if (finished.compareAndSet(false, true)) {
+                                    long now = System.currentTimeMillis();
+                                    if (cfClearedAtRef[0] == 0L) {
+                                        cfClearedAtRef[0] = now;
+                                    }
+                                    long postClearElapsed = now - cfClearedAtRef[0];
+                                    long maxSpaWait = waitForTimeoutMs > 0 ? waitForTimeoutMs : 5000L;
+                                    boolean waitDone = (!trimmedSelector.isEmpty())
+                                        ? (selectorReady || postClearElapsed >= maxSpaWait)
+                                        : (waitForTimeoutMs <= 0 || postClearElapsed >= waitForTimeoutMs);
+
+                                    if (waitDone && finished.compareAndSet(false, true)) {
                                         cookieManager.flush();
                                         cleanup.run();
                                         JSObject out = new JSObject();

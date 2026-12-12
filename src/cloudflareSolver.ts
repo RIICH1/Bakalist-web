@@ -16,6 +16,8 @@ interface CloudflareSolverPluginInterface {
     timeoutMs?: number;
     interactive?: boolean;
     userAgent?: string;
+    waitForSelector?: string;
+    waitForTimeoutMs?: number;
   }): Promise<CloudflareSolveResult>;
   getCookies(options: { url: string }): Promise<{ cookie: string }>;
 }
@@ -139,6 +141,8 @@ export async function solveCloudflareOnDevice(
     interactive?: boolean;
     timeoutMs?: number;
     userAgent?: string;
+    waitForSelector?: string;
+    waitForTimeoutMs?: number;
     onProgress?: (elapsedSec: number, totalSec: number) => void;
   } = {},
 ): Promise<CloudflareSolveResult> {
@@ -168,7 +172,7 @@ export async function solveCloudflareOnDevice(
   const interactive = Boolean(options.interactive);
   const timeoutMs = options.timeoutMs ?? (interactive ? 60000 : 25000);
   const totalSec = Math.max(1, Math.round(timeoutMs / 1000));
-  const inflightKey = `${origin}|${interactive ? 'interactive' : 'silent'}`;
+  const inflightKey = `${origin}|${interactive ? 'interactive' : 'silent'}|${options.waitForSelector ? 'spa' : 'std'}`;
 
   let timer: ReturnType<typeof setInterval> | undefined;
   if (options.onProgress) {
@@ -196,6 +200,8 @@ export async function solveCloudflareOnDevice(
         interactive,
         timeoutMs,
         userAgent: options.userAgent,
+        waitForSelector: options.waitForSelector,
+        waitForTimeoutMs: options.waitForTimeoutMs,
       });
       if (res?.solved) {
         if (res.cookie) {

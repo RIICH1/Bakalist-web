@@ -5,13 +5,18 @@ import {
 } from './cloudflareSolver';
 import {
   BUILTIN_SOURCES,
+  createSpaDomainCache,
   DEAD_ZONATMO_HOSTS,
+  DEFAULT_SPA_WAIT_SELECTOR,
   detectMadaraAjaxCandidates,
   extractChaptersFromHtml,
   extractCssBackgroundImage,
   extractReaderImagesFromHtml,
+  extractSpaSiteConfig,
   extractSubmanhwaCards,
   extractZonaTmoCards,
+  isLikelyHtmlDocumentUrl,
+  isSpaEmptyShell,
   matchDedicatedSource,
   normalizeTitleForMatch,
   scoreTitleMatch,
@@ -139,6 +144,13 @@ function isDnsError(err: unknown): boolean {
   );
 }
 
+const clientSpaDomainCache = createSpaDomainCache();
+
+interface DirectSpaOptions {
+  waitForSelector?: string;
+  waitForTimeoutMs?: number;
+}
+
 async function fetchWithRealisticRetryDirect(
   url: string,
   baseUrl: string,
@@ -148,6 +160,7 @@ async function fetchWithRealisticRetryDirect(
   method: 'GET' | 'POST' = 'GET',
   body?: string,
   signal?: AbortSignal,
+  spaOptions?: DirectSpaOptions,
 ): Promise<NativeTextResponse> {
   const safeUrl = assertSafeClientHttpUrl(url);
   const cachedCf = getCachedCfSession(safeUrl) || getCachedCfSession(baseUrl);
@@ -159,6 +172,16 @@ async function fetchWithRealisticRetryDirect(
   const isXhr = Boolean(
     extraHeaders?.['X-Requested-With'] || extraHeaders?.Accept?.includes('application/json'),
   );
+  const isHtmlCandidate = isLikelyHtmlDocumentUrl(safeUrl, undefined, method, isXhr);
+  const knownSpa = isHtmlCandidate ? clientSpaDomainCache.get(safeUrl) : undefined;
+  const effectiveSpaOptions: DirectSpaOptions | undefined =
+    spaOptions ??
+    (knownSpa === true
+      ? {
+          waitForSelector: DEFAULT_SPA_WAIT_SELECTOR,
+          waitForTimeoutMs: 5000,
+        }
+      : undefined);
 
   const res = await enqueueDomainRequest(
     safeUrl,
@@ -194,22 +217,73 @@ async function fetchWithRealisticRetryDirect(
     throw new DOMException('Aborted', 'AbortError');
   }
 
+  const resContentType = res.headers['content-type'] || res.headers['Content-Type'] || '';
+  const htmlCandidateAfterRes =
+    isHtmlCandidate && isLikelyHtmlDocumentUrl(safeUrl, resContentType, method, isXhr);
+  const hasSpaApi = htmlCandidateAfterRes ? Boolean(extractSpaSiteConfig(res.text)?.apiUrl) : false;
+  const needsSpaRender =
+    res.ok && htmlCandidateAfterRes && !hasSpaApi && isSpaEmptyShell(res.text);
+
+  if (res.ok && htmlCandidateAfterRes) {
+    clientSpaDomainCache.set(safeUrl, needsSpaRender);
+  }
+
+  const isChallenge = looksLikeChallenge(res.status, res.text);
   if (
     res.status !== 429 &&
     isNativeCfSolverAvailable() &&
     method === 'GET' &&
     !isXhr &&
-    looksLikeChallenge(res.status, res.text)
+    (isChallenge || needsSpaRender)
   ) {
-    const solved = await solveCloudflareOnDevice(safeUrl, {
+    const activeSpaOpts: DirectSpaOptions | undefined = needsSpaRender
+      ? {
+          waitForSelector: effectiveSpaOptions?.waitForSelector || DEFAULT_SPA_WAIT_SELECTOR,
+          waitForTimeoutMs: effectiveSpaOptions?.waitForTimeoutMs ?? 5000,
+        }
+      : effectiveSpaOptions;
+    let solved = await solveCloudflareOnDevice(safeUrl, {
       interactive: false,
-      timeoutMs: 25000,
+      timeoutMs: activeSpaOpts?.waitForSelector ? 30000 : 25000,
       userAgent: effectiveCustom.userAgent,
+      waitForSelector: activeSpaOpts?.waitForSelector,
+      waitForTimeoutMs: activeSpaOpts?.waitForTimeoutMs,
     });
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
+
+    if (
+      solved.solved &&
+      solved.html &&
+      !looksLikeChallenge(200, solved.html) &&
+      htmlCandidateAfterRes &&
+      !activeSpaOpts?.waitForTimeoutMs &&
+      !extractSpaSiteConfig(solved.html)?.apiUrl &&
+      isSpaEmptyShell(solved.html)
+    ) {
+      clientSpaDomainCache.set(safeUrl, true);
+      const spaSolved = await solveCloudflareOnDevice(safeUrl, {
+        interactive: false,
+        timeoutMs: 30000,
+        userAgent: solved.userAgent || effectiveCustom.userAgent,
+        waitForSelector: DEFAULT_SPA_WAIT_SELECTOR,
+        waitForTimeoutMs: 5000,
+      });
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      if (spaSolved.solved && spaSolved.html && !looksLikeChallenge(200, spaSolved.html)) {
+        solved = spaSolved;
+      }
+    }
+
     if (solved.solved && solved.html && !looksLikeChallenge(200, solved.html)) {
+      if (htmlCandidateAfterRes) {
+        const stillEmpty =
+          !extractSpaSiteConfig(solved.html)?.apiUrl && isSpaEmptyShell(solved.html);
+        if (!stillEmpty) clientSpaDomainCache.set(safeUrl, Boolean(needsSpaRender));
+      }
       return {
         status: 200,
         ok: true,
@@ -218,7 +292,7 @@ async function fetchWithRealisticRetryDirect(
         headers: { 'content-type': 'text/html; charset=utf-8' },
       };
     }
-    if (solved.solved && solved.cookie) {
+    if (solved.solved && solved.cookie && !needsSpaRender) {
       const solvedHeaders = {
         ...buildRequestHeaders(
           baseUrl,
@@ -1507,6 +1581,12 @@ async function runSingleTitleSearch(
       addDomain(ctx.baseUrl);
       for (const domain of ZONATMO_DOMAINS) addDomain(domain);
 
+      const zonaTmoSpaOptions: DirectSpaOptions = {
+        waitForSelector: '.element, .media-list, .media, .manga-item, a[href*="/library/manga/"], a[href*="/manga/"]',
+        waitForTimeoutMs: 5000,
+      };
+      const allQueriesForScore = [q, ...(allSearchTitles ?? [])];
+
       let blockedOutcome: SingleSearchOutcome | null = null;
       let firstNetworkErr: unknown = null;
       let domainRespondedValid = false;
@@ -1531,6 +1611,7 @@ async function runSingleTitleSearch(
                 'GET',
                 undefined,
                 signal,
+                zonaTmoSpaOptions,
               );
               const html = res.text;
               if (looksLikeChallenge(res.status, html)) {
@@ -1545,7 +1626,86 @@ async function runSingleTitleSearch(
                 break;
               }
               if (!res.ok) continue;
+
+              const spaCfg = extractSpaSiteConfig(html);
+              if (spaCfg?.apiUrl) {
+                try {
+                  const apiSearchUrl = `${spaCfg.apiUrl}/listing/manga?search=${encodeURIComponent(variant)}&page=1&postsPerPage=24`;
+                  const apiRes = await fetchWithRealisticRetryDirect(
+                    apiSearchUrl,
+                    domain,
+                    ctx.headers,
+                    20000,
+                    { 'X-App': 'manga', Accept: 'application/json', Referer: `${domain}/` },
+                    'GET',
+                    undefined,
+                    signal,
+                  );
+                  if (apiRes.ok) {
+                    const apiJson = JSON.parse(apiRes.text) as {
+                      data?: {
+                        items?: Array<{
+                          _id?: string | number;
+                          id?: string | number;
+                          title?: string;
+                          slug?: string;
+                          cover?: string;
+                          alt_titles?: string[];
+                        }>;
+                      };
+                    };
+                    domainGotValidPage = true;
+                    domainRespondedValid = true;
+                    const mangaPath = (spaCfg.mangaPrefix || '/manga/').replace(/\/+$/, '');
+                    const imgBase = (spaCfg.imageUrl || `${domain}/wp-content/uploads`).replace(/\/+$/, '');
+                    const spaResults: Array<{ item: SourceMangaResult; score: number }> = [];
+                    for (const entry of apiJson.data?.items ?? []) {
+                      const entryTitle = String(entry.title || '').trim();
+                      const slug = String(entry.slug || '').trim();
+                      if (!entryTitle || !slug) continue;
+                      const candidates = [entryTitle, ...(Array.isArray(entry.alt_titles) ? entry.alt_titles : [])];
+                      let bestSc = 0;
+                      for (const qt of [variant, ...allQueriesForScore]) {
+                        for (const ct of candidates) {
+                          bestSc = Math.max(bestSc, scoreTitleMatch(qt, ct));
+                        }
+                      }
+                      if (bestSc < 35) continue;
+                      const rawCov = entry.cover
+                        ? entry.cover.startsWith('http')
+                          ? entry.cover
+                          : `${imgBase}${entry.cover.startsWith('/') ? '' : '/'}${entry.cover}`
+                        : null;
+                      spaResults.push({
+                        score: bestSc,
+                        item: {
+                          id: String(entry._id ?? entry.id ?? slug),
+                          title: entryTitle,
+                          url: `${domain}${mangaPath.startsWith('/') ? '' : '/'}${mangaPath}/${slug}`,
+                          coverUrl: rawCov,
+                          sourceId: ctx.sourceId,
+                          sourceName: ctx.name,
+                          lang: ctx.lang,
+                          baseUrl: domain,
+                        },
+                      });
+                    }
+                    if (spaResults.length > 0) {
+                      spaResults.sort((a, b) => b.score - a.score);
+                      return {
+                        status: 'ok',
+                        results: spaResults.slice(0, 24).map((x) => x.item),
+                      };
+                    }
+                  }
+                } catch {
+                  // Continue to HTML extraction fallback
+                }
+              }
+
+              const emptySpa = isSpaEmptyShell(html);
               if (
+                !emptySpa &&
                 html.length > 2000 &&
                 (html.includes('/library') ||
                   html.includes('TuMangaOnline') ||
@@ -1556,8 +1716,7 @@ async function runSingleTitleSearch(
               }
               const extracted = extractZonaTmoCards(html, domain, [
                 variant,
-                q,
-                ...(allSearchTitles ?? []),
+                ...allQueriesForScore,
               ]);
               if (extracted.length > 0) {
                 return {
@@ -1791,7 +1950,7 @@ async function runSingleTitleSearch(
         return { status: 'ok', results: jsonParsed.results.slice(0, 20) };
       }
 
-      if (/\/library\/|class=["'][^"']*\belement\b/i.test(body)) {
+      if (/\/library\/|class=["'][^"']*\b(?:element|manga-item)\b/i.test(body)) {
         const tmoCards = extractZonaTmoCards(body, ctx.baseUrl, [primaryQ, q]);
         if (tmoCards.length > 0) {
           return {
@@ -2458,7 +2617,25 @@ export async function fetchSourceChaptersDirect(params: {
       return returnChapters({ sourceId: ctx.sourceId, sourceName: ctx.name, baseUrl: ctx.baseUrl, matchedManga, chapters });
     }
 
-    const res = await fetchWithRealisticRetryDirect(targetMangaUrl, ctx.baseUrl, ctx.headers, 30000);
+    const chapterSpaOptions: DirectSpaOptions | undefined =
+      ctx.adapterId === 'zonatmo'
+        ? {
+            waitForSelector:
+              '.upload-link, .chapter-list, .chapter-item, [class*="chapter"], a[href*="view_uploads"], a[href*="/leer/"]',
+            waitForTimeoutMs: 5000,
+          }
+        : undefined;
+    const res = await fetchWithRealisticRetryDirect(
+      targetMangaUrl,
+      ctx.baseUrl,
+      ctx.headers,
+      30000,
+      undefined,
+      'GET',
+      undefined,
+      undefined,
+      chapterSpaOptions,
+    );
     const html = res.text;
     if (looksLikeChallenge(res.status, html)) {
       const blocked = buildBlockedHttpOutcome(res.status, ctx);
@@ -2659,13 +2836,75 @@ export async function fetchSourceChaptersDirect(params: {
         });
       }
     } else {
-      const extracted = extractChaptersFromHtml(html, targetMangaUrl, {
-        sourceId: ctx.sourceId,
-        name: ctx.name,
-        lang: ctx.lang,
-        baseUrl: ctx.baseUrl,
-      });
-      chapters.push(...extracted);
+      const spaCfg = ctx.adapterId === 'zonatmo' ? extractSpaSiteConfig(html) : null;
+      if (spaCfg?.apiUrl) {
+        try {
+          const slug = new URL(targetMangaUrl).pathname.split('/').filter(Boolean).pop() || '';
+          if (slug) {
+            const originDomain = new URL(targetMangaUrl).origin;
+            const chApiUrl = `${spaCfg.apiUrl}/single/manga/${encodeURIComponent(slug)}/chapters?page=1&postsPerPage=300&order=desc`;
+            const chRes = await fetchWithRealisticRetryDirect(
+              chApiUrl,
+              originDomain,
+              ctx.headers,
+              20000,
+              { 'X-App': 'manga', Accept: 'application/json', Referer: targetMangaUrl },
+            );
+            if (chRes.ok) {
+              const chJson = JSON.parse(chRes.text) as {
+                data?: {
+                  items?: Array<{
+                    _id?: string | number;
+                    id?: string | number;
+                    slug?: string;
+                    number?: string | number;
+                    chapter_number?: string | number;
+                    title?: string;
+                    name?: string;
+                    created_at?: string;
+                    url?: string;
+                  }>;
+                };
+              };
+              for (const item of chJson.data?.items ?? []) {
+                const chSlug = String(item.slug || item._id || item.id || '').trim();
+                const rawUrl = item.url || (chSlug ? `${originDomain}/leer/${slug}/${chSlug}` : '');
+                if (!rawUrl || seen.has(rawUrl)) continue;
+                seen.add(rawUrl);
+                const rawNum = String(item.number ?? item.chapter_number ?? chSlug);
+                const num = parseChapterNumber(rawNum);
+                const label =
+                  (item.title || item.name || '').trim() ||
+                  (num > 0 ? `Capítulo ${num}` : `Capítulo ${rawNum}`);
+                chapters.push({
+                  id: String(item._id ?? item.id ?? rawUrl),
+                  number: num,
+                  title: label,
+                  url: rawUrl.startsWith('http') ? rawUrl : toAbsoluteUrl(rawUrl, originDomain),
+                  date: item.created_at ? String(item.created_at).slice(0, 10) : 'Disponible',
+                  group: ctx.name,
+                  lang: ctx.lang,
+                  sourceId: ctx.sourceId,
+                  sourceName: ctx.name,
+                  baseUrl: ctx.baseUrl,
+                });
+              }
+            }
+          }
+        } catch {
+          // Fall back to HTML chapter extraction
+        }
+      }
+
+      if (chapters.length === 0) {
+        const extracted = extractChaptersFromHtml(html, targetMangaUrl, {
+          sourceId: ctx.sourceId,
+          name: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+        });
+        chapters.push(...extracted);
+      }
 
       if (chapters.length === 0) {
         const madara = detectMadaraAjaxCandidates(html, targetMangaUrl, ctx.baseUrl);
@@ -2870,7 +3109,24 @@ export async function fetchReaderPagesDirect(params: {
       targetUrl = `${targetUrl.replace(/\/+$/, '')}/images?is_prev=False&current_page=1&reading_style=long_strip`;
     }
 
-    const res = await fetchWithRealisticRetryDirect(targetUrl, ctx.baseUrl, ctx.headers, 30000);
+    const readerSpaOptions: DirectSpaOptions | undefined =
+      ctx.adapterId === 'zonatmo'
+        ? {
+            waitForSelector: 'img.viewer-image, #main-container img, .reading-content img',
+            waitForTimeoutMs: 4000,
+          }
+        : undefined;
+    const res = await fetchWithRealisticRetryDirect(
+      targetUrl,
+      ctx.baseUrl,
+      ctx.headers,
+      30000,
+      undefined,
+      'GET',
+      undefined,
+      undefined,
+      readerSpaOptions,
+    );
     const html = res.text;
     if (looksLikeChallenge(res.status, html)) {
       const blocked = buildBlockedHttpOutcome(res.status, ctx);
