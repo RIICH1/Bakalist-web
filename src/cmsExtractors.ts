@@ -70,10 +70,12 @@ export const BUILTIN_SOURCES: DedicatedSourceDef[] = [
     id: 'zonatmo',
     name: 'ZonaTMO',
     lang: 'es',
-    baseUrl: 'https://zonatmo.com',
+    baseUrl: 'https://zonatmo.org',
     hosts: [
-      'zonatmo.com',
       'zonatmo.org',
+      'www.zonatmo.org',
+      'zonatmo.net',
+      'zonatmo.com',
       'lectortmo.com',
       'lectortmo.online',
       'visortmo.com',
@@ -81,7 +83,7 @@ export const BUILTIN_SOURCES: DedicatedSourceDef[] = [
       'zonatmo',
       'lectortmo',
     ],
-    note: 'Catálogo español LectorTMO / ZonaTMO con búsqueda por /library y portadas CSS.',
+    note: 'Catálogo español ZonaTMO (zonatmo.org) con búsqueda multi-título y soporte de espejos.',
   },
   {
     id: 'submanhwa',
@@ -92,6 +94,22 @@ export const BUILTIN_SOURCES: DedicatedSourceDef[] = [
     note: 'Catálogo en español con búsqueda filtrada por palabra clave.',
   },
 ];
+
+export const ZONATMO_DOMAINS = [
+  'https://zonatmo.org',
+  'https://www.zonatmo.org',
+  'https://zonatmo.net',
+];
+
+export const DEAD_ZONATMO_HOSTS = new Set([
+  'zonatmo.com',
+  'www.zonatmo.com',
+  'lectortmo.com',
+  'www.lectortmo.com',
+  'lectortmo.online',
+  'visortmo.com',
+  'www.visortmo.com',
+]);
 
 export function matchDedicatedSource(idOrUrl: string): DedicatedSourceDef | undefined {
   const needle = idOrUrl.toLowerCase().trim();
@@ -281,9 +299,18 @@ export function scoreTitleMatch(query: string, candidate: string): number {
   const cCompact = c.replace(/\s+/g, '');
   if (qCompact.length >= 4 && qCompact === cCompact) return 96;
 
+  const hasCjk = /[\u3040-\u30ff\u4e00-\u9faf\uac00-\ud7af]/.test(q);
+  const minSubLen = hasCjk ? 2 : 4;
   const minLen = Math.min(q.length, c.length);
-  if (minLen >= 4 && (c.startsWith(q) || q.startsWith(c))) return 85;
-  if (minLen >= 4 && (c.includes(q) || q.includes(c))) return 75;
+  if (minLen >= minSubLen && (c.startsWith(q) || q.startsWith(c))) return 85;
+  if (minLen >= minSubLen && (c.includes(q) || q.includes(c))) return 75;
+  if (
+    qCompact.length >= (hasCjk ? 2 : 4) &&
+    cCompact.length >= (hasCjk ? 2 : 4) &&
+    (cCompact.includes(qCompact) || qCompact.includes(cCompact))
+  ) {
+    return 75;
+  }
 
   const rawQWords = q.split(' ').filter(Boolean);
   let qMeaningful = rawQWords.filter((w) => w.length >= 3 && !MATCH_STOP_WORDS.has(w));
@@ -307,7 +334,6 @@ export function scoreTitleMatch(query: string, candidate: string): number {
   }
 
   if (exactOverlap === 0) {
-    // Allow prefix root match for long distinctive tokens (e.g. "sekitou" vs "sekitou...", >=5 chars)
     let fuzzyHits = 0;
     for (const qw of qMeaningful) {
       if (qw.length < 5) continue;
@@ -345,47 +371,79 @@ export function extractZonaTmoCards(
     return best;
   };
 
-  // ZonaTMO wraps each result in <div class="element" ...> with <a href=".../library/manga/..."> and inline <style> background-image
-  const cardBlocks: string[] = [];
-  const elementRegex = /<div[^>]+class=["'][^"']*\belement\b[^"']*["'][^>]*>([\s\S]*?)<\/a>\s*<\/div>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = elementRegex.exec(html)) !== null) {
-    cardBlocks.push(m[0]);
-  }
-  if (cardBlocks.length === 0) {
-    const anchorRegex =
-      /<a[^>]+href=["']([^"']*\/library\/(?:manga|manhwa|manhua|one_shot|doujinshi|novel|oel)\/[^"'#?]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-    while ((m = anchorRegex.exec(html)) !== null) {
-      cardBlocks.push(m[0]);
+  // Map CSS class selectors (e.g. .book-thumbnail-12345 { background-image: url(...) }) across the page
+  const styleBgByClass = new Map<string, string>();
+  const styleBlockRegex = /<style[^>]*>([\s\S]*?)<\/style>/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = styleBlockRegex.exec(html)) !== null) {
+    const ruleRegex = /\.([a-zA-Z0-9_-]+)\s*\{[^}]*?background-image\s*:\s*url\(\s*(['"]?)([^'")\s]+)\2\s*\)/gi;
+    let rm: RegExpExecArray | null;
+    while ((rm = ruleRegex.exec(sm[1])) !== null) {
+      const cls = rm[1];
+      const imgUrl = decodeHtmlEntities(rm[3].trim());
+      if (imgUrl && !imgUrl.toLowerCase().startsWith('data:image/')) {
+        styleBgByClass.set(cls, imgUrl);
+      }
     }
   }
 
-  for (const block of cardBlocks) {
-    const hrefMatch = block.match(
-      /href=["']([^"']*\/library\/(?:manga|manhwa|manhua|one_shot|doujinshi|novel|oel)\/[^"'#?]+)["']/i,
-    );
-    if (!hrefMatch?.[1]) continue;
+  const findStyleBgInBlock = (block: string): string | undefined => {
+    const classMatches = block.matchAll(/class=["']([^"']+)["']/gi);
+    for (const cm of classMatches) {
+      for (const cls of cm[1].split(/\s+/)) {
+        const hit = styleBgByClass.get(cls);
+        if (hit) return hit;
+      }
+    }
+    return undefined;
+  };
+
+  const hrefPattern =
+    /href=["']([^"']*\/(?:library\/(?:manga|manhwa|manhua|one_shot|doujinshi|novel|oel)|series|manga)\/[^"'#?]+)["']/i;
+
+  const pushBlock = (block: string) => {
+    const hrefMatch = block.match(hrefPattern);
+    if (!hrefMatch?.[1]) return;
     const absUrl = toAbsoluteUrl(hrefMatch[1], baseUrl).replace(/\/+$/, '');
-    if (!absUrl || seen.has(absUrl)) continue;
-    seen.add(absUrl);
+    const lowerUrl = absUrl.toLowerCase();
+    if (
+      !absUrl ||
+      seen.has(absUrl) ||
+      lowerUrl.includes('/chapter') ||
+      lowerUrl.includes('/capitulo') ||
+      lowerUrl.includes('/genre') ||
+      lowerUrl.includes('/tag/')
+    ) {
+      return;
+    }
 
     const h4Title =
       block.match(/<h4[^>]*\btitle=["']([^"']+)["'][^>]*>/i)?.[1] ||
       block.match(/<h4[^>]*>([\s\S]*?)<\/h4>/i)?.[1];
+    const headingTitle =
+      block.match(/class=["'][^"']*(?:media-title|list-group-item-heading|card-title)[^"']*["'][^>]*>([\s\S]*?)<\/(?:h\d|div|span|a|p)>/i)?.[1];
     const anchorTitle = block.match(/\btitle=["']([^"']+)["']/i)?.[1];
     const altTitle = block.match(/\balt=["']([^"']+)["']/i)?.[1];
+    const anchorInner = block.match(/<a[^>]+href=["'][^"']+["'][^>]*>([\s\S]*?)<\/a>/i)?.[1];
     const slugTitle = absUrl.split('/').filter(Boolean).pop()?.replace(/-/g, ' ') || '';
     const title = decodeHtmlEntities(
-      stripTags(h4Title || anchorTitle || altTitle || slugTitle),
+      stripTags(h4Title || headingTitle || anchorTitle || altTitle || anchorInner || slugTitle),
     );
-    if (!title || title.length < 2) continue;
+    if (!title || title.length < 2) return;
 
     const score = cleanQueries.length > 0 ? scoreFor(title) : 50;
-    if (cleanQueries.length > 0 && score < 35) continue;
+    if (cleanQueries.length > 0 && score < 35) return;
 
-    const rawImg = extractImageAttr(block) || extractCssBackgroundImage(block);
+    seen.add(absUrl);
+    const rawImg =
+      extractImageAttr(block) ||
+      extractCssBackgroundImage(block) ||
+      findStyleBgInBlock(block);
     const idParts = absUrl.split('/').filter(Boolean);
-    const id = idParts.length >= 2 ? `${idParts[idParts.length - 2]}-${idParts[idParts.length - 1]}` : idParts.pop() || absUrl;
+    const id =
+      idParts.length >= 2
+        ? `${idParts[idParts.length - 2]}-${idParts[idParts.length - 1]}`
+        : idParts.pop() || absUrl;
 
     items.push({
       id,
@@ -394,6 +452,30 @@ export function extractZonaTmoCards(
       rawCover: rawImg ? decodeObfuscatedImageUrl(rawImg, baseUrl) : null,
       score,
     });
+  };
+
+  // 1. Split by known card containers (.element, .media, .list-group-item, .card) without greedy cross-card spanning
+  const containerMarkers = /<(?:div|li|article)[^>]+class=["'][^"']*\b(?:element|media|list-group-item|card)\b[^"']*["'][^>]*>/gi;
+  const markerIndices: number[] = [];
+  let mm: RegExpExecArray | null;
+  while ((mm = containerMarkers.exec(html)) !== null) {
+    markerIndices.push(mm.index);
+  }
+  for (let i = 0; i < markerIndices.length; i += 1) {
+    const start = markerIndices[i];
+    const end = Math.min(
+      markerIndices[i + 1] ?? html.length,
+      start + 3200,
+    );
+    pushBlock(html.slice(start, end));
+  }
+
+  // 2. Fallback: direct anchor scan for /library/... or /series/... links
+  const anchorRegex =
+    /<a[^>]+href=["']([^"']*\/(?:library\/(?:manga|manhwa|manhua|one_shot|doujinshi|novel|oel)|series|manga)\/[^"'#?]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let am: RegExpExecArray | null;
+  while ((am = anchorRegex.exec(html)) !== null) {
+    pushBlock(am[0]);
   }
 
   items.sort((a, b) => b.score - a.score);

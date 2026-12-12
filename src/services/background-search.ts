@@ -279,7 +279,7 @@ export class BackgroundSearchService {
     const controller = new AbortController();
     const initialAlts = (params.alternativeTitles ?? [])
       .filter((t) => Boolean(t && t.trim()) && t.trim().toLowerCase() !== cleanQuery.toLowerCase())
-      .slice(0, 4);
+      .slice(0, 8);
 
     const loadingIds: Record<string, boolean> = {};
     for (const src of targetSources) {
@@ -344,7 +344,7 @@ export class BackgroundSearchService {
           if (controller.signal.aborted) return;
           activeAlts = resolved.alternativeTitles
             .filter((t) => t.trim().toLowerCase() !== cleanLower)
-            .slice(0, 4);
+            .slice(0, 8);
           job.alternativeTitles = activeAlts;
         } catch {
           // Alternative titles lookup is optional

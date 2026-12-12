@@ -15,6 +15,7 @@ import type {
 } from './types.ts';
 import {
   BUILTIN_SOURCES,
+  DEAD_ZONATMO_HOSTS,
   detectMadaraAjaxCandidates,
   extractChaptersFromHtml,
   extractCssBackgroundImage,
@@ -24,6 +25,7 @@ import {
   matchDedicatedSource,
   normalizeTitleForMatch,
   scoreTitleMatch,
+  ZONATMO_DOMAINS,
 } from './cmsExtractors.ts';
 import {
   enqueueDomainRequest,
@@ -1340,11 +1342,15 @@ function buildQueryVariants(rawQuery: string): string[] {
   push(noPunct);
   const norm = normalizeTitleForMatch(rawQuery);
   push(norm);
+  const compact = norm.replace(/\s+/g, '');
+  if (compact.length >= 3 && compact !== norm) {
+    push(compact);
+  }
   const words = norm.split(' ').filter((w) => w.length > 2);
   if (words.length >= 2) {
     push(words.slice(0, 3).join(' '));
   }
-  return variants.slice(0, 3);
+  return variants.slice(0, 4);
 }
 
 function buildTitleBatch(primaryQuery: string, alternativeTitles?: string[]): string[] {
@@ -1361,11 +1367,19 @@ function buildTitleBatch(primaryQuery: string, alternativeTitles?: string[]): st
 
   pushTitle(primaryQuery);
   const alts = Array.isArray(alternativeTitles) ? alternativeTitles : [];
-  // Prioritize Latin / Romaji / EN / ES alternatives cleanly after primary query, up to 4 additional
+  // Reserve room for both Latin/Romaji and non-Latin/CJK titles so CJK aliases are not truncated
   const latinAlts = alts.filter((t) => /[a-zA-Z]/.test(t));
   const otherAlts = alts.filter((t) => !/[a-zA-Z]/.test(t));
-  for (const t of [...latinAlts, ...otherAlts]) {
+  for (const t of latinAlts.slice(0, 4)) {
     if (batch.length >= 5) break;
+    pushTitle(t);
+  }
+  for (const t of otherAlts.slice(0, 4)) {
+    if (batch.length >= 8) break;
+    pushTitle(t);
+  }
+  for (const t of latinAlts.slice(4)) {
+    if (batch.length >= 8) break;
     pushTitle(t);
   }
   return batch;
@@ -1407,6 +1421,16 @@ function resolveAdapterContext(
       }
     } catch {
       // Keep default or dedicated baseUrl when invalid
+    }
+  }
+  if (adapterId === 'zonatmo') {
+    try {
+      const resolvedHost = new URL(resolvedBase).hostname.toLowerCase();
+      if (DEAD_ZONATMO_HOSTS.has(resolvedHost)) {
+        resolvedBase = ZONATMO_DOMAINS[0];
+      }
+    } catch {
+      resolvedBase = ZONATMO_DOMAINS[0];
     }
   }
   const resolvedName =
@@ -1557,6 +1581,7 @@ async function runSingleTitleSearch(
   ctx: ReturnType<typeof resolveAdapterContext>,
   q: string,
   maxVariants = 3,
+  allSearchTitles?: string[],
 ): Promise<SingleSearchOutcome> {
   const variants = buildQueryVariants(q).slice(0, maxVariants);
 
@@ -1565,7 +1590,7 @@ async function runSingleTitleSearch(
       for (const variant of variants) {
         const apiUrl =
           `https://api.mangadex.org/manga?title=${encodeURIComponent(variant)}` +
-          `&limit=18&includes[]=cover_art&order[followedCount]=desc` +
+          `&limit=18&includes[]=cover_art&order[relevance]=desc` +
           `&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica&contentRating[]=pornographic`;
         const res = await fetchMangaDexApi(apiUrl, ctx.headers, 30000);
         const body = await res.text();
@@ -1619,7 +1644,7 @@ async function runSingleTitleSearch(
             (r) => r.type === 'cover_art' && r.attributes?.fileName,
           );
           const rawCover = coverRel?.attributes?.fileName
-            ? `https://uploads.mangadex.org/covers/${item.id}/${coverRel.attributes.fileName}.256.jpg`
+            ? `https://uploads.mangadex.org/covers/${item.id}/${coverRel.attributes.fileName}.512.jpg`
             : null;
 
           results.push({
@@ -1885,40 +1910,102 @@ async function runSingleTitleSearch(
     }
 
     if (ctx.adapterId === 'zonatmo') {
-      for (const variant of variants) {
-        const candidateUrls = [
-          `${ctx.baseUrl}/library?_pg=1&title=${encodeURIComponent(variant)}`,
-          `${ctx.baseUrl}/library?title=${encodeURIComponent(variant)}`,
-        ];
-        for (const targetUrl of candidateUrls) {
-          const res = await fetchWithRealisticRetry(
-            targetUrl,
-            ctx.baseUrl,
-            ctx.headers,
-            30000,
-          );
-          const html = await res.text();
-          if (looksLikeChallenge(res.status, html)) {
-            return buildBlockedHttpOutcome(res.status, ctx);
-          }
-          if (!res.ok) continue;
-          const extracted = extractZonaTmoCards(html, ctx.baseUrl, [variant, q]);
-          if (extracted.length > 0) {
-            return {
-              status: 'ok',
-              results: extracted.slice(0, 24).map((item) => ({
-                id: item.id,
-                title: item.title,
-                url: item.url,
-                coverUrl: item.rawCover ? makeProxyImageUrl(item.rawCover, `${ctx.baseUrl}/`, ctx.hkey) : null,
-                sourceId: ctx.sourceId,
-                sourceName: ctx.name,
-                lang: ctx.lang,
-                baseUrl: ctx.baseUrl,
-              })),
-            };
-          }
+      const candidateDomains: string[] = [];
+      const addDomain = (rawDomain: string) => {
+        const clean = rawDomain.replace(/\/+$/, '');
+        if (!clean) return;
+        try {
+          const host = new URL(clean).hostname.toLowerCase();
+          if (DEAD_ZONATMO_HOSTS.has(host)) return;
+        } catch {
+          return;
         }
+        if (!candidateDomains.includes(clean)) candidateDomains.push(clean);
+      };
+      addDomain(ctx.baseUrl);
+      for (const domain of ZONATMO_DOMAINS) addDomain(domain);
+
+      let blockedOutcome: SingleSearchOutcome | null = null;
+      let firstNetworkErr: unknown = null;
+      let domainRespondedValid = false;
+
+      for (const domain of candidateDomains) {
+        let domainFailedTransport = false;
+        let domainGotValidPage = false;
+
+        for (const variant of variants) {
+          const candidateUrls = [
+            `${domain}/library?_pg=1&title=${encodeURIComponent(variant)}`,
+            `${domain}/library?title=${encodeURIComponent(variant)}`,
+          ];
+          for (const targetUrl of candidateUrls) {
+            try {
+              const res = await fetchWithRealisticRetry(
+                targetUrl,
+                domain,
+                ctx.headers,
+                30000,
+              );
+              const html = await res.text();
+              if (looksLikeChallenge(res.status, html)) {
+                if (!blockedOutcome) {
+                  blockedOutcome = buildBlockedHttpOutcome(res.status, { ...ctx, baseUrl: domain });
+                }
+                domainFailedTransport = true;
+                break;
+              }
+              if (!res.ok) continue;
+              if (
+                html.length > 2000 &&
+                (html.includes('/library') ||
+                  html.includes('TuMangaOnline') ||
+                  html.includes('zonatmo'))
+              ) {
+                domainGotValidPage = true;
+                domainRespondedValid = true;
+              }
+              const extracted = extractZonaTmoCards(html, domain, [
+                variant,
+                q,
+                ...(allSearchTitles ?? []),
+              ]);
+              if (extracted.length > 0) {
+                return {
+                  status: 'ok',
+                  results: extracted.slice(0, 24).map((item) => ({
+                    id: item.id,
+                    title: item.title,
+                    url: item.url,
+                    coverUrl: item.rawCover ? makeProxyImageUrl(item.rawCover, `${domain}/`, ctx.hkey) : null,
+                    sourceId: ctx.sourceId,
+                    sourceName: ctx.name,
+                    lang: ctx.lang,
+                    baseUrl: domain,
+                  })),
+                };
+              }
+            } catch (err) {
+              if (!firstNetworkErr) firstNetworkErr = err;
+              domainFailedTransport = true;
+              break;
+            }
+          }
+          if (domainFailedTransport) break;
+        }
+
+        if (domainGotValidPage) {
+          break;
+        }
+      }
+
+      if (blockedOutcome && !domainRespondedValid) {
+        return blockedOutcome;
+      }
+      if (firstNetworkErr && !domainRespondedValid) {
+        return {
+          ...classifyNetworkOrParseError(firstNetworkErr, ctx.name, ctx.baseUrl),
+          results: [],
+        };
       }
       return { status: 'empty', results: [] };
     }
@@ -2267,8 +2354,9 @@ export async function searchSourceCatalog(params: {
     for (let i = 0; i < orderedBatch.length; i += 1) {
       const candidateQ = orderedBatch[i];
       testedQueries.push(candidateQ);
-      const maxVars = i === 0 ? (ctx.adapterId === 'mangasin' ? 2 : 3) : 1;
-      const outcome = await runSingleTitleSearch(ctx, candidateQ, maxVars);
+      const maxVars =
+        i === 0 ? (ctx.adapterId === 'mangasin' ? 2 : 4) : ctx.adapterId === 'zonatmo' ? 2 : 1;
+      const outcome = await runSingleTitleSearch(ctx, candidateQ, maxVars, orderedBatch);
       if (outcome.status === 'ok' && outcome.results.length > 0) {
         return {
           sourceId: ctx.sourceId,
@@ -2505,46 +2593,61 @@ export async function fetchSourceChaptersFromSite(params: {
   };
 
   try {
-    let targetMangaUrl = params.mangaUrl;
+    const normalizeZonaTmoTarget = (rawUrl: string): string => {
+      if (ctx.adapterId !== 'zonatmo') return rawUrl;
+      try {
+        const parsed = new URL(rawUrl);
+        if (DEAD_ZONATMO_HOSTS.has(parsed.hostname.toLowerCase())) {
+          const liveBase = new URL(ctx.baseUrl.startsWith('http') ? ctx.baseUrl : ZONATMO_DOMAINS[0]);
+          parsed.protocol = liveBase.protocol;
+          parsed.hostname = liveBase.hostname;
+          parsed.port = liveBase.port;
+          return parsed.toString();
+        }
+      } catch {
+        // Keep rawUrl
+      }
+      return rawUrl;
+    };
+
+    let targetMangaUrl = params.mangaUrl ? normalizeZonaTmoTarget(params.mangaUrl) : undefined;
     let matchedManga: SourceMangaResult | null = null;
 
     if (!targetMangaUrl) {
-      const latinAlts = (params.alternativeTitles ?? []).filter((t) => /[a-zA-Z]/.test(t));
-      const otherAlts = (params.alternativeTitles ?? []).filter((t) => !/[a-zA-Z]/.test(t));
-      const queries = Array.from(new Set([params.seriesTitle, ...latinAlts, ...otherAlts].filter(Boolean))).slice(0, 5);
-      let best: { item: SourceMangaResult; score: number } | null = null;
-
-      for (const q of queries) {
-        const searchRes = await searchSourceCatalog({
+      const searchRes = await searchSourceCatalog({
+        sourceId: ctx.sourceId,
+        baseUrl: ctx.baseUrl,
+        query: params.seriesTitle,
+        alternativeTitles: params.alternativeTitles,
+        customHeaders: ctx.headers,
+      });
+      if (
+        searchRes.results.length === 0 &&
+        searchRes.error &&
+        (searchRes.requiresHeaders ||
+          searchRes.status === 'dns' ||
+          searchRes.status === 'error')
+      ) {
+        return {
           sourceId: ctx.sourceId,
+          sourceName: ctx.name,
           baseUrl: ctx.baseUrl,
-          query: q,
-          customHeaders: ctx.headers,
-        });
-        if (
-          searchRes.results.length === 0 &&
-          searchRes.error &&
-          (searchRes.requiresHeaders ||
-            searchRes.status === 'dns' ||
-            searchRes.status === 'error')
-        ) {
-          return {
-            sourceId: ctx.sourceId,
-            sourceName: ctx.name,
-            baseUrl: ctx.baseUrl,
-            matchedManga: null,
-            chapters: [],
-            requiresHeaders: Boolean(searchRes.requiresHeaders),
-            error: searchRes.error,
-          };
+          matchedManga: null,
+          chapters: [],
+          requiresHeaders: Boolean(searchRes.requiresHeaders),
+          error: searchRes.error,
+        };
+      }
+      const allQueries = buildTitleBatch(params.seriesTitle, params.alternativeTitles);
+      let best: { item: SourceMangaResult; score: number } | null = null;
+      for (const item of searchRes.results) {
+        let sc = scoreTitleMatch(params.seriesTitle, item.title);
+        for (const q of allQueries) {
+          sc = Math.max(sc, scoreTitleMatch(q, item.title));
         }
-        for (const item of searchRes.results) {
-          const sc = Math.max(scoreTitleMatch(params.seriesTitle, item.title), scoreTitleMatch(q, item.title));
-          if (!best || sc > best.score) {
-            best = { item, score: sc };
-          }
+        if (!best || sc > best.score) {
+          best = { item, score: sc };
         }
-        if (best && best.score >= 70) break;
       }
 
       if (!best || best.score < 20) {
@@ -2558,7 +2661,7 @@ export async function fetchSourceChaptersFromSite(params: {
         };
       }
       matchedManga = best.item;
-      targetMangaUrl = best.item.url;
+      targetMangaUrl = normalizeZonaTmoTarget(best.item.url);
     }
 
     if (ctx.adapterId === 'mangadex') {
@@ -3108,6 +3211,20 @@ export async function fetchReaderPagesFromSite(params: {
     }
 
     let targetUrl = params.chapterUrl;
+    if (ctx.adapterId === 'zonatmo') {
+      try {
+        const parsed = new URL(targetUrl);
+        if (DEAD_ZONATMO_HOSTS.has(parsed.hostname.toLowerCase())) {
+          const liveBase = new URL(ctx.baseUrl.startsWith('http') ? ctx.baseUrl : ZONATMO_DOMAINS[0]);
+          parsed.protocol = liveBase.protocol;
+          parsed.hostname = liveBase.hostname;
+          parsed.port = liveBase.port;
+          targetUrl = parsed.toString();
+        }
+      } catch {
+        // Keep targetUrl
+      }
+    }
 
     if (ctx.adapterId === 'weebcentral' && !targetUrl.includes('/images')) {
       targetUrl = `${targetUrl.replace(/\/+$/, '')}/images?is_prev=False&current_page=1&reading_style=long_strip`;
@@ -3239,8 +3356,7 @@ export async function proxyRemoteImage(params: {
   const headers: Record<string, string> = {
     'User-Agent':
       sanitizeHeaderValue(custom?.userAgent) ||
-      cfSession?.userAgent ||
-      DEFAULT_UA,
+      (isMangaDexImg ? MANGADEX_API_UA : cfSession?.userAgent || DEFAULT_UA),
     Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
     'Accept-Language': 'es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7',
     Referer: sanitizeHeaderValue(custom?.referer) || cleanRefererParam || targetOrigin || '',
@@ -3250,12 +3366,16 @@ export async function proxyRemoteImage(params: {
   if (cleanCookie) headers.Cookie = cleanCookie;
 
   const candidateUrls = [params.url];
-  if (/^https:\/\/uploads\.mangadex\.org\/covers\/[^/]+\/[^/]+?\.(?:256|512)\.jpg$/i.test(params.url)) {
-    const baseCover = params.url.replace(/\.(?:256|512)\.jpg$/i, '');
-    if (params.url.toLowerCase().endsWith('.256.jpg')) {
-      candidateUrls.push(`${baseCover}.512.jpg`, baseCover);
-    } else if (params.url.toLowerCase().endsWith('.512.jpg')) {
-      candidateUrls.push(`${baseCover}.256.jpg`, baseCover);
+  if (/^https:\/\/uploads\.mangadex\.org\/covers\/[^/]+\/[^/]+$/i.test(params.url)) {
+    if (/\.(?:256|512)\.jpg$/i.test(params.url)) {
+      const baseCover = params.url.replace(/\.(?:256|512)\.jpg$/i, '');
+      if (params.url.toLowerCase().endsWith('.256.jpg')) {
+        candidateUrls.push(`${baseCover}.512.jpg`, baseCover);
+      } else {
+        candidateUrls.push(`${baseCover}.256.jpg`, baseCover);
+      }
+    } else if (/\.(?:jpe?g|png|webp|gif)$/i.test(params.url)) {
+      candidateUrls.push(`${params.url}.512.jpg`, `${params.url}.256.jpg`);
     }
   }
 

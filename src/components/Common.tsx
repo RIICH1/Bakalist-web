@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen } from 'lucide-react';
 import { fetchNativeImageObjectUrl, isNativeRuntime } from '../nativeHttp';
 import { getOriginFlag, getOriginLabel, type OriginSeriesInput } from '../origin';
 import type { MangaOrigin, ViewMode } from '../types';
@@ -147,47 +148,60 @@ export function OriginFlag({
   );
 }
 
+function isMangaDexCoverUrl(url: string): boolean {
+  return (
+    url.includes('uploads.mangadex.org/covers/') ||
+    url.includes('uploads.mangadex.org%2Fcovers%2F') ||
+    url.includes('mangadex.network')
+  );
+}
+
 export function buildMangaDexCoverCandidates(rawUrl: string | null): string[] {
   if (!rawUrl) return [];
   const trimmed = rawUrl.trim();
   if (!trimmed) return [];
 
-  const mdCoverPattern = /^https:\/\/uploads\.mangadex\.org\/covers\/[^/]+\/[^/]+?\.(?:256|512)\.jpg$/i;
-  const out: string[] = [trimmed];
+  const mdCoverSizedPattern = /^https:\/\/uploads\.mangadex\.org\/covers\/[^/]+\/[^/]+?\.(?:256|512)\.jpg$/i;
+  const mdCoverRawPattern = /^https:\/\/uploads\.mangadex\.org\/covers\/[^/]+\/[^/?#]+\.(?:jpg|jpeg|png|webp)$/i;
+  const out: string[] = [];
+
+  const buildAlts = (target: string): string[] => {
+    if (mdCoverSizedPattern.test(target)) {
+      const baseCover = target.replace(/\.(?:256|512)\.jpg$/i, '');
+      if (target.toLowerCase().endsWith('.512.jpg')) {
+        return [target, `${baseCover}.256.jpg`, baseCover];
+      }
+      return [target, `${baseCover}.512.jpg`, baseCover];
+    }
+    if (mdCoverRawPattern.test(target)) {
+      return [`${target}.512.jpg`, `${target}.256.jpg`, target];
+    }
+    return [target];
+  };
 
   try {
     if (trimmed.startsWith('/api/image-proxy') || trimmed.includes('/api/image-proxy?')) {
       const parsed = new URL(trimmed, 'http://localhost');
       const target = parsed.searchParams.get('url') || '';
-      if (mdCoverPattern.test(target)) {
-        const baseCover = target.replace(/\.(?:256|512)\.jpg$/i, '');
-        const alts = target.toLowerCase().endsWith('.256.jpg')
-          ? [`${baseCover}.512.jpg`, baseCover]
-          : [`${baseCover}.256.jpg`, baseCover];
-        for (const alt of alts) {
-          const nextParams = new URLSearchParams(parsed.searchParams);
-          nextParams.set('url', alt);
-          const candidate = `${parsed.pathname}?${nextParams.toString()}`;
-          if (!out.includes(candidate)) out.push(candidate);
-        }
+      const alts = buildAlts(target);
+      for (const alt of alts) {
+        const nextParams = new URLSearchParams(parsed.searchParams);
+        nextParams.set('url', alt);
+        const candidate = `${parsed.pathname}?${nextParams.toString()}`;
+        if (!out.includes(candidate)) out.push(candidate);
       }
+      if (!out.includes(trimmed)) out.unshift(trimmed);
       return out;
     }
 
-    if (mdCoverPattern.test(trimmed)) {
-      const baseCover = trimmed.replace(/\.(?:256|512)\.jpg$/i, '');
-      const alts = trimmed.toLowerCase().endsWith('.256.jpg')
-        ? [`${baseCover}.512.jpg`, baseCover]
-        : [`${baseCover}.256.jpg`, baseCover];
-      for (const alt of alts) {
-        if (!out.includes(alt)) out.push(alt);
-      }
+    for (const alt of buildAlts(trimmed)) {
+      if (!out.includes(alt)) out.push(alt);
     }
   } catch {
-    // Keep original URL only
+    return [trimmed];
   }
 
-  return out;
+  return out.length > 0 ? out : [trimmed];
 }
 
 export function MangaCover({
@@ -202,6 +216,7 @@ export function MangaCover({
   const candidates = useMemo(() => buildMangaDexCoverCandidates(url), [url]);
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [nativeObjectUrl, setNativeObjectUrl] = useState<string | null>(null);
+  const [resolvingNative, setResolvingNative] = useState(false);
   const [failed, setFailed] = useState(false);
   const nativeAttemptedRef = useRef(false);
   const activeUrlRef = useRef(url);
@@ -215,29 +230,11 @@ export function MangaCover({
       if (prev) URL.revokeObjectURL(prev);
       return null;
     });
-  }, [url]);
 
-  useEffect(() => {
-    return () => {
-      if (nativeObjectUrl) {
-        URL.revokeObjectURL(nativeObjectUrl);
-      }
-    };
-  }, [nativeObjectUrl]);
-
-  const activeSrc = nativeObjectUrl || candidates[candidateIdx] || null;
-
-  const handleImgError = () => {
-    if (nativeObjectUrl) {
-      setFailed(true);
-      return;
-    }
-    if (candidateIdx + 1 < candidates.length) {
-      setCandidateIdx((idx) => idx + 1);
-      return;
-    }
-    if (isNativeRuntime() && !nativeAttemptedRef.current && candidates.length > 0) {
+    // Proactively resolve MangaDex covers via Capacitor native HTTP (with BakaList UA) so WebView never hits CDN 403
+    if (url && isNativeRuntime() && isMangaDexCoverUrl(url)) {
       nativeAttemptedRef.current = true;
+      setResolvingNative(true);
       const snapshotUrl = url;
       void (async () => {
         for (const cand of candidates) {
@@ -250,10 +247,60 @@ export function MangaCover({
           }
           if (objUrl) {
             setNativeObjectUrl(objUrl);
+            setResolvingNative(false);
             return;
           }
         }
         if (activeUrlRef.current === snapshotUrl) {
+          setResolvingNative(false);
+          setFailed(true);
+        }
+      })();
+    } else {
+      setResolvingNative(false);
+    }
+  }, [url, candidates]);
+
+  useEffect(() => {
+    return () => {
+      if (nativeObjectUrl) {
+        URL.revokeObjectURL(nativeObjectUrl);
+      }
+    };
+  }, [nativeObjectUrl]);
+
+  const activeSrc = nativeObjectUrl || (resolvingNative ? null : candidates[candidateIdx] || null);
+
+  const handleImgError = () => {
+    if (nativeObjectUrl) {
+      setFailed(true);
+      return;
+    }
+    if (candidateIdx + 1 < candidates.length) {
+      setCandidateIdx((idx) => idx + 1);
+      return;
+    }
+    if (isNativeRuntime() && !nativeAttemptedRef.current && candidates.length > 0) {
+      nativeAttemptedRef.current = true;
+      setResolvingNative(true);
+      const snapshotUrl = url;
+      void (async () => {
+        for (const cand of candidates) {
+          if (activeUrlRef.current !== snapshotUrl) return;
+          if (!cand.startsWith('http://') && !cand.startsWith('https://')) continue;
+          const objUrl = await fetchNativeImageObjectUrl(cand);
+          if (activeUrlRef.current !== snapshotUrl) {
+            if (objUrl) URL.revokeObjectURL(objUrl);
+            return;
+          }
+          if (objUrl) {
+            setNativeObjectUrl(objUrl);
+            setResolvingNative(false);
+            return;
+          }
+        }
+        if (activeUrlRef.current === snapshotUrl) {
+          setResolvingNative(false);
           setFailed(true);
         }
       })();
@@ -266,7 +313,9 @@ export function MangaCover({
     <div
       className={`relative shrink-0 overflow-hidden rounded-[10px] border border-white/[0.06] bg-[#1A2233] ${className}`}
     >
-      {activeSrc && !failed ? (
+      {resolvingNative && !nativeObjectUrl ? (
+        <div className="h-full w-full animate-pulse bg-[#1A2233]" />
+      ) : activeSrc && !failed ? (
         <img
           src={activeSrc}
           alt={title}
@@ -277,8 +326,10 @@ export function MangaCover({
         />
       ) : (
         <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#1A2233] to-[#0B0F1A] p-1.5 text-center">
-          <span className="text-[10px] font-bold text-[#6EA8FF]">BL</span>
-          <span className="mt-0.5 line-clamp-2 text-[9px] text-[#8A93A6]">{title}</span>
+          <BookOpen className="h-4 w-4 text-[#6EA8FF]/70" />
+          <span className="mt-1 line-clamp-3 text-[9px] font-medium leading-tight text-[#8A93A6]">
+            {title}
+          </span>
         </div>
       )}
     </div>

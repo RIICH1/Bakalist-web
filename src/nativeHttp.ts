@@ -450,9 +450,17 @@ export async function fetchNativeImageObjectUrl(
   if (!url.startsWith('http://') && !url.startsWith('https://')) return null;
 
   try {
+    let isMangaDexCdn = false;
+    try {
+      const parsedHost = new URL(url).hostname.toLowerCase();
+      isMangaDexCdn = parsedHost.includes('mangadex.org') || parsedHost.includes('mangadex.network');
+    } catch {
+      // Ignore parse error
+    }
     const nativeHeaders: Record<string, string> = {
-      'User-Agent':
-        'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+      'User-Agent': isMangaDexCdn
+        ? 'BakaList/1.0 (+https://github.com/RIICH1/Bakalist-web)'
+        : 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
       Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
       ...headers,
     };

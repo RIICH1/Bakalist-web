@@ -156,7 +156,7 @@ export function SourcesWorkspace({
   const [alternativeTitles, setAlternativeTitles] = useState<string[]>(() =>
     (bgJob?.alternativeTitles?.length ? bgJob.alternativeTitles : initialAlternativeTitles)
       .filter(Boolean)
-      .slice(0, 4),
+      .slice(0, 8),
   );
   const [customAltInput, setCustomAltInput] = useState('');
 
@@ -233,11 +233,11 @@ export function SourcesWorkspace({
 
   useEffect(() => {
     if (bgJob?.alternativeTitles && bgJob.alternativeTitles.length > 0 && alternativeTitles.length === 0) {
-      setAlternativeTitles(bgJob.alternativeTitles.slice(0, 4));
+      setAlternativeTitles(bgJob.alternativeTitles.slice(0, 8));
       return;
     }
     if (initialAlternativeTitles.length > 0 && alternativeTitles.length === 0) {
-      setAlternativeTitles(initialAlternativeTitles.filter(Boolean).slice(0, 4));
+      setAlternativeTitles(initialAlternativeTitles.filter(Boolean).slice(0, 8));
       if (initialQuery.trim()) {
         lastAltResolvedQueryRef.current = initialQuery.trim().toLowerCase();
       }
@@ -458,7 +458,7 @@ export function SourcesWorkspace({
       const cleanLower = clean.toLowerCase();
       const activeAlts = (overrideAlts ?? alternativeTitles)
         .filter((t) => Boolean(t && t.trim()) && t.trim().toLowerCase() !== cleanLower)
-        .slice(0, 4);
+        .slice(0, 8);
       const skipAltResolution =
         Boolean(overrideAlts) ||
         (activeAlts.length > 0 && lastAltResolvedQueryRef.current === cleanLower);
@@ -518,7 +518,7 @@ export function SourcesWorkspace({
 
   function handleAddCustomAlt() {
     const clean = customAltInput.trim();
-    if (!clean || alternativeTitles.length >= 4) return;
+    if (!clean || alternativeTitles.length >= 8) return;
     if (
       clean.toLowerCase() === query.trim().toLowerCase() ||
       alternativeTitles.some((a) => a.toLowerCase() === clean.toLowerCase())
@@ -526,7 +526,7 @@ export function SourcesWorkspace({
       setCustomAltInput('');
       return;
     }
-    setAlternativeTitles((prev) => [...prev, clean].slice(0, 4));
+    setAlternativeTitles((prev) => [...prev, clean].slice(0, 8));
     setCustomAltInput('');
   }
 
@@ -879,7 +879,7 @@ export function SourcesWorkspace({
                 </div>
               ))}
 
-              {alternativeTitles.length < 4 && (
+              {alternativeTitles.length < 8 && (
                 <div className="inline-flex items-center gap-1">
                   <input
                     type="text"
