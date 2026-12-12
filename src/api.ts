@@ -1060,6 +1060,28 @@ export async function searchInSource(params: {
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
+    if (directRes.results.length > 0 || directRes.status !== 'cloudflare') {
+      return directRes;
+    }
+    try {
+      const fallbackRes = await apiFetch<typeof directRes>('/api/sources/search', {
+        method: 'POST',
+        body: payload,
+        timeoutMs: 45000,
+        signal,
+      });
+      if (fallbackRes.results.length > 0) {
+        return {
+          ...fallbackRes,
+          results: fallbackRes.results.map((r) => ({
+            ...r,
+            coverUrl: r.coverUrl ? resolveApiUrl(r.coverUrl) : r.coverUrl,
+          })),
+        };
+      }
+    } catch {
+      // Keep local Android result when remote fallback is unavailable
+    }
     return directRes;
   }
   const res = await apiFetch<{
@@ -1154,7 +1176,7 @@ export async function fetchSourceChapters(params: {
   }
   try {
     if (isCapacitorNative()) {
-      return await fetchSourceChaptersDirect({
+      const directRes = await fetchSourceChaptersDirect({
         sourceId: params.sourceId,
         baseUrl: params.baseUrl,
         seriesTitle: params.seriesTitle,
@@ -1163,6 +1185,41 @@ export async function fetchSourceChapters(params: {
         customHeaders: params.customHeaders,
         forceRefresh: params.forceRefresh,
       });
+      if (directRes.chapters.length > 0 || !directRes.requiresHeaders || params.signal?.aborted) {
+        return directRes;
+      }
+      try {
+        const fallbackRes = await apiFetch<SourceChaptersResponse>('/api/sources/chapters', {
+          method: 'POST',
+          timeoutMs: 45000,
+          signal: params.signal,
+          body: {
+            sourceId: params.sourceId,
+            baseUrl: params.baseUrl,
+            seriesTitle: params.seriesTitle,
+            alternativeTitles: params.alternativeTitles,
+            mangaUrl: params.mangaUrl,
+            customHeaders: params.customHeaders,
+            forceRefresh: params.forceRefresh,
+          },
+        });
+        if (fallbackRes.chapters.length > 0) {
+          return {
+            ...fallbackRes,
+            matchedManga: fallbackRes.matchedManga
+              ? {
+                  ...fallbackRes.matchedManga,
+                  coverUrl: fallbackRes.matchedManga.coverUrl
+                    ? resolveApiUrl(fallbackRes.matchedManga.coverUrl)
+                    : fallbackRes.matchedManga.coverUrl,
+                }
+              : null,
+          };
+        }
+      } catch {
+        // Keep local Android result when remote fallback is unavailable
+      }
+      return directRes;
     }
     const res = await apiFetch<SourceChaptersResponse>('/api/sources/chapters', {
       method: 'POST',
@@ -1210,7 +1267,7 @@ export async function fetchReaderPages(params: {
 }): Promise<ReaderPagesResult> {
   try {
     if (isCapacitorNative()) {
-      return await fetchReaderPagesDirect({
+      const directRes = await fetchReaderPagesDirect({
         sourceId: params.sourceId,
         chapterUrl: params.chapterUrl,
         seriesId: params.seriesId,
@@ -1219,6 +1276,33 @@ export async function fetchReaderPages(params: {
         customHeaders: params.customHeaders,
         forceRefresh: params.forceRefresh,
       });
+      if (directRes.pages.length > 0 || !directRes.requiresHeaders) {
+        return directRes;
+      }
+      try {
+        const fallbackRes = await apiFetch<ReaderPagesResult>('/api/sources/pages', {
+          method: 'POST',
+          timeoutMs: 45000,
+          body: {
+            sourceId: params.sourceId,
+            chapterUrl: params.chapterUrl,
+            seriesId: params.seriesId,
+            chapter: params.chapter,
+            baseUrl: params.baseUrl,
+            customHeaders: params.customHeaders,
+            forceRefresh: params.forceRefresh,
+          },
+        });
+        if (fallbackRes.pages.length > 0) {
+          return {
+            ...fallbackRes,
+            pages: fallbackRes.pages.map((p) => resolveApiUrl(p)),
+          };
+        }
+      } catch {
+        // Keep local Android result when remote fallback is unavailable
+      }
+      return directRes;
     }
     const res = await apiFetch<ReaderPagesResult>('/api/sources/pages', {
       method: 'POST',

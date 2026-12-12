@@ -31,6 +31,7 @@ import {
   sleepMs,
 } from './domainRequestQueue';
 import { requestText, type NativeTextResponse } from './nativeHttp';
+import { scrapeLocally, shouldPreferLocalWebView } from './services/local-scraper';
 import type {
   CatalogSourceItem,
   ChapterInfo,
@@ -149,6 +150,7 @@ const clientSpaDomainCache = createSpaDomainCache();
 interface DirectSpaOptions {
   waitForSelector?: string;
   waitForTimeoutMs?: number;
+  preferWebView?: boolean;
 }
 
 async function fetchWithRealisticRetryDirect(
@@ -180,8 +182,41 @@ async function fetchWithRealisticRetryDirect(
       ? {
           waitForSelector: DEFAULT_SPA_WAIT_SELECTOR,
           waitForTimeoutMs: 5000,
+          preferWebView: true,
         }
       : undefined);
+
+  const preferWebViewFirst =
+    isHtmlCandidate &&
+    isNativeCfSolverAvailable() &&
+    (Boolean(effectiveSpaOptions?.preferWebView) ||
+      knownSpa === true ||
+      shouldPreferLocalWebView(safeUrl));
+
+  if (preferWebViewFirst) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const localRes = await scrapeLocally({
+      url: safeUrl,
+      timeoutMs: Math.max(20000, Math.min(45000, timeoutMs)),
+      userAgent: effectiveCustom.userAgent,
+      waitForSelector: effectiveSpaOptions?.waitForSelector || DEFAULT_SPA_WAIT_SELECTOR,
+      waitForTimeoutMs: effectiveSpaOptions?.waitForTimeoutMs ?? 4500,
+    });
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (localRes?.html) {
+      return {
+        status: 200,
+        ok: true,
+        url: localRes.url || safeUrl,
+        text: localRes.html,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      };
+    }
+  }
 
   const res = await enqueueDomainRequest(
     safeUrl,
@@ -1584,6 +1619,7 @@ async function runSingleTitleSearch(
       const zonaTmoSpaOptions: DirectSpaOptions = {
         waitForSelector: '.element, .media-list, .media, .manga-item, a[href*="/library/manga/"], a[href*="/manga/"]',
         waitForTimeoutMs: 5000,
+        preferWebView: true,
       };
       const allQueriesForScore = [q, ...(allSearchTitles ?? [])];
 
@@ -2623,6 +2659,7 @@ export async function fetchSourceChaptersDirect(params: {
             waitForSelector:
               '.upload-link, .chapter-list, .chapter-item, [class*="chapter"], a[href*="view_uploads"], a[href*="/leer/"]',
             waitForTimeoutMs: 5000,
+            preferWebView: true,
           }
         : undefined;
     const res = await fetchWithRealisticRetryDirect(
@@ -3114,6 +3151,7 @@ export async function fetchReaderPagesDirect(params: {
         ? {
             waitForSelector: 'img.viewer-image, #main-container img, .reading-content img',
             waitForTimeoutMs: 4000,
+            preferWebView: true,
           }
         : undefined;
     const res = await fetchWithRealisticRetryDirect(

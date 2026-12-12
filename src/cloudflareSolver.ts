@@ -19,7 +19,15 @@ interface CloudflareSolverPluginInterface {
     waitForSelector?: string;
     waitForTimeoutMs?: number;
   }): Promise<CloudflareSolveResult>;
+  scrapePage(options: {
+    url: string;
+    timeoutMs?: number;
+    userAgent?: string;
+    waitForSelector?: string;
+    waitForTimeoutMs?: number;
+  }): Promise<CloudflareSolveResult>;
   getCookies(options: { url: string }): Promise<{ cookie: string }>;
+  clearCookies(): Promise<void>;
 }
 
 const CloudflareSolver = registerPlugin<CloudflareSolverPluginInterface>('CloudflareSolver');
@@ -172,7 +180,9 @@ export async function solveCloudflareOnDevice(
   const interactive = Boolean(options.interactive);
   const timeoutMs = options.timeoutMs ?? (interactive ? 60000 : 25000);
   const totalSec = Math.max(1, Math.round(timeoutMs / 1000));
-  const inflightKey = `${origin}|${interactive ? 'interactive' : 'silent'}|${options.waitForSelector ? 'spa' : 'std'}`;
+  const inflightKey = interactive
+    ? `${origin}|interactive`
+    : `${url}|silent|${options.waitForSelector || ''}`;
 
   let timer: ReturnType<typeof setInterval> | undefined;
   if (options.onProgress) {
@@ -244,5 +254,108 @@ export async function solveCloudflareOnDevice(
     return await promise;
   } finally {
     if (timer) clearInterval(timer);
+  }
+}
+
+export async function scrapePageOnDevice(
+  url: string,
+  options: {
+    timeoutMs?: number;
+    userAgent?: string;
+    waitForSelector?: string;
+    waitForTimeoutMs?: number;
+  } = {},
+): Promise<CloudflareSolveResult> {
+  if (!isNativeCfSolverAvailable()) {
+    return {
+      solved: false,
+      url,
+      html: '',
+      cookie: '',
+      userAgent: '',
+      error: 'WebView local solo está disponible en la app Android.',
+    };
+  }
+
+  const origin = getOriginKey(url);
+  if (!origin) {
+    return {
+      solved: false,
+      url,
+      html: '',
+      cookie: '',
+      userAgent: '',
+      error: 'URL inválida para WebView local.',
+    };
+  }
+
+  const inflightKey = `scrape|${url}|${options.waitForSelector || ''}`;
+  const existing = inflightSolves.get(inflightKey);
+  if (existing) return existing;
+
+  const task = (async (): Promise<CloudflareSolveResult> => {
+    try {
+      const res = await CloudflareSolver.scrapePage({
+        url,
+        timeoutMs: options.timeoutMs ?? 20000,
+        userAgent: options.userAgent,
+        waitForSelector: options.waitForSelector,
+        waitForTimeoutMs: options.waitForTimeoutMs ?? 4500,
+      });
+      if (res?.solved) {
+        if (res.cookie) {
+          saveCfSession(res.url || url, res.cookie, res.userAgent || '');
+          saveCfSession(url, res.cookie, res.userAgent || '');
+        }
+        return {
+          solved: true,
+          url: res.url || url,
+          html: res.html || '',
+          cookie: res.cookie || '',
+          userAgent: res.userAgent || '',
+        };
+      }
+      return {
+        solved: false,
+        url: res?.url || url,
+        html: res?.html || '',
+        cookie: res?.cookie || '',
+        userAgent: res?.userAgent || '',
+        error: res?.error || 'No se pudo cargar la página en WebView local.',
+      };
+    } catch (err) {
+      return {
+        solved: false,
+        url,
+        html: '',
+        cookie: '',
+        userAgent: '',
+        error: err instanceof Error ? err.message : 'Error en WebView local.',
+      };
+    } finally {
+      inflightSolves.delete(inflightKey);
+    }
+  })();
+
+  inflightSolves.set(inflightKey, task);
+  return task;
+}
+
+export async function clearNativeCookies(url?: string): Promise<void> {
+  if (url) {
+    clearCfSession(url);
+  } else {
+    memorySessions.clear();
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(CF_SESSIONS_STORAGE_KEY);
+    } catch {
+      // Ignore storage error
+    }
+  }
+  if (!isNativeCfSolverAvailable()) return;
+  try {
+    await CloudflareSolver.clearCookies();
+  } catch {
+    // Ignore plugin error on older shells
   }
 }

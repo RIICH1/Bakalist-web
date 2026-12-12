@@ -483,6 +483,44 @@ public class CloudflareSolverPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void clearCookies(PluginCall call) {
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            if (cm != null) {
+                cm.removeAllCookies(null);
+                cm.flush();
+            }
+            call.resolve();
+        } catch (Throwable err) {
+            call.reject("No se pudieron limpiar las cookies: " + err.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void scrapePage(PluginCall call) {
+        String rawUrl = call.getString("url", "");
+        if (!isValidHttpUrl(rawUrl)) {
+            call.reject("Solo se permiten URLs http o https válidas");
+            return;
+        }
+        int requestedTimeout = call.getInt("timeoutMs", call.getInt("timeout", 20000));
+        long timeoutMs = Math.max(4000L, Math.min(90000L, requestedTimeout));
+        String customUa = call.getString("userAgent", "");
+        String waitForSelector = call.getString("waitForSelector", "");
+        int requestedWaitMs = call.getInt("waitForTimeoutMs", call.getInt("waitForTimeout", 4500));
+        long waitForTimeoutMs = Math.max(0L, Math.min(15000L, requestedWaitMs));
+
+        Activity activity = getActivity();
+        if (activity == null || activity.isFinishing()) {
+            call.reject("Actividad Android no disponible para WebView");
+            return;
+        }
+
+        Handler mainHandler = new Handler(Looper.getMainLooper());
+        mainHandler.post(() -> startChallengeSession(activity, mainHandler, call, rawUrl, false, timeoutMs, customUa, waitForSelector, waitForTimeoutMs, true));
+    }
+
+    @PluginMethod
     public void solveChallenge(PluginCall call) {
         String rawUrl = call.getString("url", "");
         if (!isValidHttpUrl(rawUrl)) {
@@ -504,7 +542,7 @@ public class CloudflareSolverPlugin extends Plugin {
         }
 
         Handler mainHandler = new Handler(Looper.getMainLooper());
-        mainHandler.post(() -> startChallengeSession(activity, mainHandler, call, rawUrl, interactive, timeoutMs, customUa, waitForSelector, waitForTimeoutMs));
+        mainHandler.post(() -> startChallengeSession(activity, mainHandler, call, rawUrl, interactive, timeoutMs, customUa, waitForSelector, waitForTimeoutMs, false));
     }
 
     private void startChallengeSession(
@@ -516,7 +554,8 @@ public class CloudflareSolverPlugin extends Plugin {
         long timeoutMs,
         String customUa,
         String waitForSelector,
-        long waitForTimeoutMs
+        long waitForTimeoutMs,
+        boolean scrapeMode
     ) {
         AtomicBoolean finished = new AtomicBoolean(false);
         final WebView[] webViewRef = new WebView[1];
@@ -525,9 +564,14 @@ public class CloudflareSolverPlugin extends Plugin {
         final TextView[] subTvRef = new TextView[1];
         final String[] hostLabelRef = new String[] { targetUrl };
         final long[] cfClearedAtRef = new long[] { 0L };
+        final boolean[] pageFinishedRef = new boolean[] { false };
+        final String[] mainErrorRef = new String[] { null };
+        final Runnable[] pollTaskRef = new Runnable[1];
 
         Runnable cleanup = () -> {
-            mainHandler.removeCallbacksAndMessages(null);
+            if (pollTaskRef[0] != null) {
+                mainHandler.removeCallbacks(pollTaskRef[0]);
+            }
             Dialog dlg = dialogRef[0];
             if (dlg != null) {
                 try {
@@ -697,6 +741,20 @@ public class CloudflareSolverPlugin extends Plugin {
                     String scheme = u.getScheme() != null ? u.getScheme().toLowerCase(Locale.ROOT) : "";
                     return !("http".equals(scheme) || "https".equals(scheme));
                 }
+
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    super.onPageFinished(view, url);
+                    pageFinishedRef[0] = true;
+                }
+
+                @Override
+                public void onReceivedError(WebView view, android.webkit.WebResourceRequest request, android.webkit.WebResourceError error) {
+                    super.onReceivedError(view, request, error);
+                    if (request != null && request.isForMainFrame() && error != null && error.getDescription() != null) {
+                        mainErrorRef[0] = error.getDescription().toString();
+                    }
+                }
             });
 
             webView.loadUrl(targetUrl);
@@ -728,7 +786,7 @@ public class CloudflareSolverPlugin extends Plugin {
                             out.put("html", "");
                             out.put("cookie", ck != null ? ck : "");
                             out.put("userAgent", resolvedUa != null ? resolvedUa : "");
-                            out.put("error", "Tiempo agotado esperando verificación Cloudflare.");
+                            out.put("error", mainErrorRef[0] != null ? mainErrorRef[0] : "Tiempo agotado esperando verificación Cloudflare.");
                             call.resolve(out);
                         }
                         return;
@@ -742,6 +800,7 @@ public class CloudflareSolverPlugin extends Plugin {
                         "t:document.title||''," +
                         "u:location.href||''," +
                         "sr:sr," +
+                        "rs:document.readyState||''," +
                         "h:document.documentElement?document.documentElement.outerHTML:''" +
                         "});}catch(e){return '';}})()";
 
@@ -754,33 +813,38 @@ public class CloudflareSolverPlugin extends Plugin {
                                 String pageTitle = json.optString("t", "").toLowerCase(Locale.ROOT);
                                 String currentUrl = json.optString("u", targetUrl);
                                 String html = json.optString("h", "");
+                                String readyState = json.optString("rs", "");
                                 boolean selectorReady = json.optBoolean("sr", true);
-                                String htmlLower = html.substring(0, Math.min(html.length(), 8000)).toLowerCase(Locale.ROOT);
+                                String htmlHeadLower = html.substring(0, Math.min(html.length(), 10000)).toLowerCase(Locale.ROOT);
+                                String htmlFullLower = html.toLowerCase(Locale.ROOT);
 
                                 boolean stillChallenge =
                                     pageTitle.contains("just a moment") ||
                                     pageTitle.contains("attention required") ||
                                     pageTitle.contains("un momento") ||
-                                    htmlLower.contains("cf-browser-verification") ||
-                                    htmlLower.contains("_cf_chl_opt") ||
-                                    htmlLower.contains("challenge-platform") && htmlLower.contains("challenge-form");
+                                    htmlHeadLower.contains("cf-browser-verification") ||
+                                    htmlHeadLower.contains("_cf_chl_opt") ||
+                                    (htmlHeadLower.contains("challenge-platform") && htmlHeadLower.contains("challenge-form"));
 
                                 String cookie = cookieManager.getCookie(currentUrl);
                                 if (cookie == null || cookie.isEmpty()) {
                                     cookie = cookieManager.getCookie(targetUrl);
                                 }
                                 boolean hasClearance = cookie != null && cookie.contains("cf_clearance=");
-                                boolean hasRealContent = html.length() > 2500 && (htmlLower.contains("<a ") || htmlLower.contains("{"));
+                                boolean docDone = pageFinishedRef[0] || "complete".equals(readyState);
+                                boolean hasRealContent =
+                                    (!trimmedSelector.isEmpty() && selectorReady && html.length() > 300) ||
+                                    (html.length() > 800 && (htmlFullLower.contains("<a ") || htmlFullLower.contains("<img ") || htmlFullLower.contains("{")));
 
-                                if (!stillChallenge && (hasClearance || hasRealContent)) {
+                                if (!stillChallenge && (hasClearance || (docDone && hasRealContent) || (!trimmedSelector.isEmpty() && selectorReady && html.length() > 300) || (scrapeMode && docDone && html.length() > 500))) {
                                     long now = System.currentTimeMillis();
                                     if (cfClearedAtRef[0] == 0L) {
                                         cfClearedAtRef[0] = now;
                                     }
                                     long postClearElapsed = now - cfClearedAtRef[0];
-                                    long maxSpaWait = waitForTimeoutMs > 0 ? waitForTimeoutMs : 5000L;
+                                    long maxSpaWait = waitForTimeoutMs > 0 ? waitForTimeoutMs : 4500L;
                                     boolean waitDone = (!trimmedSelector.isEmpty())
-                                        ? (selectorReady || postClearElapsed >= maxSpaWait)
+                                        ? ((selectorReady && postClearElapsed >= 250L) || postClearElapsed >= maxSpaWait)
                                         : (waitForTimeoutMs <= 0 || postClearElapsed >= waitForTimeoutMs);
 
                                     if (waitDone && finished.compareAndSet(false, true)) {
@@ -796,6 +860,19 @@ public class CloudflareSolverPlugin extends Plugin {
                                         return;
                                     }
                                 }
+                            } else if (mainErrorRef[0] != null && elapsed >= 5000L) {
+                                if (finished.compareAndSet(false, true)) {
+                                    cleanup.run();
+                                    JSObject out = new JSObject();
+                                    out.put("solved", false);
+                                    out.put("url", targetUrl);
+                                    out.put("html", "");
+                                    out.put("cookie", "");
+                                    out.put("userAgent", resolvedUa != null ? resolvedUa : "");
+                                    out.put("error", mainErrorRef[0]);
+                                    call.resolve(out);
+                                    return;
+                                }
                             }
                         } catch (Throwable ignored) {
                         }
@@ -805,8 +882,9 @@ public class CloudflareSolverPlugin extends Plugin {
                     });
                 }
             };
+            pollTaskRef[0] = pollTask;
 
-            mainHandler.postDelayed(pollTask, 1200L);
+            mainHandler.postDelayed(pollTask, scrapeMode ? 700L : 1200L);
         } catch (Throwable err) {
             if (finished.compareAndSet(false, true)) {
                 cleanup.run();
