@@ -76,7 +76,7 @@ if (Number.isFinite(explicitBuildArg) && explicitBuildArg > 0) {
   );
 }
 
-// 1. Ensure root android/build.gradle defines kotlin_version and kotlin-gradle-plugin
+// 1. Ensure root android/build.gradle defines kotlin_version, kotlin-gradle-plugin, and primary-first repositories
 const rootGradlePath = path.join(androidDir, 'build.gradle');
 if (fs.existsSync(rootGradlePath)) {
   let rootGradle = fs.readFileSync(rootGradlePath, 'utf8');
@@ -102,8 +102,28 @@ if (fs.existsSync(rootGradlePath)) {
     }
   }
 
+  if (!rootGradle.includes('https://repo1.maven.org/maven2/')) {
+    rootGradle = rootGradle.replace(
+      /(repositories\s*\{[^{}]*?mavenCentral\(\))/g,
+      "$1\n        // Fallback mirror al final para no ralentizar resolución primaria\n        maven { url 'https://repo1.maven.org/maven2/' }",
+    );
+  }
+
   fs.writeFileSync(rootGradlePath, rootGradle, 'utf8');
-  console.log('Configured root android/build.gradle with Kotlin Gradle plugin.');
+  console.log('Configured root android/build.gradle with Kotlin Gradle plugin and fallback mirror.');
+}
+
+const settingsGradlePath = path.join(androidDir, 'settings.gradle');
+if (fs.existsSync(settingsGradlePath)) {
+  let settingsGradle = fs.readFileSync(settingsGradlePath, 'utf8');
+  if (settingsGradle.includes('pluginManagement') && !settingsGradle.includes('https://repo1.maven.org/maven2/')) {
+    settingsGradle = settingsGradle.replace(
+      /(pluginManagement\s*\{[\s\S]*?repositories\s*\{[^{}]*?(?:gradlePluginPortal\(\)|mavenCentral\(\)))/,
+      "$1\n        // Mirrors solo como fallback al final\n        maven { url 'https://repo1.maven.org/maven2/' }",
+    );
+    fs.writeFileSync(settingsGradlePath, settingsGradle, 'utf8');
+    console.log('Configured android/settings.gradle pluginManagement repositories.');
+  }
 }
 
 // 2. Update AndroidManifest.xml (permissions + queries + cleartext + FileProvider check)

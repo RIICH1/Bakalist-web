@@ -5,6 +5,22 @@ on:
     branches: [ main ]
     tags: [ 'v*' ]
   workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Tipo de incremento semver (auto detecta feat/fix/BREAKING CHANGE)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+      version:
+        description: 'Versión manual opcional (ej. 1.2.0) — deja vacío para auto'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -16,20 +32,78 @@ jobs:
     steps:
       - name: Checkout código
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
-      - name: Calcular versión y metadatos del release
+      - name: Calcular versión semver y metadatos del release
         id: meta
         run: |
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             TAG="${{ github.ref_name }}"
           else
-            TAG="v1.0.${{ github.run_number }}"
+            MANUAL_VER="${{ github.event.inputs.version || '' }}"
+            MANUAL_BUMP="${{ github.event.inputs.bump || 'auto' }}"
+            if [ -n "$MANUAL_VER" ]; then
+              TAG="v${MANUAL_VER#v}"
+            else
+              LAST_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
+              if [ -z "$LAST_TAG" ]; then
+                LAST_TAG="v1.0.0"
+              fi
+              LAST_VERSION="${LAST_TAG#v}"
+              IFS='.' read -r MAJOR MINOR PATCH <<< "$LAST_VERSION"
+              MAJOR="${MAJOR:-1}"
+              MINOR="${MINOR:-0}"
+              PATCH="${PATCH:-0}"
+
+              if [ "$MANUAL_BUMP" = "major" ]; then
+                MAJOR=$((MAJOR + 1))
+                MINOR=0
+                PATCH=0
+              elif [ "$MANUAL_BUMP" = "minor" ]; then
+                MINOR=$((MINOR + 1))
+                PATCH=0
+              elif [ "$MANUAL_BUMP" = "patch" ]; then
+                PATCH=$((PATCH + 1))
+              else
+                if git rev-parse "$LAST_TAG" >/dev/null 2>&1; then
+                  COMMITS_SINCE_TAG="$(git log "${LAST_TAG}..HEAD" --format=%B)"
+                  COMMIT_SUBJECTS="$(git log "${LAST_TAG}..HEAD" --format=%s)"
+                else
+                  COMMITS_SINCE_TAG="$(git log -n 20 --format=%B)"
+                  COMMIT_SUBJECTS="$(git log -n 20 --format=%s)"
+                fi
+
+                if printf '%s\n' "$COMMITS_SINCE_TAG" | grep -qE '(BREAKING CHANGE|BREAKING-CHANGE)' || \
+                   printf '%s\n' "$COMMIT_SUBJECTS" | grep -qE '^[a-zA-Z]+(\([^)]+\))?!:'; then
+                  MAJOR=$((MAJOR + 1))
+                  MINOR=0
+                  PATCH=0
+                elif printf '%s\n' "$COMMIT_SUBJECTS" | grep -qiE '^feat(\([^)]+\))?:'; then
+                  MINOR=$((MINOR + 1))
+                  PATCH=0
+                else
+                  PATCH=$((PATCH + 1))
+                fi
+              fi
+
+              NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+              while git rev-parse "v${NEW_VERSION}" >/dev/null 2>&1; do
+                PATCH=$((PATCH + 1))
+                NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+              done
+              TAG="v${NEW_VERSION}"
+              echo "Last tag: ${LAST_TAG} -> New version: ${NEW_VERSION}"
+            fi
           fi
           CLEAN_VER="${TAG#v}"
+          APK_NAME="BakaList-web-v${CLEAN_VER}.apk"
           VERSION_CODE=$((1000000 + ${{ github.run_number }}))
           BUILD_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
           echo "build=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
@@ -45,6 +119,16 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+
+      - name: Caché de Gradle
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('package.json', 'scripts/configure-android.mjs') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
 
       - name: Instalar dependencias y compilar web
         env:
@@ -122,13 +206,14 @@ jobs:
             ./gradlew assembleDebug
           fi
 
-      - name: Renombrar APK a BakaList-web.apk y verificar firma/versionCode
+      - name: Renombrar APK a ${{ steps.meta.outputs.apk_name }} y verificar firma/versionCode
         id: verify_apk
         run: |
+          APK_FILE="${{ steps.meta.outputs.apk_name }}"
           if [ "${{ steps.signing.outputs.mode }}" = "release" ]; then
-            cp android/app/build/outputs/apk/release/app-release.apk BakaList-web.apk
+            cp android/app/build/outputs/apk/release/app-release.apk "$APK_FILE"
           else
-            cp android/app/build/outputs/apk/debug/app-debug.apk BakaList-web.apk
+            cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_FILE"
           fi
           rm -f "${{ steps.signing.outputs.keystore_path }}"
 
@@ -137,7 +222,7 @@ jobs:
           APKSIGNER_BIN="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n1 || true)"
 
           if [ -n "$AAPT2_BIN" ]; then
-            BADGING="$("$AAPT2_BIN" dump badging BakaList-web.apk | grep -E '^package:' || true)"
+            BADGING="$("$AAPT2_BIN" dump badging "$APK_FILE" | grep -E '^package:' || true)"
             echo "$BADGING"
             echo "$BADGING" | grep -q "name='com.riichi.bakalist.web'"
             echo "$BADGING" | grep -q "versionCode='${{ steps.meta.outputs.version_code }}'"
@@ -146,7 +231,7 @@ jobs:
 
           CERT_SHA256="desconocido"
           if [ -n "$APKSIGNER_BIN" ]; then
-            CERT_OUTPUT="$("$APKSIGNER_BIN" verify --print-certs BakaList-web.apk)"
+            CERT_OUTPUT="$("$APKSIGNER_BIN" verify --print-certs "$APK_FILE")"
             echo "$CERT_OUTPUT"
             CERT_SHA256="$(printf '%s\n' "$CERT_OUTPUT" | grep -m1 'SHA-256 digest:' | awk -F': ' '{print $2}' | tr -d '\r\n' || true)"
           fi
@@ -164,13 +249,14 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: BakaList-web ${{ steps.meta.outputs.tag }}
+          name: BakaList ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
           body: |
             Compilación automática de **BakaList-web** para Android (`${{ steps.meta.outputs.tag }}`, build `#${{ steps.meta.outputs.build }}`, `versionCode ${{ steps.meta.outputs.version_code }}`).
             - Paquete: `com.riichi.bakalist.web`
             - Firma (`${{ steps.signing.outputs.mode }}`): `${{ steps.verify_apk.outputs.cert_sha256 }}`
-            Descarga e instala el archivo `BakaList-web.apk`.
-          files: BakaList-web.apk
+            Descarga e instala el archivo `${{ steps.meta.outputs.apk_name }}`.
+          files: ${{ steps.meta.outputs.apk_name }}
           draft: false
           prerelease: false
         env:
