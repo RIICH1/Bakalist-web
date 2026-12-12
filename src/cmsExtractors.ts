@@ -66,6 +66,31 @@ export const BUILTIN_SOURCES: DedicatedSourceDef[] = [
     hosts: ['weebcentral.com', 'weebcentral'],
     note: 'Alta calidad en inglés con capítulos completos e imágenes PNG.',
   },
+  {
+    id: 'zonatmo',
+    name: 'ZonaTMO',
+    lang: 'es',
+    baseUrl: 'https://zonatmo.com',
+    hosts: [
+      'zonatmo.com',
+      'zonatmo.org',
+      'lectortmo.com',
+      'lectortmo.online',
+      'visortmo.com',
+      'tmofans',
+      'zonatmo',
+      'lectortmo',
+    ],
+    note: 'Catálogo español LectorTMO / ZonaTMO con búsqueda por /library y portadas CSS.',
+  },
+  {
+    id: 'submanhwa',
+    name: 'Submanhwa',
+    lang: 'es',
+    baseUrl: 'https://submanhwa.com',
+    hosts: ['submanhwa.com', 'submanhwa'],
+    note: 'Catálogo en español con búsqueda filtrada por palabra clave.',
+  },
 ];
 
 export function matchDedicatedSource(idOrUrl: string): DedicatedSourceDef | undefined {
@@ -167,6 +192,279 @@ export function decodeObfuscatedImageUrl(raw: string, baseUrl: string): string {
     }
   }
   return toAbsoluteUrl(trimmed, baseUrl);
+}
+
+export function extractCssBackgroundImage(htmlFragment: string): string | undefined {
+  const m = htmlFragment.match(/background-image\s*:\s*url\(\s*(['"]?)([^'")\s]+)\1\s*\)/i);
+  if (!m?.[2]) return undefined;
+  const candidate = decodeHtmlEntities(m[2].trim());
+  if (!candidate) return undefined;
+  const lower = candidate.toLowerCase();
+  if (lower.startsWith('data:image/') || lower.includes('placeholder') || lower.includes('spinner')) {
+    return undefined;
+  }
+  return candidate;
+}
+
+const MATCH_STOP_WORDS = new Set([
+  'de',
+  'del',
+  'la',
+  'el',
+  'los',
+  'las',
+  'un',
+  'una',
+  'unos',
+  'unas',
+  'en',
+  'y',
+  'o',
+  'e',
+  'a',
+  'con',
+  'por',
+  'para',
+  'al',
+  'lo',
+  'su',
+  'sus',
+  'the',
+  'of',
+  'and',
+  'to',
+  'in',
+  'for',
+  'on',
+  'at',
+  'by',
+  'with',
+  'is',
+  'it',
+  'my',
+  'as',
+  'from',
+  'no',
+  'ga',
+  'wa',
+  'wo',
+  'ni',
+  'ka',
+  'san',
+  'kun',
+  'chan',
+  'vol',
+  'raw',
+  'manga',
+  'manhwa',
+  'manhua',
+  'webtoon',
+]);
+
+export function normalizeTitleForMatch(s: string): string {
+  return s
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function scoreTitleMatch(query: string, candidate: string): number {
+  const q = normalizeTitleForMatch(query);
+  const c = normalizeTitleForMatch(candidate);
+  if (!q || !c) return 0;
+  if (q === c) return 100;
+
+  const qCompact = q.replace(/\s+/g, '');
+  const cCompact = c.replace(/\s+/g, '');
+  if (qCompact.length >= 4 && qCompact === cCompact) return 96;
+
+  const minLen = Math.min(q.length, c.length);
+  if (minLen >= 4 && (c.startsWith(q) || q.startsWith(c))) return 85;
+  if (minLen >= 4 && (c.includes(q) || q.includes(c))) return 75;
+
+  const rawQWords = q.split(' ').filter(Boolean);
+  let qMeaningful = rawQWords.filter((w) => w.length >= 3 && !MATCH_STOP_WORDS.has(w));
+  if (qMeaningful.length === 0) {
+    qMeaningful = rawQWords.filter((w) => w.length >= 2 && !MATCH_STOP_WORDS.has(w));
+  }
+  if (qMeaningful.length === 0) return 0;
+
+  const cWordList = c.split(' ').filter(Boolean);
+  const cWords = new Set(cWordList);
+
+  let exactOverlap = 0;
+  let hasDistinctiveMatch = false;
+  for (const qw of qMeaningful) {
+    if (cWords.has(qw)) {
+      exactOverlap += 1;
+      if (qw.length >= 4 || qMeaningful.length === 1) {
+        hasDistinctiveMatch = true;
+      }
+    }
+  }
+
+  if (exactOverlap === 0) {
+    // Allow prefix root match for long distinctive tokens (e.g. "sekitou" vs "sekitou...", >=5 chars)
+    let fuzzyHits = 0;
+    for (const qw of qMeaningful) {
+      if (qw.length < 5) continue;
+      const prefix = qw.slice(0, 5);
+      if (cWordList.some((cw) => cw.length >= 5 && (cw.startsWith(prefix) || qw.startsWith(cw.slice(0, 5))))) {
+        fuzzyHits += 1;
+      }
+    }
+    if (fuzzyHits === 0) return 0;
+    return Math.min(55, Math.round((fuzzyHits / qMeaningful.length) * 55));
+  }
+
+  if (qMeaningful.length >= 2 && exactOverlap === 1 && !hasDistinctiveMatch) {
+    return 25;
+  }
+
+  const ratio = exactOverlap / qMeaningful.length;
+  return Math.max(35, Math.round(ratio * 70));
+}
+
+export function extractZonaTmoCards(
+  html: string,
+  baseUrl: string,
+  queries: string[],
+): Array<{ id: string; title: string; url: string; rawCover: string | null; score: number }> {
+  const items: Array<{ id: string; title: string; url: string; rawCover: string | null; score: number }> = [];
+  const seen = new Set<string>();
+  const cleanQueries = queries.map((q) => q.trim()).filter(Boolean);
+  const scoreFor = (title: string) => {
+    let best = 0;
+    for (const q of cleanQueries) {
+      const s = scoreTitleMatch(q, title);
+      if (s > best) best = s;
+    }
+    return best;
+  };
+
+  // ZonaTMO wraps each result in <div class="element" ...> with <a href=".../library/manga/..."> and inline <style> background-image
+  const cardBlocks: string[] = [];
+  const elementRegex = /<div[^>]+class=["'][^"']*\belement\b[^"']*["'][^>]*>([\s\S]*?)<\/a>\s*<\/div>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = elementRegex.exec(html)) !== null) {
+    cardBlocks.push(m[0]);
+  }
+  if (cardBlocks.length === 0) {
+    const anchorRegex =
+      /<a[^>]+href=["']([^"']*\/library\/(?:manga|manhwa|manhua|one_shot|doujinshi|novel|oel)\/[^"'#?]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    while ((m = anchorRegex.exec(html)) !== null) {
+      cardBlocks.push(m[0]);
+    }
+  }
+
+  for (const block of cardBlocks) {
+    const hrefMatch = block.match(
+      /href=["']([^"']*\/library\/(?:manga|manhwa|manhua|one_shot|doujinshi|novel|oel)\/[^"'#?]+)["']/i,
+    );
+    if (!hrefMatch?.[1]) continue;
+    const absUrl = toAbsoluteUrl(hrefMatch[1], baseUrl).replace(/\/+$/, '');
+    if (!absUrl || seen.has(absUrl)) continue;
+    seen.add(absUrl);
+
+    const h4Title =
+      block.match(/<h4[^>]*\btitle=["']([^"']+)["'][^>]*>/i)?.[1] ||
+      block.match(/<h4[^>]*>([\s\S]*?)<\/h4>/i)?.[1];
+    const anchorTitle = block.match(/\btitle=["']([^"']+)["']/i)?.[1];
+    const altTitle = block.match(/\balt=["']([^"']+)["']/i)?.[1];
+    const slugTitle = absUrl.split('/').filter(Boolean).pop()?.replace(/-/g, ' ') || '';
+    const title = decodeHtmlEntities(
+      stripTags(h4Title || anchorTitle || altTitle || slugTitle),
+    );
+    if (!title || title.length < 2) continue;
+
+    const score = cleanQueries.length > 0 ? scoreFor(title) : 50;
+    if (cleanQueries.length > 0 && score < 35) continue;
+
+    const rawImg = extractImageAttr(block) || extractCssBackgroundImage(block);
+    const idParts = absUrl.split('/').filter(Boolean);
+    const id = idParts.length >= 2 ? `${idParts[idParts.length - 2]}-${idParts[idParts.length - 1]}` : idParts.pop() || absUrl;
+
+    items.push({
+      id,
+      title,
+      url: absUrl,
+      rawCover: rawImg ? decodeObfuscatedImageUrl(rawImg, baseUrl) : null,
+      score,
+    });
+  }
+
+  items.sort((a, b) => b.score - a.score);
+  return items;
+}
+
+export function extractSubmanhwaCards(
+  html: string,
+  baseUrl: string,
+  queries: string[],
+): Array<{ id: string; title: string; url: string; rawCover: string | null; score: number }> {
+  const byUrl = new Map<string, { id: string; title: string; url: string; rawCover: string | null; score: number }>();
+  const cleanQueries = queries.map((q) => q.trim()).filter(Boolean);
+  const scoreFor = (title: string) => {
+    let best = 0;
+    for (const q of cleanQueries) {
+      const s = scoreTitleMatch(q, title);
+      if (s > best) best = s;
+    }
+    return best;
+  };
+
+  const linkRegex =
+    /<a[^>]+href=["']([^"']*\/(?:manga|manhwa|series|comic|obra|leer)\/[^"'#?]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = linkRegex.exec(html)) !== null) {
+    const absUrl = toAbsoluteUrl(m[1], baseUrl).replace(/\/+$/, '');
+    const lower = absUrl.toLowerCase();
+    if (
+      !absUrl ||
+      lower.includes('/chapter') ||
+      lower.includes('/capitulo') ||
+      lower.includes('/genre') ||
+      lower.includes('/genero') ||
+      lower.includes('/tag/')
+    ) {
+      continue;
+    }
+    const inner = m[2];
+    const attrTitle = m[0].match(/\btitle=["']([^"']+)["']/i)?.[1];
+    const imgAlt = inner.match(/\balt=["']([^"']+)["']/i)?.[1];
+    const textTitle = stripTags(inner);
+    const candidateTitle = decodeHtmlEntities(attrTitle || textTitle || imgAlt || '');
+    const img = extractImageAttr(inner) || extractCssBackgroundImage(inner);
+    const rawCover = img ? decodeObfuscatedImageUrl(img, baseUrl) : null;
+    const sc = candidateTitle ? scoreFor(candidateTitle) : 0;
+
+    const existing = byUrl.get(absUrl);
+    if (!existing) {
+      const fallbackTitle =
+        candidateTitle || decodeHtmlEntities(absUrl.split('/').filter(Boolean).pop()?.replace(/-/g, ' ') || '');
+      const finalScore = scoreFor(fallbackTitle);
+      byUrl.set(absUrl, {
+        id: absUrl.split('/').filter(Boolean).pop() || absUrl,
+        title: fallbackTitle,
+        url: absUrl,
+        rawCover,
+        score: finalScore,
+      });
+    } else {
+      if (!existing.rawCover && rawCover) existing.rawCover = rawCover;
+      if (sc > existing.score || (!existing.title && candidateTitle)) {
+        existing.title = candidateTitle;
+        existing.score = Math.max(existing.score, sc);
+      }
+    }
+  }
+
+  const out = Array.from(byUrl.values()).filter((item) => item.title.length >= 2 && item.score >= 35);
+  out.sort((a, b) => b.score - a.score);
+  return out;
 }
 
 export function parseChapterNumber(raw: string): number {
@@ -291,14 +589,36 @@ export function extractChaptersFromHtml(
     }
   }
 
-  // 3. ZonaTMO / LectorTMO (`ul.list-group` / `upload-link`)
-  const tmoRegex = /<li[^>]+class=["'][^"']*upload-link[^"']*["'][^>]*>([\s\S]*?)<\/li>/gi;
-  while ((m = tmoRegex.exec(html)) !== null) {
-    const block = m[1];
-    const href = block.match(/href=["']([^"']*(?:view_uploads|news|leer)[^"']*)["']/i)?.[1];
-    if (!href) continue;
-    const label = stripTags(block) || href.split('/').filter(Boolean).pop() || 'Capítulo';
-    pushChapter(href, label);
+  // 3. ZonaTMO / LectorTMO (`ul.list-group` chapter headers + `upload-link` rows)
+  const tmoChapterSections = html.split(/<li[^>]+class=["'][^"']*list-group-item[^"']*upload-link/i);
+  if (tmoChapterSections.length > 1) {
+    // Capture preceding chapter headings cleanly
+    const blockRegex = /(<h4[^>]*>[\s\S]*?<\/h4>[\s\S]{0,4000}?)(?=<h4[^>]*>|<\/div>\s*<\/div>\s*<\/div>|$)/gi;
+    let secMatch: RegExpExecArray | null;
+    while ((secMatch = blockRegex.exec(html)) !== null) {
+      const sec = secMatch[1];
+      const heading = stripTags(sec.match(/<h4[^>]*>([\s\S]*?)<\/h4>/i)?.[1] || '');
+      if (!heading || !/\d/.test(heading)) continue;
+      const uploadRegex = /<li[^>]+class=["'][^"']*upload-link[^"']*["'][^>]*>([\s\S]*?)<\/li>/gi;
+      let um: RegExpExecArray | null;
+      while ((um = uploadRegex.exec(sec)) !== null) {
+        const href = um[1].match(/href=["']([^"']*(?:view_uploads|news|leer)[^"']*)["']/i)?.[1];
+        if (!href) continue;
+        const scanText = stripTags(um[1]).replace(/\s+/g, ' ').trim();
+        const label = scanText ? `${heading} · ${scanText}` : heading;
+        pushChapter(href, label, 'Disponible', parseChapterNumber(heading));
+      }
+    }
+  }
+  if (chapters.length === 0) {
+    const tmoRegex = /<li[^>]+class=["'][^"']*upload-link[^"']*["'][^>]*>([\s\S]*?)<\/li>/gi;
+    while ((m = tmoRegex.exec(html)) !== null) {
+      const block = m[1];
+      const href = block.match(/href=["']([^"']*(?:view_uploads|news|leer)[^"']*)["']/i)?.[1];
+      if (!href) continue;
+      const label = stripTags(block) || href.split('/').filter(Boolean).pop() || 'Capítulo';
+      pushChapter(href, label);
+    }
   }
   if (chapters.length > 0) {
     chapters.sort((a, b) => b.number - a.number);
@@ -524,6 +844,19 @@ export function extractReaderImagesFromHtml(
       url.includes('aHR0');
     if (hasReaderHint && !url.includes('thumb')) {
       addImg(url);
+    }
+  }
+
+  if (rawImages.length === 0 && ctx.adapterId === 'zonatmo') {
+    const viewerScope =
+      html.match(/<div[^>]+id=["']main-container["'][^>]*>([\s\S]*?)<\/div>\s*<div[^>]+class=["'][^"']*footer/i)?.[1] ||
+      html;
+    const fallbackImgRegex = /<img[^>]+>/gi;
+    while ((m = fallbackImgRegex.exec(viewerScope)) !== null) {
+      const u = extractImageAttr(m[0]);
+      if (u && !u.includes('avatar') && !u.includes('logo')) {
+        addImg(u);
+      }
     }
   }
 

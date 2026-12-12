@@ -2,11 +2,13 @@
   "appId": "com.riichi.bakalist.web",
   "appName": "BakaList-web",
   "webDir": "dist",
+  "backgroundColor": "#0B0F1A",
   "server": {
     "androidScheme": "https"
   },
   "android": {
-    "allowMixedContent": true
+    "allowMixedContent": true,
+    "backgroundColor": "#0B0F1A"
   },
   "plugins": {
     "CapacitorHttp": {

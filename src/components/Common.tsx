@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { fetchNativeImageObjectUrl, isNativeRuntime } from '../nativeHttp';
 import { getOriginFlag, getOriginLabel, type OriginSeriesInput } from '../origin';
 import type { MangaOrigin, ViewMode } from '../types';
 
@@ -146,6 +147,49 @@ export function OriginFlag({
   );
 }
 
+export function buildMangaDexCoverCandidates(rawUrl: string | null): string[] {
+  if (!rawUrl) return [];
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return [];
+
+  const mdCoverPattern = /^https:\/\/uploads\.mangadex\.org\/covers\/[^/]+\/[^/]+?\.(?:256|512)\.jpg$/i;
+  const out: string[] = [trimmed];
+
+  try {
+    if (trimmed.startsWith('/api/image-proxy') || trimmed.includes('/api/image-proxy?')) {
+      const parsed = new URL(trimmed, 'http://localhost');
+      const target = parsed.searchParams.get('url') || '';
+      if (mdCoverPattern.test(target)) {
+        const baseCover = target.replace(/\.(?:256|512)\.jpg$/i, '');
+        const alts = target.toLowerCase().endsWith('.256.jpg')
+          ? [`${baseCover}.512.jpg`, baseCover]
+          : [`${baseCover}.256.jpg`, baseCover];
+        for (const alt of alts) {
+          const nextParams = new URLSearchParams(parsed.searchParams);
+          nextParams.set('url', alt);
+          const candidate = `${parsed.pathname}?${nextParams.toString()}`;
+          if (!out.includes(candidate)) out.push(candidate);
+        }
+      }
+      return out;
+    }
+
+    if (mdCoverPattern.test(trimmed)) {
+      const baseCover = trimmed.replace(/\.(?:256|512)\.jpg$/i, '');
+      const alts = trimmed.toLowerCase().endsWith('.256.jpg')
+        ? [`${baseCover}.512.jpg`, baseCover]
+        : [`${baseCover}.256.jpg`, baseCover];
+      for (const alt of alts) {
+        if (!out.includes(alt)) out.push(alt);
+      }
+    }
+  } catch {
+    // Keep original URL only
+  }
+
+  return out;
+}
+
 export function MangaCover({
   url,
   title,
@@ -155,23 +199,80 @@ export function MangaCover({
   title: string;
   className?: string;
 }) {
+  const candidates = useMemo(() => buildMangaDexCoverCandidates(url), [url]);
+  const [candidateIdx, setCandidateIdx] = useState(0);
+  const [nativeObjectUrl, setNativeObjectUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const nativeAttemptedRef = useRef(false);
+  const activeUrlRef = useRef(url);
 
   useEffect(() => {
+    activeUrlRef.current = url;
+    nativeAttemptedRef.current = false;
+    setCandidateIdx(0);
     setFailed(false);
+    setNativeObjectUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
   }, [url]);
+
+  useEffect(() => {
+    return () => {
+      if (nativeObjectUrl) {
+        URL.revokeObjectURL(nativeObjectUrl);
+      }
+    };
+  }, [nativeObjectUrl]);
+
+  const activeSrc = nativeObjectUrl || candidates[candidateIdx] || null;
+
+  const handleImgError = () => {
+    if (nativeObjectUrl) {
+      setFailed(true);
+      return;
+    }
+    if (candidateIdx + 1 < candidates.length) {
+      setCandidateIdx((idx) => idx + 1);
+      return;
+    }
+    if (isNativeRuntime() && !nativeAttemptedRef.current && candidates.length > 0) {
+      nativeAttemptedRef.current = true;
+      const snapshotUrl = url;
+      void (async () => {
+        for (const cand of candidates) {
+          if (activeUrlRef.current !== snapshotUrl) return;
+          if (!cand.startsWith('http://') && !cand.startsWith('https://')) continue;
+          const objUrl = await fetchNativeImageObjectUrl(cand);
+          if (activeUrlRef.current !== snapshotUrl) {
+            if (objUrl) URL.revokeObjectURL(objUrl);
+            return;
+          }
+          if (objUrl) {
+            setNativeObjectUrl(objUrl);
+            return;
+          }
+        }
+        if (activeUrlRef.current === snapshotUrl) {
+          setFailed(true);
+        }
+      })();
+      return;
+    }
+    setFailed(true);
+  };
 
   return (
     <div
       className={`relative shrink-0 overflow-hidden rounded-[10px] border border-white/[0.06] bg-[#1A2233] ${className}`}
     >
-      {url && !failed ? (
+      {activeSrc && !failed ? (
         <img
-          src={url}
+          src={activeSrc}
           alt={title}
           loading="lazy"
           referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
+          onError={handleImgError}
           className="h-full w-full object-cover"
         />
       ) : (

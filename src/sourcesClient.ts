@@ -7,8 +7,13 @@ import {
   BUILTIN_SOURCES,
   detectMadaraAjaxCandidates,
   extractChaptersFromHtml,
+  extractCssBackgroundImage,
   extractReaderImagesFromHtml,
+  extractSubmanhwaCards,
+  extractZonaTmoCards,
   matchDedicatedSource,
+  normalizeTitleForMatch,
+  scoreTitleMatch,
 } from './cmsExtractors';
 import {
   enqueueDomainRequest,
@@ -878,15 +883,7 @@ async function decryptMangasInPayloadDirect(
 
 // matchDedicatedSource is imported from ./cmsExtractors
 
-function normalizeTitleForMatch(s: string): string {
-  return s
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
+// normalizeTitleForMatch and scoreTitleMatch are imported from ./cmsExtractors
 
 function buildQueryVariants(rawQuery: string): string[] {
   const seen = new Set<string>();
@@ -933,20 +930,6 @@ function buildTitleBatch(primaryQuery: string, alternativeTitles?: string[]): st
     pushTitle(t);
   }
   return batch;
-}
-
-function scoreTitleMatch(query: string, candidate: string): number {
-  const q = normalizeTitleForMatch(query);
-  const c = normalizeTitleForMatch(candidate);
-  if (!q || !c) return 0;
-  if (q === c) return 100;
-  if (c.startsWith(q) || q.startsWith(c)) return 85;
-  if (c.includes(q) || q.includes(c)) return 75;
-  const qWords = q.split(' ').filter((w) => w.length > 1);
-  const cWords = new Set(c.split(' '));
-  if (qWords.length === 0) return 0;
-  const overlap = qWords.filter((w) => cWords.has(w)).length;
-  return Math.round((overlap / qWords.length) * 65);
 }
 
 function parseChapterNumber(raw: string): number {
@@ -1016,11 +999,22 @@ function resolveAdapterContext(
 function parseJsonSearchArray(
   text: string,
   ctx: ReturnType<typeof resolveAdapterContext>,
+  relevanceQueries?: string[],
 ): { results: SourceMangaResult[]; validJson: boolean; parseError?: string } {
   const trimmed = text.trim();
   if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) {
     return { results: [], validJson: false };
   }
+  const cleanRelQueries = (relevanceQueries ?? []).map((rq) => rq.trim()).filter(Boolean);
+  const getBestScore = (title: string) => {
+    if (cleanRelQueries.length === 0) return 100;
+    let best = 0;
+    for (const rq of cleanRelQueries) {
+      const s = scoreTitleMatch(rq, title);
+      if (s > best) best = s;
+    }
+    return best;
+  };
   try {
     const parsed = JSON.parse(trimmed) as unknown;
     const rawList: Array<{
@@ -1046,7 +1040,7 @@ function parseJsonSearchArray(
               : []
         : [];
 
-    const out: SourceMangaResult[] = [];
+    const scoredOut: Array<{ item: SourceMangaResult; score: number }> = [];
     const seen = new Set<string>();
     for (const item of rawList) {
       if (!item || typeof item !== 'object') continue;
@@ -1071,6 +1065,9 @@ function parseJsonSearchArray(
       const title = decodeHtmlEntities(String(rawTitle || '').trim());
       if (!title) continue;
 
+      const relScore = getBestScore(title);
+      if (cleanRelQueries.length > 0 && relScore < 35) continue;
+
       const rawCover =
         imgFromLabel ||
         (typeof item.cover === 'string' ? item.cover : undefined) ||
@@ -1079,18 +1076,24 @@ function parseJsonSearchArray(
           ? `${ctx.baseUrl}/uploads/manga/${slugOrData}/cover/cover_250x350.jpg`
           : undefined);
 
-      out.push({
-        id: slugOrData || absUrl.split('/').filter(Boolean).pop() || absUrl,
-        title,
-        url: absUrl,
-        coverUrl: rawCover ? toAbsoluteUrl(rawCover, ctx.baseUrl) : null,
-        sourceId: ctx.sourceId,
-        sourceName: ctx.name,
-        lang: ctx.lang,
-        baseUrl: ctx.baseUrl,
+      scoredOut.push({
+        score: relScore,
+        item: {
+          id: slugOrData || absUrl.split('/').filter(Boolean).pop() || absUrl,
+          title,
+          url: absUrl,
+          coverUrl: rawCover ? toAbsoluteUrl(rawCover, ctx.baseUrl) : null,
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+        },
       });
     }
-    return { results: out, validJson: true };
+    if (cleanRelQueries.length > 0) {
+      scoredOut.sort((a, b) => b.score - a.score);
+    }
+    return { results: scoredOut.map((entry) => entry.item), validJson: true };
   } catch (err) {
     return {
       results: [],
@@ -1286,7 +1289,7 @@ async function runSingleTitleSearch(
         if (looksLikeChallenge(searchRes.status, text)) {
           return buildBlockedHttpOutcome(searchRes.status, ctx, mangaId);
         }
-        const parsed = parseJsonSearchArray(text, ctx);
+        const parsed = parseJsonSearchArray(text, ctx, [variant, q]);
         if (searchRes.ok && parsed.validJson) {
           jsonSearchOk = true;
         }
@@ -1332,7 +1335,7 @@ async function runSingleTitleSearch(
         seen.add(m[1]);
         const img = extractImageAttr(m[3]);
         const title = stripTags(m[3]) || m[2].replace(/-/g, ' ');
-        if (scoreTitleMatch(q, title) < 20) continue;
+        if (scoreTitleMatch(q, title) < 35) continue;
         flResults.push({
           id: m[2],
           title,
@@ -1373,7 +1376,7 @@ async function runSingleTitleSearch(
       if (looksLikeChallenge(res.status, text)) {
         return buildBlockedHttpOutcome(res.status, ctx, mangaId);
       }
-      const parsed = parseJsonSearchArray(text, ctx);
+      const parsed = parseJsonSearchArray(text, ctx, [q]);
       if (parsed.results.length > 0) {
         return { status: 'ok', results: parsed.results.slice(0, 24) };
       }
@@ -1400,6 +1403,7 @@ async function runSingleTitleSearch(
         seen.add(m[1]);
         const img = extractImageAttr(m[3]);
         const title = stripTags(m[3]) || m[2].replace(/-/g, ' ');
+        if (scoreTitleMatch(q, title) < 35) continue;
         results.push({
           id: m[2],
           title,
@@ -1411,6 +1415,7 @@ async function runSingleTitleSearch(
           baseUrl: ctx.baseUrl,
         });
       }
+      results.sort((a, b) => scoreTitleMatch(q, b.title) - scoreTitleMatch(q, a.title));
       return {
         status: results.length > 0 ? 'ok' : 'empty',
         results: results.slice(0, 24),
@@ -1441,9 +1446,11 @@ async function runSingleTitleSearch(
         if (seen.has(m[1])) continue;
         seen.add(m[1]);
         const img = extractImageAttr(m[4]);
+        const title = decodeHtmlEntities(m[3] || m[2].replace(/-/g, ' '));
+        if (scoreTitleMatch(q, title) < 30) continue;
         results.push({
           id: m[2],
-          title: decodeHtmlEntities(m[3] || m[2].replace(/-/g, ' ')),
+          title,
           url: m[1],
           coverUrl: img ? toAbsoluteUrl(img, ctx.baseUrl) : null,
           sourceId: ctx.sourceId,
@@ -1452,10 +1459,97 @@ async function runSingleTitleSearch(
           baseUrl: ctx.baseUrl,
         });
       }
+      results.sort((a, b) => scoreTitleMatch(q, b.title) - scoreTitleMatch(q, a.title));
       return {
         status: results.length > 0 ? 'ok' : 'empty',
         results: results.slice(0, 24),
       };
+    }
+
+    if (ctx.adapterId === 'zonatmo') {
+      for (const variant of variants) {
+        const candidateUrls = [
+          `${ctx.baseUrl}/library?_pg=1&title=${encodeURIComponent(variant)}`,
+          `${ctx.baseUrl}/library?title=${encodeURIComponent(variant)}`,
+        ];
+        for (const targetUrl of candidateUrls) {
+          const res = await fetchWithRealisticRetryDirect(
+            targetUrl,
+            ctx.baseUrl,
+            ctx.headers,
+            30000,
+            undefined,
+            'GET',
+            undefined,
+            signal,
+          );
+          const html = res.text;
+          if (looksLikeChallenge(res.status, html)) {
+            return buildBlockedHttpOutcome(res.status, ctx, mangaId);
+          }
+          if (!res.ok) continue;
+          const extracted = extractZonaTmoCards(html, ctx.baseUrl, [variant, q]);
+          if (extracted.length > 0) {
+            return {
+              status: 'ok',
+              results: extracted.slice(0, 24).map((item) => ({
+                id: item.id,
+                title: item.title,
+                url: item.url,
+                coverUrl: item.rawCover,
+                sourceId: ctx.sourceId,
+                sourceName: ctx.name,
+                lang: ctx.lang,
+                baseUrl: ctx.baseUrl,
+              })),
+            };
+          }
+        }
+      }
+      return { status: 'empty', results: [] };
+    }
+
+    if (ctx.adapterId === 'submanhwa') {
+      for (const variant of variants) {
+        const candidateUrls = [
+          `${ctx.baseUrl}/search?keyword=${encodeURIComponent(variant)}`,
+          `${ctx.baseUrl}/?s=${encodeURIComponent(variant)}`,
+        ];
+        for (const targetUrl of candidateUrls) {
+          const res = await fetchWithRealisticRetryDirect(
+            targetUrl,
+            ctx.baseUrl,
+            ctx.headers,
+            30000,
+            undefined,
+            'GET',
+            undefined,
+            signal,
+          );
+          const html = res.text;
+          if (looksLikeChallenge(res.status, html)) {
+            return buildBlockedHttpOutcome(res.status, ctx, mangaId);
+          }
+          if (!res.ok) continue;
+          const extracted = extractSubmanhwaCards(html, ctx.baseUrl, [variant, q]);
+          if (extracted.length > 0) {
+            return {
+              status: 'ok',
+              results: extracted.slice(0, 24).map((item) => ({
+                id: item.id,
+                title: item.title,
+                url: item.url,
+                coverUrl: item.rawCover,
+                sourceId: ctx.sourceId,
+                sourceName: ctx.name,
+                lang: ctx.lang,
+                baseUrl: ctx.baseUrl,
+              })),
+            };
+          }
+        }
+      }
+      return { status: 'empty', results: [] };
     }
 
     if (ctx.adapterId === 'mangapill') {
@@ -1488,6 +1582,7 @@ async function runSingleTitleSearch(
           const slugTitle = pathUrl.split('/').pop()?.replace(/-/g, ' ') || 'Manga';
           const title = decodeHtmlEntities(alt || stripTags(inner) || slugTitle);
           if (!img && !alt && title.length < 2) continue;
+          if (Math.max(scoreTitleMatch(variant, title), scoreTitleMatch(q, title)) < 25) continue;
           seen.add(fullUrl);
           results.push({
             id: m[2],
@@ -1536,9 +1631,11 @@ async function runSingleTitleSearch(
           const img = extractImageAttr(block);
           const alt = block.match(/alt="([^"]+)"/i)?.[1]?.replace(/\s+cover$/i, '');
           const slugTitle = href.split('/').pop()?.replace(/-/g, ' ') || '';
+          const title = decodeHtmlEntities(alt || slugTitle);
+          if (Math.max(scoreTitleMatch(variant, title), scoreTitleMatch(q, title)) < 25) continue;
           results.push({
             id: href.split('/')[4] || href,
-            title: decodeHtmlEntities(alt || slugTitle),
+            title,
             url: href,
             coverUrl: img ? toAbsoluteUrl(img, ctx.baseUrl) : null,
             sourceId: ctx.sourceId,
@@ -1558,11 +1655,12 @@ async function runSingleTitleSearch(
     const primaryQ = variants[0] || q;
     const candidateSearchUrls = [
       `${ctx.baseUrl}/?s=${encodeURIComponent(primaryQ)}&post_type=wp-manga`,
-      `${ctx.baseUrl}/search?q=${encodeURIComponent(primaryQ)}`,
+      `${ctx.baseUrl}/search?keyword=${encodeURIComponent(primaryQ)}`,
       `${ctx.baseUrl}/library?title=${encodeURIComponent(primaryQ)}`,
+      `${ctx.baseUrl}/search?q=${encodeURIComponent(primaryQ)}`,
       `${ctx.baseUrl}/search?query=${encodeURIComponent(primaryQ)}`,
       `${ctx.baseUrl}/manga/?title=${encodeURIComponent(primaryQ)}`,
-    ].slice(0, maxVariants >= 2 ? 4 : 2);
+    ].slice(0, maxVariants >= 2 ? 6 : 4);
 
     let blockedStatus: number | null = null;
     let firstNetworkErr: unknown = null;
@@ -1595,10 +1693,29 @@ async function runSingleTitleSearch(
       }
       if (!res.ok) continue;
 
-      const jsonParsed = parseJsonSearchArray(body, ctx);
+      const jsonParsed = parseJsonSearchArray(body, ctx, [primaryQ, q]);
       if (jsonParsed.parseError) lastParseErr = jsonParsed.parseError;
       if (jsonParsed.results.length > 0) {
         return { status: 'ok', results: jsonParsed.results.slice(0, 20) };
+      }
+
+      if (/\/library\/|class=["'][^"']*\belement\b/i.test(body)) {
+        const tmoCards = extractZonaTmoCards(body, ctx.baseUrl, [primaryQ, q]);
+        if (tmoCards.length > 0) {
+          return {
+            status: 'ok',
+            results: tmoCards.slice(0, 20).map((item) => ({
+              id: item.id,
+              title: item.title,
+              url: item.url,
+              coverUrl: item.rawCover,
+              sourceId: ctx.sourceId,
+              sourceName: ctx.name,
+              lang: ctx.lang,
+              baseUrl: ctx.baseUrl,
+            })),
+          };
+        }
       }
 
       // Collect & merge anchors by normalized URL so WP-Madara thumb + heading links combine cleanly
@@ -1623,7 +1740,7 @@ async function runSingleTitleSearch(
         const imgAlt = inner.match(/\balt="([^"]+)"/i)?.[1];
         const textTitle = stripTags(inner);
         const candidateTitle = decodeHtmlEntities(attrTitle || textTitle || imgAlt || '');
-        const img = extractImageAttr(inner);
+        const img = extractImageAttr(inner) || extractCssBackgroundImage(inner);
         const cleanCover = img ? decodeObfuscatedImageUrl(img, ctx.baseUrl) : null;
 
         const existing = byUrl.get(abs);
@@ -1645,7 +1762,7 @@ async function runSingleTitleSearch(
         const fallbackSlug = abs.split('/').filter(Boolean).pop()?.replace(/-/g, ' ') || '';
         const title = info.title.length >= 2 ? info.title : decodeHtmlEntities(fallbackSlug);
         if (title.length < 2) continue;
-        if (scoreTitleMatch(primaryQ, title) < 20) continue;
+        if (Math.max(scoreTitleMatch(primaryQ, title), scoreTitleMatch(q, title)) < 35) continue;
         results.push({
           id: abs.split('/').filter(Boolean).pop() || abs,
           title,

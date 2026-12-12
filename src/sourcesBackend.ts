@@ -17,8 +17,13 @@ import {
   BUILTIN_SOURCES,
   detectMadaraAjaxCandidates,
   extractChaptersFromHtml,
+  extractCssBackgroundImage,
   extractReaderImagesFromHtml,
+  extractSubmanhwaCards,
+  extractZonaTmoCards,
   matchDedicatedSource,
+  normalizeTitleForMatch,
+  scoreTitleMatch,
 } from './cmsExtractors.ts';
 import {
   enqueueDomainRequest,
@@ -190,7 +195,7 @@ async function solveWithFlareSolverr(
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 65000);
+    const timer = setTimeout(() => controller.abort(), 95000);
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -198,7 +203,7 @@ async function solveWithFlareSolverr(
         body: JSON.stringify({
           cmd: 'request.get',
           url: targetUrl,
-          maxTimeout: 60000,
+          maxTimeout: 90000,
         }),
         signal: controller.signal,
       });
@@ -263,6 +268,36 @@ async function solveWithFlareSolverr(
 
   inflightFlareSolverr.set(inflightKey, task);
   return task;
+}
+
+let flareSolverrKeepAliveTimer: ReturnType<typeof setInterval> | null = null;
+
+export function startFlareSolverrKeepAlive(): void {
+  const endpoint = resolveFlareSolverrEndpoint();
+  if (!endpoint || flareSolverrKeepAliveTimer) return;
+  const healthUrl = resolveFlareSolverrHealthEndpoint(endpoint) || endpoint;
+
+  const ping = async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 55000);
+    try {
+      const res = await fetch(healthUrl, { method: 'GET', signal: controller.signal });
+      await res.body?.cancel().catch(() => undefined);
+      if (res.ok || res.status === 404) {
+        flareSolverrLastAwakeAt = Date.now();
+      }
+    } catch {
+      // Best-effort keep-alive ping
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  void ping();
+  flareSolverrKeepAliveTimer = setInterval(() => {
+    void ping();
+  }, 4.5 * 60 * 1000);
+  flareSolverrKeepAliveTimer.unref?.();
 }
 
 // Ephemeral in-memory header registry (kept out of disk/URLs; cleared automatically after TTL)
@@ -1286,15 +1321,7 @@ function decryptMangasInPayload(rawUsaPonchoJson: string, passphrase: string): A
 
 // ---------------- Source Adapters (Search, Chapters, Pages) ----------------
 
-function normalizeTitleForMatch(s: string): string {
-  return s
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
+// normalizeTitleForMatch and scoreTitleMatch are imported from ./cmsExtractors.ts
 
 function buildQueryVariants(rawQuery: string): string[] {
   const seen = new Set<string>();
@@ -1342,20 +1369,6 @@ function buildTitleBatch(primaryQuery: string, alternativeTitles?: string[]): st
     pushTitle(t);
   }
   return batch;
-}
-
-function scoreTitleMatch(query: string, candidate: string): number {
-  const q = normalizeTitleForMatch(query);
-  const c = normalizeTitleForMatch(candidate);
-  if (!q || !c) return 0;
-  if (q === c) return 100;
-  if (c.startsWith(q) || q.startsWith(c)) return 85;
-  if (c.includes(q) || q.includes(c)) return 75;
-  const qWords = q.split(' ').filter((w) => w.length > 1);
-  const cWords = new Set(c.split(' '));
-  if (qWords.length === 0) return 0;
-  const overlap = qWords.filter((w) => cWords.has(w)).length;
-  return Math.round((overlap / qWords.length) * 65);
 }
 
 function parseChapterNumber(raw: string): number {
@@ -1427,11 +1440,22 @@ function resolveAdapterContext(
 function parseJsonSearchArray(
   text: string,
   ctx: ReturnType<typeof resolveAdapterContext>,
+  relevanceQueries?: string[],
 ): { results: SourceMangaResult[]; validJson: boolean; parseError?: string } {
   const trimmed = text.trim();
   if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) {
     return { results: [], validJson: false };
   }
+  const cleanRelQueries = (relevanceQueries ?? []).map((rq) => rq.trim()).filter(Boolean);
+  const getBestScore = (title: string) => {
+    if (cleanRelQueries.length === 0) return 100;
+    let best = 0;
+    for (const rq of cleanRelQueries) {
+      const s = scoreTitleMatch(rq, title);
+      if (s > best) best = s;
+    }
+    return best;
+  };
   try {
     const parsed = JSON.parse(trimmed) as unknown;
     const rawList: Array<{
@@ -1457,7 +1481,7 @@ function parseJsonSearchArray(
               : []
         : [];
 
-    const out: SourceMangaResult[] = [];
+    const scoredOut: Array<{ item: SourceMangaResult; score: number }> = [];
     const seen = new Set<string>();
     for (const item of rawList) {
       if (!item || typeof item !== 'object') continue;
@@ -1482,6 +1506,9 @@ function parseJsonSearchArray(
       const title = decodeHtmlEntities(String(rawTitle || '').trim());
       if (!title) continue;
 
+      const relScore = getBestScore(title);
+      if (cleanRelQueries.length > 0 && relScore < 35) continue;
+
       const rawCover =
         imgFromLabel ||
         (typeof item.cover === 'string' ? item.cover : undefined) ||
@@ -1490,20 +1517,26 @@ function parseJsonSearchArray(
           ? `${ctx.baseUrl}/uploads/manga/${slugOrData}/cover/cover_250x350.jpg`
           : undefined);
 
-      out.push({
-        id: slugOrData || absUrl.split('/').filter(Boolean).pop() || absUrl,
-        title,
-        url: absUrl,
-        coverUrl: rawCover
-          ? makeProxyImageUrl(toAbsoluteUrl(rawCover, ctx.baseUrl), `${ctx.baseUrl}/`, ctx.hkey)
-          : null,
-        sourceId: ctx.sourceId,
-        sourceName: ctx.name,
-        lang: ctx.lang,
-        baseUrl: ctx.baseUrl,
+      scoredOut.push({
+        score: relScore,
+        item: {
+          id: slugOrData || absUrl.split('/').filter(Boolean).pop() || absUrl,
+          title,
+          url: absUrl,
+          coverUrl: rawCover
+            ? makeProxyImageUrl(toAbsoluteUrl(rawCover, ctx.baseUrl), `${ctx.baseUrl}/`, ctx.hkey)
+            : null,
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+        },
       });
     }
-    return { results: out, validJson: true };
+    if (cleanRelQueries.length > 0) {
+      scoredOut.sort((a, b) => b.score - a.score);
+    }
+    return { results: scoredOut.map((entry) => entry.item), validJson: true };
   } catch (err) {
     return {
       results: [],
@@ -1689,7 +1722,7 @@ async function runSingleTitleSearch(
         if (looksLikeChallenge(searchRes.status, text)) {
           return buildBlockedHttpOutcome(searchRes.status, ctx);
         }
-        const parsed = parseJsonSearchArray(text, ctx);
+        const parsed = parseJsonSearchArray(text, ctx, [variant, q]);
         if (searchRes.ok && parsed.validJson) {
           jsonSearchOk = true;
         }
@@ -1732,7 +1765,7 @@ async function runSingleTitleSearch(
         seen.add(m[1]);
         const img = extractImageAttr(m[3]);
         const title = stripTags(m[3]) || m[2].replace(/-/g, ' ');
-        if (scoreTitleMatch(q, title) < 20) continue;
+        if (scoreTitleMatch(q, title) < 35) continue;
         flResults.push({
           id: m[2],
           title,
@@ -1770,7 +1803,7 @@ async function runSingleTitleSearch(
       if (looksLikeChallenge(res.status, text)) {
         return buildBlockedHttpOutcome(res.status, ctx);
       }
-      const parsed = parseJsonSearchArray(text, ctx);
+      const parsed = parseJsonSearchArray(text, ctx, [q]);
       if (parsed.results.length > 0) {
         return { status: 'ok', results: parsed.results.slice(0, 24) };
       }
@@ -1793,6 +1826,7 @@ async function runSingleTitleSearch(
         seen.add(m[1]);
         const img = extractImageAttr(m[3]);
         const title = stripTags(m[3]) || m[2].replace(/-/g, ' ');
+        if (scoreTitleMatch(q, title) < 35) continue;
         results.push({
           id: m[2],
           title,
@@ -1804,6 +1838,7 @@ async function runSingleTitleSearch(
           baseUrl: ctx.baseUrl,
         });
       }
+      results.sort((a, b) => scoreTitleMatch(q, b.title) - scoreTitleMatch(q, a.title));
       return {
         status: results.length > 0 ? 'ok' : 'empty',
         results: results.slice(0, 24),
@@ -1829,9 +1864,11 @@ async function runSingleTitleSearch(
         if (seen.has(m[1])) continue;
         seen.add(m[1]);
         const img = extractImageAttr(m[4]);
+        const title = decodeHtmlEntities(m[3] || m[2].replace(/-/g, ' '));
+        if (scoreTitleMatch(q, title) < 30) continue;
         results.push({
           id: m[2],
-          title: decodeHtmlEntities(m[3] || m[2].replace(/-/g, ' ')),
+          title,
           url: m[1],
           coverUrl: img ? makeProxyImageUrl(img, `${ctx.baseUrl}/`, ctx.hkey) : null,
           sourceId: ctx.sourceId,
@@ -1840,10 +1877,89 @@ async function runSingleTitleSearch(
           baseUrl: ctx.baseUrl,
         });
       }
+      results.sort((a, b) => scoreTitleMatch(q, b.title) - scoreTitleMatch(q, a.title));
       return {
         status: results.length > 0 ? 'ok' : 'empty',
         results: results.slice(0, 24),
       };
+    }
+
+    if (ctx.adapterId === 'zonatmo') {
+      for (const variant of variants) {
+        const candidateUrls = [
+          `${ctx.baseUrl}/library?_pg=1&title=${encodeURIComponent(variant)}`,
+          `${ctx.baseUrl}/library?title=${encodeURIComponent(variant)}`,
+        ];
+        for (const targetUrl of candidateUrls) {
+          const res = await fetchWithRealisticRetry(
+            targetUrl,
+            ctx.baseUrl,
+            ctx.headers,
+            30000,
+          );
+          const html = await res.text();
+          if (looksLikeChallenge(res.status, html)) {
+            return buildBlockedHttpOutcome(res.status, ctx);
+          }
+          if (!res.ok) continue;
+          const extracted = extractZonaTmoCards(html, ctx.baseUrl, [variant, q]);
+          if (extracted.length > 0) {
+            return {
+              status: 'ok',
+              results: extracted.slice(0, 24).map((item) => ({
+                id: item.id,
+                title: item.title,
+                url: item.url,
+                coverUrl: item.rawCover ? makeProxyImageUrl(item.rawCover, `${ctx.baseUrl}/`, ctx.hkey) : null,
+                sourceId: ctx.sourceId,
+                sourceName: ctx.name,
+                lang: ctx.lang,
+                baseUrl: ctx.baseUrl,
+              })),
+            };
+          }
+        }
+      }
+      return { status: 'empty', results: [] };
+    }
+
+    if (ctx.adapterId === 'submanhwa') {
+      for (const variant of variants) {
+        const candidateUrls = [
+          `${ctx.baseUrl}/search?keyword=${encodeURIComponent(variant)}`,
+          `${ctx.baseUrl}/?s=${encodeURIComponent(variant)}`,
+        ];
+        for (const targetUrl of candidateUrls) {
+          const res = await fetchWithRealisticRetry(
+            targetUrl,
+            ctx.baseUrl,
+            ctx.headers,
+            30000,
+          );
+          const html = await res.text();
+          if (looksLikeChallenge(res.status, html)) {
+            return buildBlockedHttpOutcome(res.status, ctx);
+          }
+          if (!res.ok) continue;
+          const extracted = extractSubmanhwaCards(html, ctx.baseUrl, [variant, q]);
+          if (extracted.length > 0) {
+            return {
+              status: 'ok',
+              results: extracted.slice(0, 24).map((item) => ({
+                id: item.id,
+                title: item.title,
+                url: item.url,
+                coverUrl: item.rawCover ? makeProxyImageUrl(item.rawCover, `${ctx.baseUrl}/`, ctx.hkey) : null,
+                sourceId: ctx.sourceId,
+                sourceName: ctx.name,
+                lang: ctx.lang,
+                baseUrl: ctx.baseUrl,
+              })),
+            };
+          }
+        }
+      }
+      return { status: 'empty', results: [] };
     }
 
     if (ctx.adapterId === 'mangapill') {
@@ -1872,6 +1988,7 @@ async function runSingleTitleSearch(
           const slugTitle = pathUrl.split('/').pop()?.replace(/-/g, ' ') || 'Manga';
           const title = decodeHtmlEntities(alt || stripTags(inner) || slugTitle);
           if (!img && !alt && title.length < 2) continue;
+          if (Math.max(scoreTitleMatch(variant, title), scoreTitleMatch(q, title)) < 25) continue;
           seen.add(fullUrl);
           results.push({
             id: m[2],
@@ -1911,9 +2028,11 @@ async function runSingleTitleSearch(
           const img = extractImageAttr(block);
           const alt = block.match(/alt="([^"]+)"/i)?.[1]?.replace(/\s+cover$/i, '');
           const slugTitle = href.split('/').pop()?.replace(/-/g, ' ') || '';
+          const title = decodeHtmlEntities(alt || slugTitle);
+          if (Math.max(scoreTitleMatch(variant, title), scoreTitleMatch(q, title)) < 25) continue;
           results.push({
             id: href.split('/')[4] || href,
-            title: decodeHtmlEntities(alt || slugTitle),
+            title,
             url: href,
             coverUrl: img ? makeProxyImageUrl(img, `${ctx.baseUrl}/`, ctx.hkey) : null,
             sourceId: ctx.sourceId,
@@ -1929,14 +2048,16 @@ async function runSingleTitleSearch(
       return { status: 'empty', results: [] };
     }
 
-    // Generic CMS / Keiyoushi baseUrl scraper (JSON autocomplete, myMangaReaderCMS, WP-Madara, MangaThemesia)
+    // Generic CMS / Keiyoushi baseUrl scraper (JSON autocomplete, myMangaReaderCMS, WP-Madara, MangaThemesia, LectorTMO clones)
     const primaryQ = variants[0] || q;
     const candidateSearchUrls = [
-      `${ctx.baseUrl}/search?q=${encodeURIComponent(primaryQ)}`,
       `${ctx.baseUrl}/?s=${encodeURIComponent(primaryQ)}&post_type=wp-manga`,
+      `${ctx.baseUrl}/search?keyword=${encodeURIComponent(primaryQ)}`,
+      `${ctx.baseUrl}/library?title=${encodeURIComponent(primaryQ)}`,
+      `${ctx.baseUrl}/search?q=${encodeURIComponent(primaryQ)}`,
       `${ctx.baseUrl}/search?query=${encodeURIComponent(primaryQ)}`,
       `${ctx.baseUrl}/manga/?title=${encodeURIComponent(primaryQ)}`,
-    ].slice(0, maxVariants >= 2 ? 3 : 2);
+    ].slice(0, maxVariants >= 2 ? 6 : 4);
 
     let blockedStatus: number | null = null;
     let firstNetworkErr: unknown = null;
@@ -1959,36 +2080,82 @@ async function runSingleTitleSearch(
       }
       if (!res.ok) continue;
 
-      const jsonParsed = parseJsonSearchArray(body, ctx);
+      const jsonParsed = parseJsonSearchArray(body, ctx, [primaryQ, q]);
       if (jsonParsed.parseError) lastParseErr = jsonParsed.parseError;
       if (jsonParsed.results.length > 0) {
         return { status: 'ok', results: jsonParsed.results.slice(0, 20) };
       }
 
-      const results: SourceMangaResult[] = [];
-      const seen = new Set<string>();
-      const linkRegex = /<a[^>]+href="([^"]*\/(?:manga|series|comic|manhwa|obra|title|leer)\/[^"#?]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+      if (/\/library\/|class=["'][^"']*\belement\b/i.test(body)) {
+        const tmoCards = extractZonaTmoCards(body, ctx.baseUrl, [primaryQ, q]);
+        if (tmoCards.length > 0) {
+          return {
+            status: 'ok',
+            results: tmoCards.slice(0, 20).map((item) => ({
+              id: item.id,
+              title: item.title,
+              url: item.url,
+              coverUrl: item.rawCover ? makeProxyImageUrl(item.rawCover, `${ctx.baseUrl}/`, ctx.hkey) : null,
+              sourceId: ctx.sourceId,
+              sourceName: ctx.name,
+              lang: ctx.lang,
+              baseUrl: ctx.baseUrl,
+            })),
+          };
+        }
+      }
+
+      const byUrl = new Map<string, { title: string; coverUrl: string | null }>();
+      const linkRegex =
+        /<a[^>]+href="([^"]*\/(?:manga|series|comic|comics|manhwa|obra|title|leer|library|ver)\/[^"#?]+)"[^>]*>([\s\S]*?)<\/a>/gi;
       let m: RegExpExecArray | null;
       while ((m = linkRegex.exec(body)) !== null) {
-        const abs = toAbsoluteUrl(m[1], ctx.baseUrl);
-        if (seen.has(abs) || abs.includes('/chapter') || abs.includes('/capitulo')) continue;
+        const abs = toAbsoluteUrl(m[1], ctx.baseUrl).replace(/\/+$/, '');
+        if (
+          !abs ||
+          abs.includes('/chapter') ||
+          abs.includes('/capitulo') ||
+          abs.includes('/genre') ||
+          abs.includes('/genero') ||
+          abs.includes('/tag/')
+        ) {
+          continue;
+        }
         const inner = m[2];
-        const title = decodeHtmlEntities(
-          m[0].match(/title="([^"]+)"/i)?.[1] ||
-            inner.match(/alt="([^"]+)"/i)?.[1] ||
-            stripTags(inner) ||
-            abs.split('/').filter(Boolean).pop()?.replace(/-/g, ' ') ||
-            '',
-        );
+        const attrTitle = m[0].match(/\btitle="([^"]+)"/i)?.[1];
+        const imgAlt = inner.match(/\balt="([^"]+)"/i)?.[1];
+        const textTitle = stripTags(inner);
+        const candidateTitle = decodeHtmlEntities(attrTitle || textTitle || imgAlt || '');
+        const img = extractImageAttr(inner) || extractCssBackgroundImage(inner);
+        const cleanCover = img
+          ? makeProxyImageUrl(decodeObfuscatedImageUrl(img, ctx.baseUrl), `${ctx.baseUrl}/`, ctx.hkey)
+          : null;
+
+        const existing = byUrl.get(abs);
+        if (!existing) {
+          byUrl.set(abs, { title: candidateTitle, coverUrl: cleanCover });
+        } else {
+          if (!existing.coverUrl && cleanCover) existing.coverUrl = cleanCover;
+          if (
+            candidateTitle.length > existing.title.length ||
+            scoreTitleMatch(primaryQ, candidateTitle) > scoreTitleMatch(primaryQ, existing.title)
+          ) {
+            existing.title = candidateTitle;
+          }
+        }
+      }
+
+      const results: SourceMangaResult[] = [];
+      for (const [abs, info] of byUrl.entries()) {
+        const fallbackSlug = abs.split('/').filter(Boolean).pop()?.replace(/-/g, ' ') || '';
+        const title = info.title.length >= 2 ? info.title : decodeHtmlEntities(fallbackSlug);
         if (title.length < 2) continue;
-        if (scoreTitleMatch(primaryQ, title) < 20) continue;
-        seen.add(abs);
-        const img = extractImageAttr(inner);
+        if (Math.max(scoreTitleMatch(primaryQ, title), scoreTitleMatch(q, title)) < 35) continue;
         results.push({
           id: abs.split('/').filter(Boolean).pop() || abs,
           title,
           url: abs,
-          coverUrl: img ? makeProxyImageUrl(decodeObfuscatedImageUrl(img, ctx.baseUrl), `${ctx.baseUrl}/`, ctx.hkey) : null,
+          coverUrl: info.coverUrl,
           sourceId: ctx.sourceId,
           sourceName: ctx.name,
           lang: ctx.lang,
@@ -2141,7 +2308,7 @@ export async function searchSourceCatalog(params: {
     };
   };
 
-  const hardTimeoutMs = resolveFlareSolverrEndpoint() ? 85000 : 75000;
+  const hardTimeoutMs = resolveFlareSolverrEndpoint() ? 105000 : 75000;
   return withHardTimeout<SearchCatalogOut>(runSearchLoop(), hardTimeoutMs, () => {
     const errMsg = `Tiempo de espera agotado al consultar ${ctx.name}. Puedes reintentar.`;
     logSourceError({
@@ -2202,7 +2369,7 @@ export async function globalSearchInstalledSources(params: {
       const started = Date.now();
       const customHeaders = params.sourceHeaders?.[src.id];
 
-      const globalTimeoutMs = resolveFlareSolverrEndpoint() ? 90000 : 80000;
+      const globalTimeoutMs = resolveFlareSolverrEndpoint() ? 110000 : 80000;
       const searchOut = await withHardTimeout(
         searchSourceCatalog({
           sourceId: src.id,
@@ -3073,7 +3240,7 @@ export async function proxyRemoteImage(params: {
     'User-Agent':
       sanitizeHeaderValue(custom?.userAgent) ||
       cfSession?.userAgent ||
-      (isMangaDexImg ? MANGADEX_API_UA : DEFAULT_UA),
+      DEFAULT_UA,
     Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
     'Accept-Language': 'es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7',
     Referer: sanitizeHeaderValue(custom?.referer) || cleanRefererParam || targetOrigin || '',
@@ -3082,49 +3249,75 @@ export async function proxyRemoteImage(params: {
   const cleanCookie = sanitizeHeaderValue(custom?.cookie) || cfSession?.cookie;
   if (cleanCookie) headers.Cookie = cleanCookie;
 
-  try {
-    const res = await fetchWithTimeout(params.url, { headers }, 20000);
-    const ct = res.headers.get('content-type') || '';
-    if (!res.ok) {
-      return {
-        ok: false,
-        status: res.status,
-        requiresHeaders: res.status === 401 || res.status === 403 || res.status === 503,
-        error: `El servidor de imágenes devolvió HTTP ${res.status}`,
-      };
+  const candidateUrls = [params.url];
+  if (/^https:\/\/uploads\.mangadex\.org\/covers\/[^/]+\/[^/]+?\.(?:256|512)\.jpg$/i.test(params.url)) {
+    const baseCover = params.url.replace(/\.(?:256|512)\.jpg$/i, '');
+    if (params.url.toLowerCase().endsWith('.256.jpg')) {
+      candidateUrls.push(`${baseCover}.512.jpg`, baseCover);
+    } else if (params.url.toLowerCase().endsWith('.512.jpg')) {
+      candidateUrls.push(`${baseCover}.256.jpg`, baseCover);
     }
-    if (ct && !ct.toLowerCase().startsWith('image/') && !ct.toLowerCase().includes('octet-stream')) {
-      return {
-        ok: false,
-        status: 403,
-        requiresHeaders: true,
-        error: `La fuente devolvió "${ct}" en lugar de una imagen (bloqueo hotlink o Cloudflare).`,
-      };
-    }
-    const buffer = Buffer.from(await res.arrayBuffer());
-    const contentType = ct || 'image/jpeg';
-    if (cacheKey && buffer.byteLength > 0 && buffer.byteLength < 4 * 1024 * 1024) {
-      if (imageProxyCache.size >= IMAGE_CACHE_MAX) {
-        const oldestKey = imageProxyCache.keys().next().value;
-        if (oldestKey) imageProxyCache.delete(oldestKey);
+  }
+
+  let lastStatus = 502;
+  let lastRequiresHeaders = false;
+  let lastError = 'No se pudo cargar la imagen';
+
+  for (let i = 0; i < candidateUrls.length; i += 1) {
+    const targetUrl = candidateUrls[i];
+    if (i > 0) {
+      try {
+        await assertSafePublicUrl(targetUrl);
+      } catch {
+        continue;
       }
-      imageProxyCache.set(cacheKey, {
+    }
+    try {
+      const res = await fetchWithTimeout(targetUrl, { headers }, 20000);
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        lastStatus = res.status;
+        lastRequiresHeaders = res.status === 401 || res.status === 403 || res.status === 503;
+        lastError = `El servidor de imágenes devolvió HTTP ${res.status}`;
+        continue;
+      }
+      if (ct && !ct.toLowerCase().startsWith('image/') && !ct.toLowerCase().includes('octet-stream')) {
+        await res.body?.cancel().catch(() => undefined);
+        lastStatus = 403;
+        lastRequiresHeaders = true;
+        lastError = `La fuente devolvió "${ct}" en lugar de una imagen (bloqueo hotlink o Cloudflare).`;
+        continue;
+      }
+      const buffer = Buffer.from(await res.arrayBuffer());
+      const contentType = ct || 'image/jpeg';
+      if (cacheKey && buffer.byteLength > 0 && buffer.byteLength < 4 * 1024 * 1024) {
+        if (imageProxyCache.size >= IMAGE_CACHE_MAX) {
+          const oldestKey = imageProxyCache.keys().next().value;
+          if (oldestKey) imageProxyCache.delete(oldestKey);
+        }
+        imageProxyCache.set(cacheKey, {
+          contentType,
+          buffer,
+          expiresAt: Date.now() + IMAGE_CACHE_TTL_MS,
+        });
+      }
+      return {
+        ok: true,
+        status: 200,
         contentType,
         buffer,
-        expiresAt: Date.now() + IMAGE_CACHE_TTL_MS,
-      });
+      };
+    } catch (err) {
+      lastStatus = 502;
+      lastError = `Error al descargar imagen: ${err instanceof Error ? err.message : 'timeout'}`;
     }
-    return {
-      ok: true,
-      status: 200,
-      contentType,
-      buffer,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      status: 502,
-      error: `Error al descargar imagen: ${err instanceof Error ? err.message : 'timeout'}`,
-    };
   }
+
+  return {
+    ok: false,
+    status: lastStatus,
+    requiresHeaders: lastRequiresHeaders,
+    error: lastError,
+  };
 }

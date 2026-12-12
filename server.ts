@@ -24,6 +24,7 @@ import {
   globalSearchInstalledSources,
   proxyRemoteImage,
   searchSourceCatalog,
+  startFlareSolverrKeepAlive,
 } from './src/sourcesBackend.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -129,6 +130,16 @@ async function startServer() {
   });
 
   app.use(express.json());
+
+  startFlareSolverrKeepAlive();
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      uptime: Math.round(process.uptime()),
+      flaresolverrConfigured: Boolean(process.env.FLARESOLVERR_URL?.trim()),
+    });
+  });
 
   app.get('/api/cover', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';

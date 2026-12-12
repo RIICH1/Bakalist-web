@@ -24,12 +24,14 @@ import {
 import { useActiveBackgroundSearches } from './hooks/useBackgroundSearch';
 import { useExtensionUpdates } from './hooks/useExtensionUpdates';
 import { isSensitiveExtension, rememberCachedExtension } from './keiyoushiClient';
+import { loadOfflinePayload } from './muClient';
 import { isNativeRuntime } from './nativeHttp';
 import { getOriginFlag } from './origin';
 import { calculatePlayerDamage } from './rpg';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from './sensitive';
 import type { SearchJob } from './services/background-search';
 import { removeSourceFromFavorites } from './services/manga-sources';
+import { useAppStore } from './store/appStore';
 import {
   autoCleanupResidualApksOnStartup,
   checkGithubLatestRelease,
@@ -75,14 +77,47 @@ export function App() {
     return token && u ? u : null;
   });
 
-  const [dest, setDest] = useState<TopDestination>('releases');
+  const dest = useAppStore((s) => s.activeDest);
+  const setDest = useAppStore((s) => s.setActiveDest);
+  const accountSection = useAppStore((s) => s.accountSection);
+  const setAccountSection = useAppStore((s) => s.setAccountSection);
+  const rankingMode = useAppStore((s) => s.rankingMode);
+  const setRankingMode = useAppStore((s) => s.setRankingMode);
+  const exploreQuery = useAppStore((s) => s.exploreQuery);
+  const setExploreQuery = useAppStore((s) => s.setExploreQuery);
+  const detailSeriesId = useAppStore((s) => s.detailSeriesId);
+  const detailInitialTab = useAppStore((s) => s.detailInitialTab);
+  const clickedReleasePreview = useAppStore((s) => s.clickedReleasePreview);
+  const directSourceManga = useAppStore((s) => s.directSourceManga);
+  const setDetailState = useAppStore((s) => s.setDetailState);
+  const clearDetailState = useAppStore((s) => s.clearDetailState);
+  const setScrollPosition = useAppStore((s) => s.setScrollPosition);
+  const markFeedLoaded = useAppStore((s) => s.markFeedLoaded);
+  const resetNavigationState = useAppStore((s) => s.resetNavigationState);
+
+  const setDetailSeriesId = useCallback(
+    (id: number | null) => setDetailState({ detailSeriesId: id }),
+    [setDetailState],
+  );
+  const setDetailInitialTab = useCallback(
+    (tab: 'info' | 'sources' | undefined) => setDetailState({ detailInitialTab: tab }),
+    [setDetailState],
+  );
+  const setClickedReleasePreview = useCallback(
+    (preview: SeriesPreview | null) => setDetailState({ clickedReleasePreview: preview }),
+    [setDetailState],
+  );
+  const setDirectSourceManga = useCallback(
+    (manga: SourceMangaResult | null) => setDetailState({ directSourceManga: manga }),
+    [setDetailState],
+  );
+
   const [settings, setSettings] = useState<AccountSettings>(() => loadSettings());
   const [installedSources, setInstalledSources] = useState<CatalogSourceItem[]>(() => loadInstalledSources());
   const [sourcesManagerState, setSourcesManagerState] = useState<{
     open: boolean;
     tab: 'installed' | 'catalog';
   }>({ open: false, tab: 'installed' });
-  const [accountSection, setAccountSection] = useState<'main' | 'fuentes'>('main');
 
   const reloadInstalledSourcesFromStorage = useCallback(() => {
     setInstalledSources(loadInstalledSources());
@@ -101,23 +136,27 @@ export function App() {
     completedJobs: completedBgJobs,
   } = useActiveBackgroundSearches();
   const notifiedBgJobIdsRef = useRef<Set<string>>(new Set());
-  const [detailInitialTab, setDetailInitialTab] = useState<'info' | 'sources' | undefined>(undefined);
-  const [releases, setReleases] = useState<ReleaseItem[]>([]);
+
+  const [releases, setReleases] = useState<ReleaseItem[]>(
+    () => loadOfflinePayload<ReleaseItem[]>('bakalist_cache_releases_v1') ?? [],
+  );
   const [releasesPage, setReleasesPage] = useState(1);
-  const [releasesHasMore, setReleasesHasMore] = useState(false);
+  const [releasesHasMore, setReleasesHasMore] = useState(true);
   const [releasesOffline, setReleasesOffline] = useState(false);
   const [releasesError, setReleasesError] = useState<string | null>(null);
 
-  const [exploreSeries, setExploreSeries] = useState<SeriesItem[]>([]);
-  const [exploreQuery, setExploreQuery] = useState('');
+  const [exploreSeries, setExploreSeries] = useState<SeriesItem[]>(
+    () => loadOfflinePayload<SeriesItem[]>('bakalist_cache_explore_v1') ?? [],
+  );
   const [explorePage, setExplorePage] = useState(1);
-  const [exploreHasMore, setExploreHasMore] = useState(false);
+  const [exploreHasMore, setExploreHasMore] = useState(true);
   const [exploreOffline, setExploreOffline] = useState(false);
   const [exploreError, setExploreError] = useState<string | null>(null);
   const [loadingExplore, setLoadingExplore] = useState(false);
 
-  const [ranking, setRanking] = useState<RankingItem[]>([]);
-  const [rankingMode, setRankingMode] = useState('weekly');
+  const [ranking, setRanking] = useState<RankingItem[]>(
+    () => loadOfflinePayload<RankingItem[]>(`bakalist_cache_ranking_${rankingMode}`) ?? [],
+  );
   const [rankingError, setRankingError] = useState<string | null>(null);
   const [myList, setMyList] = useState<MyListItem[]>(() => loadLocalMyList());
   const [myListError, setMyListError] = useState<string | null>(null);
@@ -135,9 +174,6 @@ export function App() {
   const [bannerStage, setBannerStage] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
-  const [detailSeriesId, setDetailSeriesId] = useState<number | null>(null);
-  const [clickedReleasePreview, setClickedReleasePreview] = useState<SeriesPreview | null>(null);
-  const [directSourceManga, setDirectSourceManga] = useState<SourceMangaResult | null>(null);
   const [readerState, setReaderState] = useState<{
     seriesId: number;
     title: string;
@@ -149,6 +185,9 @@ export function App() {
   } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  const destRef = useRef(dest);
+  destRef.current = dest;
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 2600);
@@ -159,15 +198,18 @@ export function App() {
     setReleasesError(null);
     try {
       const data = await fetchReleases(1, force);
-      setReleases(data.results);
+      setReleases((prev) => (data.results.length > 0 || prev.length === 0 ? data.results : prev));
       setReleasesPage(data.page);
       setReleasesHasMore(data.hasMore);
       setReleasesOffline(Boolean(data.isOfflineFallback));
       setReleasesError(data.error ?? null);
+      if (data.results.length > 0 && !data.isOfflineFallback) {
+        markFeedLoaded('releases');
+      }
     } finally {
       setLoadingReleases(false);
     }
-  }, []);
+  }, [markFeedLoaded]);
 
   const loadMoreReleases = useCallback(async () => {
     if (loadingMoreReleases || !releasesHasMore) return;
@@ -193,15 +235,23 @@ export function App() {
     setExploreError(null);
     try {
       const data = await fetchExploreSeries(query, 1);
-      setExploreSeries(data.results);
+      setExploreSeries((prev) => {
+        if (data.results.length > 0 || query.trim() || prev.length === 0) {
+          return data.results;
+        }
+        return prev;
+      });
       setExplorePage(data.page);
       setExploreHasMore(data.hasMore);
       setExploreOffline(Boolean(data.isOfflineFallback));
       setExploreError(data.error ?? null);
+      if (!query.trim() && data.results.length > 0 && !data.isOfflineFallback) {
+        markFeedLoaded('explore');
+      }
     } finally {
       setLoadingExplore(false);
     }
-  }, []);
+  }, [markFeedLoaded, setExploreQuery]);
 
   const loadMoreExplore = useCallback(async () => {
     if (loadingExplore || !exploreHasMore) return;
@@ -222,16 +272,23 @@ export function App() {
   }, [loadingExplore, exploreHasMore, explorePage, exploreQuery]);
 
   const refreshRanking = useCallback(async (mode: string) => {
+    const cachedForMode = loadOfflinePayload<RankingItem[]>(`bakalist_cache_ranking_${mode}`);
+    if (cachedForMode && cachedForMode.length > 0) {
+      setRanking(cachedForMode);
+    }
     setLoadingRanking(true);
     setRankingError(null);
     try {
       const data = await fetchRanking(mode);
-      setRanking(data.results);
+      setRanking((prev) => (data.results.length > 0 || prev.length === 0 ? data.results : prev));
       setRankingError(data.error ?? null);
+      if (data.results.length > 0 && !data.isOfflineFallback) {
+        markFeedLoaded('ranking', mode);
+      }
     } finally {
       setLoadingRanking(false);
     }
-  }, []);
+  }, [markFeedLoaded]);
 
   const syncList = useCallback(async () => {
     setSyncingList(true);
@@ -244,6 +301,9 @@ export function App() {
       setMyList(res.items);
       setSessionExpired(Boolean(res.sessionExpired || sessionStatus.valid === false));
       setMyListError(res.error ?? null);
+      if (!res.error) {
+        markFeedLoaded('mylist');
+      }
       const refreshedUser = getStoredUser();
       if (refreshedUser) {
         setUser({ ...refreshedUser, updatedAt: Date.now() });
@@ -251,7 +311,7 @@ export function App() {
     } finally {
       setSyncingList(false);
     }
-  }, []);
+  }, [markFeedLoaded]);
 
   useEffect(() => {
     autoCleanupResidualApksOnStartup();
@@ -329,6 +389,10 @@ export function App() {
 
   useEffect(() => {
     if (!user) return;
+    const FEED_TTL_MS = 20 * 60 * 1000;
+    const storeState = useAppStore.getState();
+    const now = Date.now();
+
     verifySession().then((status) => {
       if (!status.valid) {
         setSessionExpired(true);
@@ -337,12 +401,58 @@ export function App() {
         if (refreshed) setUser(refreshed);
       }
     });
-    refreshReleases();
-    searchExplore('');
-    refreshRanking(rankingMode);
-    syncList();
+
+    if (releases.length === 0 || now - storeState.lastLoadedReleasesAt > FEED_TTL_MS) {
+      void refreshReleases();
+    }
+    if (
+      exploreSeries.length === 0 ||
+      Boolean(exploreQuery.trim()) ||
+      now - storeState.lastLoadedExploreAt > FEED_TTL_MS
+    ) {
+      void searchExplore(exploreQuery);
+    }
+    if (
+      ranking.length === 0 ||
+      now - (storeState.lastLoadedRankingAt[rankingMode] ?? 0) > FEED_TTL_MS
+    ) {
+      void refreshRanking(rankingMode);
+    }
+    if (myList.length === 0 || now - storeState.lastSyncedMyListAt > 15 * 60 * 1000) {
+      void syncList();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
+
+  // Preservar posición de scroll al cambiar de app, ocultar pestaña o navegar entre tabs
+  useEffect(() => {
+    const saveCurrentScroll = () => {
+      if (typeof window === 'undefined') return;
+      setScrollPosition(destRef.current, window.scrollY);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        saveCurrentScroll();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', saveCurrentScroll);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', saveCurrentScroll);
+    };
+  }, [setScrollPosition]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const targetY = useAppStore.getState().scrollPositions[dest] ?? 0;
+    const rafId = window.requestAnimationFrame(() => {
+      window.scrollTo({ top: targetY, behavior: 'auto' });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [dest]);
 
   const sensitivePolicy = useMemo(
     () => resolveEffectiveSensitivePolicy(user, settings),
@@ -751,6 +861,7 @@ export function App() {
 
   function handleLogout() {
     clearSession();
+    resetNavigationState();
     setUser(null);
   }
 
@@ -843,7 +954,7 @@ export function App() {
         </div>
       )}
 
-      {dest === 'releases' && (
+      <div className={dest === 'releases' ? 'block' : 'hidden'}>
         <ReleasesScreen
           releases={releases}
           myListSeriesIds={myListSeriesIds}
@@ -859,28 +970,30 @@ export function App() {
           onLoadMore={loadMoreReleases}
           onViewModeChange={handleViewModeChange}
           onOpenSeries={(sid, rel) => {
-            if (rel) {
-              setClickedReleasePreview({
-                seriesId: sid,
-                title: rel.seriesTitle || rel.title,
-                coverUrl: rel.coverUrl,
-                origin: rel.origin,
-                type: rel.type,
-                bayesianRating: rel.rating,
-                genres: rel.genres,
-                categories: rel.categories,
-                latestChapter: rel.chapter,
-              });
-            } else {
-              setClickedReleasePreview(null);
-            }
-            setDetailSeriesId(sid);
+            setDetailState({
+              detailSeriesId: sid,
+              detailInitialTab: undefined,
+              directSourceManga: null,
+              clickedReleasePreview: rel
+                ? {
+                    seriesId: sid,
+                    title: rel.seriesTitle || rel.title,
+                    coverUrl: rel.coverUrl,
+                    origin: rel.origin,
+                    type: rel.type,
+                    bayesianRating: rel.rating,
+                    genres: rel.genres,
+                    categories: rel.categories,
+                    latestChapter: rel.chapter,
+                  }
+                : null,
+            });
           }}
           onQuickAdd={handleQuickAddSeries}
         />
-      )}
+      </div>
 
-      {dest === 'database' && (
+      <div className={dest === 'database' ? 'block' : 'hidden'}>
         <ExploreScreen
           series={exploreSeries}
           activeRemoteQuery={exploreQuery}
@@ -898,9 +1011,9 @@ export function App() {
           onOpenSeries={setDetailSeriesId}
           onOpenExtensions={() => handleOpenSourcesManager('installed')}
         />
-      )}
+      </div>
 
-      {dest === 'mylist' && (
+      <div className={dest === 'mylist' ? 'block' : 'hidden'}>
         <MyListScreen
           items={myList}
           syncing={syncingList}
@@ -916,9 +1029,9 @@ export function App() {
           onUpdateRating={handleUpdateRating}
           onOpenSeries={setDetailSeriesId}
         />
-      )}
+      </div>
 
-      {dest === 'rpg' && (
+      <div className={dest === 'rpg' ? 'block' : 'hidden'}>
         <RpgScreen
           rpg={rpg}
           myList={myList}
@@ -929,9 +1042,9 @@ export function App() {
           onAttackMonster={handleAttackMonster}
           onRetreatCombat={handleRetreatCombat}
         />
-      )}
+      </div>
 
-      {dest === 'ranking' && (
+      <div className={dest === 'ranking' ? 'block' : 'hidden'}>
         <RankingScreen
           items={ranking}
           loading={loadingRanking}
@@ -949,9 +1062,9 @@ export function App() {
           onViewModeChange={handleViewModeChange}
           onOpenSeries={setDetailSeriesId}
         />
-      )}
+      </div>
 
-      {dest === 'calendar' && (
+      <div className={dest === 'calendar' ? 'block' : 'hidden'}>
         <AgendaScreen
           releases={releases}
           myList={myList}
@@ -963,9 +1076,9 @@ export function App() {
           onViewModeChange={handleViewModeChange}
           onOpenSeries={setDetailSeriesId}
         />
-      )}
+      </div>
 
-      {dest === 'account' && (
+      <div className={dest === 'account' ? 'block' : 'hidden'}>
         <AccountScreen
           user={user}
           settings={settings}
@@ -984,7 +1097,7 @@ export function App() {
           onOpenReader={(payload) => setReaderState(payload)}
           onBackupRestored={handleBackupRestored}
         />
-      )}
+      </div>
 
       <BottomNav
         current={dest}
@@ -992,6 +1105,9 @@ export function App() {
         pendingExtUpdatesCount={pendingExtUpdatesCount}
         activeSearchesCount={activeBgSearchCount}
         onSelect={(nextDest) => {
+          if (typeof window !== 'undefined') {
+            setScrollPosition(dest, window.scrollY);
+          }
           if (nextDest === 'account' && dest === 'account') {
             setAccountSection('main');
           }
@@ -1022,19 +1138,18 @@ export function App() {
           onOpenSourcesManager={handleOpenSourcesManager}
           onTogglePin={handleTogglePinSource}
           onClose={() => {
-            setDetailSeriesId(null);
-            setDetailInitialTab(undefined);
-            setClickedReleasePreview(null);
-            setDirectSourceManga(null);
+            clearDetailState();
           }}
           onAddToList={handleAddFromDetail}
           onIncrementChapter={handleIncrementChapter}
           onOpenReader={(payload) => setReaderState(payload)}
           onSelectRelated={(id) => {
-            setClickedReleasePreview(null);
-            setDirectSourceManga(null);
-            setDetailInitialTab(undefined);
-            setDetailSeriesId(id);
+            setDetailState({
+              clickedReleasePreview: null,
+              directSourceManga: null,
+              detailInitialTab: undefined,
+              detailSeriesId: id,
+            });
           }}
         />
       )}

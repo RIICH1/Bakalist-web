@@ -59,7 +59,26 @@ export type RetrySingleSourceParams = {
 
 type Listener = () => void;
 
-const COMPLETED_JOB_TTL_MS = 10 * 60 * 1000;
+const COMPLETED_JOB_TTL_MS = 45 * 60 * 1000;
+const BG_SEARCH_STORAGE_KEY = 'bakalist_bg_search_cache_v1';
+const MAX_PERSISTED_JOBS = 8;
+
+interface PersistedSearchJob {
+  id: string;
+  mangaId: string;
+  mangaTitle: string;
+  query: string;
+  alternativeTitles: string[];
+  scopedSourceIds: string[];
+  status: SearchStatus;
+  progress: SearchProgress;
+  groupsById: Record<string, GlobalSourceSearchGroup>;
+  totalResults: number;
+  error?: string;
+  createdAt: number;
+  startedAt?: number;
+  completedAt?: number;
+}
 
 function computeTotalResults(groupsById: Record<string, GlobalSourceSearchGroup>): number {
   let sum = 0;
@@ -98,6 +117,72 @@ export class BackgroundSearchService {
     return this.snapshotVersion;
   };
 
+  constructor() {
+    this.hydrateFromStorage();
+  }
+
+  private hydrateFromStorage() {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const raw = localStorage.getItem(BG_SEARCH_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as PersistedSearchJob[];
+      if (!Array.isArray(parsed)) return;
+      const now = Date.now();
+      for (const item of parsed) {
+        if (!item?.id || !item?.mangaId) continue;
+        const completedAt = item.completedAt ?? item.createdAt ?? 0;
+        if (now - completedAt > COMPLETED_JOB_TTL_MS) continue;
+        const job: SearchJob = {
+          ...item,
+          status: item.status === 'running' || item.status === 'pending' ? 'cancelled' : item.status,
+          loadingIds: {},
+          resolvingAlts: false,
+          abortController: new AbortController(),
+        };
+        this.jobs.set(job.id, job);
+      }
+      if (this.jobs.size > 0) {
+        const all = Array.from(this.jobs.values()).sort((a, b) => b.createdAt - a.createdAt);
+        this.cachedAllJobs = all;
+        this.cachedActiveJobs = [];
+        this.cachedCompletedJobs = all.filter((j) => j.status === 'completed');
+      }
+    } catch {
+      // Ignore malformed storage
+    }
+  }
+
+  private persistToStorage() {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const now = Date.now();
+      const serializable: PersistedSearchJob[] = Array.from(this.jobs.values())
+        .filter((j) => j.status === 'completed' && now - (j.completedAt ?? j.createdAt) <= COMPLETED_JOB_TTL_MS)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, MAX_PERSISTED_JOBS)
+        .map((j) => ({
+          id: j.id,
+          mangaId: j.mangaId,
+          mangaTitle: j.mangaTitle,
+          query: j.query,
+          alternativeTitles: j.alternativeTitles,
+          scopedSourceIds: j.scopedSourceIds,
+          status: j.status,
+          progress: { ...j.progress, currentSource: undefined },
+          groupsById: j.groupsById,
+          totalResults: j.totalResults,
+          error: j.error,
+          createdAt: j.createdAt,
+          startedAt: j.startedAt,
+          completedAt: j.completedAt,
+        }));
+      localStorage.setItem(BG_SEARCH_STORAGE_KEY, JSON.stringify(serializable));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+
   private notify() {
     this.snapshotVersion += 1;
     const all = Array.from(this.jobs.values()).sort((a, b) => b.createdAt - a.createdAt);
@@ -106,6 +191,7 @@ export class BackgroundSearchService {
       (j) => j.status === 'running' || j.status === 'pending',
     );
     this.cachedCompletedJobs = all.filter((j) => j.status === 'completed');
+    this.persistToStorage();
 
     for (const listener of this.listeners) {
       try {

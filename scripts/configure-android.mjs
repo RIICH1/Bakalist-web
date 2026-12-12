@@ -145,6 +145,25 @@ if (fs.existsSync(manifestPath)) {
     );
   }
 
+  if (!manifest.includes('android:alwaysRetainTaskState')) {
+    manifest = manifest.replace(
+      /<activity\b/,
+      '<activity\n            android:alwaysRetainTaskState="true"',
+    );
+  }
+
+  if (!manifest.includes('android:launchMode=')) {
+    manifest = manifest.replace(
+      /<activity\b/,
+      '<activity\n            android:launchMode="singleTask"',
+    );
+  } else {
+    manifest = manifest.replace(
+      /android:launchMode="[^"]*"/,
+      'android:launchMode="singleTask"',
+    );
+  }
+
   if (!manifest.includes('androidx.core.content.FileProvider')) {
     const providerBlock = `
         <provider
@@ -160,7 +179,20 @@ if (fs.existsSync(manifestPath)) {
   }
 
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('Updated AndroidManifest.xml with permissions, queries, and FileProvider.');
+  console.log('Updated AndroidManifest.xml with permissions, queries, task retention, and FileProvider.');
+}
+
+const stylesPath = path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'styles.xml');
+if (fs.existsSync(stylesPath)) {
+  let stylesXml = fs.readFileSync(stylesPath, 'utf8');
+  if (!stylesXml.includes('android:windowBackground')) {
+    stylesXml = stylesXml.replace(
+      /(<style[^>]+name="AppTheme\.NoActionBar[^"]*"[^>]*>)/g,
+      '$1\n        <item name="android:windowBackground">#0B0F1A</item>\n        <item name="android:statusBarColor">#0B0F1A</item>\n        <item name="android:navigationBarColor">#0B0F1A</item>',
+    );
+    fs.writeFileSync(stylesPath, stylesXml, 'utf8');
+    console.log('Configured dark windowBackground in styles.xml.');
+  }
 }
 
 // 2b. Write native ExtensionDetectorPlugin.java and register it in MainActivity

@@ -14,12 +14,20 @@
 
 :root {
   color-scheme: dark;
+  background-color: #0B0F1A;
+}
+
+html,
+body,
+#root {
+  background-color: #0B0F1A;
+  color: #FFFFFF;
+  min-height: 100%;
 }
 
 body {
-  background-color: #0B0F1A;
-  color: #FFFFFF;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  overscroll-behavior-y: contain;
 }
 
 /* Custom subtle scrollbars */

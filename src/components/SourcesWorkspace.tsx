@@ -35,6 +35,7 @@ import {
   setFavoriteSource,
   sortSourcesForManga,
 } from '../services/manga-sources';
+import { useAppStore } from '../store/appStore';
 import type {
   AccountSettings,
   CatalogSourceItem,
@@ -148,7 +149,10 @@ export function SourcesWorkspace({
     cancelSearch: cancelBgSearch,
   } = useBackgroundSearch(mangaKey);
 
-  const [query, setQuery] = useState(() => bgJob?.query || initialQuery);
+  const savedWorkspace = useAppStore((s) => s.workspaceByManga[mangaKey]);
+  const saveWorkspaceSnapshot = useAppStore((s) => s.saveWorkspaceSnapshot);
+
+  const [query, setQuery] = useState(() => savedWorkspace?.query || bgJob?.query || initialQuery);
   const [alternativeTitles, setAlternativeTitles] = useState<string[]>(() =>
     (bgJob?.alternativeTitles?.length ? bgJob.alternativeTitles : initialAlternativeTitles)
       .filter(Boolean)
@@ -164,7 +168,9 @@ export function SourcesWorkspace({
 
   const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
   const [showSearchResults, setShowSearchResults] = useState(
-    () => Boolean(bgJob && (bgJob.status === 'running' || Object.keys(bgJob.groupsById).length > 0)) || !directSourceManga,
+    () =>
+      savedWorkspace?.showSearchResults ??
+      (Boolean(bgJob && (bgJob.status === 'running' || Object.keys(bgJob.groupsById).length > 0)) || !directSourceManga),
   );
 
   const submittedQuery = bgJob?.query ?? '';
@@ -175,14 +181,17 @@ export function SourcesWorkspace({
 
   // Selected manga & chapters state (all inline on same screen!)
   const [selectedSourceId, setSelectedSourceId] = useState<string>(() => {
+    if (savedWorkspace?.selectedSourceId) return savedWorkspace.selectedSourceId;
     if (directSourceManga?.sourceId) return directSourceManga.sourceId;
     if (favoriteSourceId && installedSources.some((s) => s.id === favoriteSourceId)) {
       return favoriteSourceId;
     }
     return installedSources[0]?.id || '';
   });
-  const [linkedManga, setLinkedManga] = useState<SourceMangaResult | null>(directSourceManga ?? null);
-  const [chapters, setChapters] = useState<ChapterInfo[]>([]);
+  const [linkedManga, setLinkedManga] = useState<SourceMangaResult | null>(
+    () => savedWorkspace?.linkedManga ?? directSourceManga ?? null,
+  );
+  const [chapters, setChapters] = useState<ChapterInfo[]>(() => savedWorkspace?.chapters ?? []);
   const [chaptersLoading, setChaptersLoading] = useState(false);
   const [chaptersError, setChaptersError] = useState<string | undefined>(undefined);
   const [requiresHeaders, setRequiresHeaders] = useState(false);
@@ -238,6 +247,25 @@ export function SourcesWorkspace({
   useEffect(() => {
     onChaptersCountChange?.(chapters.length);
   }, [chapters.length, onChaptersCountChange]);
+
+  useEffect(() => {
+    if (!selectedSourceId && !linkedManga && chapters.length === 0) return;
+    saveWorkspaceSnapshot(mangaKey, {
+      selectedSourceId,
+      linkedManga,
+      chapters,
+      showSearchResults,
+      query,
+    });
+  }, [
+    mangaKey,
+    selectedSourceId,
+    linkedManga,
+    chapters,
+    showSearchResults,
+    query,
+    saveWorkspaceSnapshot,
+  ]);
 
   const orderedSources = useMemo(() => {
     return sortSourcesForManga(availableSources, mangaKey, settings, langFilter);
@@ -397,6 +425,10 @@ export function SourcesWorkspace({
   // Auto-load initial chapters once if opened directly from a source manga or a MangaUpdates series (favorite first + fallback)
   useEffect(() => {
     if (initialChapterBootedRef.current) return;
+    if (savedWorkspace && savedWorkspace.chapters.length > 0) {
+      initialChapterBootedRef.current = true;
+      return;
+    }
     if (directSourceManga) {
       initialChapterBootedRef.current = true;
       loadChapters(directSourceManga.sourceId, directSourceManga);
@@ -406,7 +438,15 @@ export function SourcesWorkspace({
       initialChapterBootedRef.current = true;
       void loadChaptersWithFallback(false);
     }
-  }, [directSourceManga, seriesId, initialQuery, orderedSources.length, loadChapters, loadChaptersWithFallback]);
+  }, [
+    savedWorkspace,
+    directSourceManga,
+    seriesId,
+    initialQuery,
+    orderedSources.length,
+    loadChapters,
+    loadChaptersWithFallback,
+  ]);
 
   const runSearch = useCallback(
     (e?: React.FormEvent, overrideQuery?: string, overrideAlts?: string[]) => {
