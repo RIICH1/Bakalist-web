@@ -358,7 +358,7 @@ export class BackgroundSearchService {
 
       if (controller.signal.aborted) return;
 
-      const poolSize = Math.min(4, targetSources.length);
+      const poolSize = Math.min(5, targetSources.length);
       let cursor = 0;
 
       const worker = async () => {

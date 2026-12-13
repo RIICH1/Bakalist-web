@@ -5,18 +5,14 @@ import {
   BookOpen,
   Download,
   ExternalLink,
-  FileWarning,
   Globe,
   Heart,
-  KeyRound,
-  Pin,
   Plus,
   Puzzle,
   RefreshCw,
   Search,
   ShieldAlert,
   Square,
-  WifiOff,
   X,
 } from 'lucide-react';
 import {
@@ -31,7 +27,6 @@ import { useBackgroundSearch } from '../hooks/useBackgroundSearch';
 import {
   getFavoriteSource,
   getMangaKey,
-  searchChaptersWithFavoriteFallback,
   setFavoriteSource,
   sortSourcesForManga,
 } from '../services/manga-sources';
@@ -40,11 +35,11 @@ import type {
   AccountSettings,
   CatalogSourceItem,
   ChapterInfo,
-  GlobalSourceSearchGroup,
   SourceMangaResult,
 } from '../types';
 import { ExtensionIcon, MangaCover } from './Common';
 import { ChapterDownloadButton } from './ChapterDownloadButton';
+import { SourceCard, type SourceCardStatus } from './SourceCard';
 
 export type WorkspaceLangFilter = 'ALL' | 'es' | 'en' | 'ja';
 type SourceResultFilterTab = 'ALL' | 'WITH_RESULTS' | 'ERRORS' | 'PINNED';
@@ -182,14 +177,11 @@ export function SourcesWorkspace({
   const searchTotalCount = bgJob?.progress.total ?? 0;
   const resolvingAlts = bgJob?.resolvingAlts ?? false;
 
-  // Selected manga & chapters state (all inline on same screen!)
+  // Selected manga & chapters state (all inline on same screen, only loaded on explicit user selection)
   const [selectedSourceId, setSelectedSourceId] = useState<string>(() => {
     if (savedWorkspace?.selectedSourceId) return savedWorkspace.selectedSourceId;
     if (directSourceManga?.sourceId) return directSourceManga.sourceId;
-    if (favoriteSourceId && installedSources.some((s) => s.id === favoriteSourceId)) {
-      return favoriteSourceId;
-    }
-    return installedSources[0]?.id || '';
+    return '';
   });
   const [linkedManga, setLinkedManga] = useState<SourceMangaResult | null>(
     () => savedWorkspace?.linkedManga ?? directSourceManga ?? null,
@@ -274,17 +266,32 @@ export function SourcesWorkspace({
     return sortSourcesForManga(availableSources, mangaKey, settings, langFilter);
   }, [availableSources, mangaKey, settings, langFilter]);
 
+  const sourceLangCounts = useMemo(() => {
+    const counts: Record<WorkspaceLangFilter, number> = {
+      ALL: orderedSources.length,
+      es: 0,
+      en: 0,
+      ja: 0,
+    };
+    for (const src of orderedSources) {
+      const code = normalizeLangCode(src.lang);
+      if (code === 'es' || code === 'all') counts.es += 1;
+      if (code === 'en' || code === 'all') counts.en += 1;
+      if (code === 'ja' || code === 'all') counts.ja += 1;
+    }
+    return counts;
+  }, [orderedSources]);
+
   const scopedSources = useMemo(() => {
     const byScope =
       searchScope === 'ALL'
         ? orderedSources
         : orderedSources.filter((s) => s.id === searchScope);
     if (langFilter === 'ALL' || searchScope !== 'ALL') return byScope;
-    const filtered = byScope.filter((src) => {
+    return byScope.filter((src) => {
       const code = normalizeLangCode(src.lang);
       return code === langFilter || code === 'all';
     });
-    return filtered.length > 0 ? filtered : byScope;
   }, [orderedSources, searchScope, langFilter]);
 
   const handleToggleMangaFavoriteSource = useCallback(
@@ -339,60 +346,6 @@ export function SourcesWorkspace({
     [availableSources, initialQuery, query, seriesId, alternativeTitles, settings.sourceHeaders, mangaKey],
   );
 
-  const loadChaptersWithFallback = useCallback(
-    async (forceRefresh = false) => {
-      const searchTitle = (initialQuery || query).trim();
-      if (!searchTitle || orderedSources.length === 0) return;
-
-      setChaptersLoading(true);
-      setChaptersError(undefined);
-      setRequiresHeaders(false);
-
-      try {
-        const fallbackOutcome = await searchChaptersWithFavoriteFallback({
-          mangaId: mangaKey,
-          seriesId,
-          seriesTitle: searchTitle,
-          alternativeTitles: alternativeTitles.slice(0, 4),
-          sources: orderedSources,
-          sourceHeaders: settings.sourceHeaders,
-          favoriteSourceId,
-          preferredFirstSourceId: selectedSourceId,
-          forceRefresh,
-          onAttemptSource: (src) => {
-            if (mountedRef.current) {
-              setSelectedSourceId(src.id);
-            }
-          },
-        });
-        if (!mountedRef.current || !fallbackOutcome) return;
-
-        setSelectedSourceId(fallbackOutcome.chosenSourceId);
-        setChapters(fallbackOutcome.result.chapters);
-        if (fallbackOutcome.result.matchedManga) {
-          setLinkedManga(fallbackOutcome.result.matchedManga);
-        }
-        setChaptersError(fallbackOutcome.result.error);
-        setRequiresHeaders(Boolean(fallbackOutcome.result.requiresHeaders));
-      } finally {
-        if (mountedRef.current) {
-          setChaptersLoading(false);
-        }
-      }
-    },
-    [
-      initialQuery,
-      query,
-      orderedSources,
-      mangaKey,
-      seriesId,
-      alternativeTitles,
-      settings.sourceHeaders,
-      favoriteSourceId,
-      selectedSourceId,
-    ],
-  );
-
   async function handleSolveCloudflare(
     src: { id: string; baseUrl: string },
     mode: 'search' | 'chapters',
@@ -425,7 +378,7 @@ export function SourcesWorkspace({
     }
   }
 
-  // Auto-load initial chapters once if opened directly from a source manga or a MangaUpdates series (favorite first + fallback)
+  // Only load chapters automatically if opened directly from an explicit source manga link
   useEffect(() => {
     if (initialChapterBootedRef.current) return;
     if (savedWorkspace && savedWorkspace.chapters.length > 0) {
@@ -435,21 +388,8 @@ export function SourcesWorkspace({
     if (directSourceManga) {
       initialChapterBootedRef.current = true;
       loadChapters(directSourceManga.sourceId, directSourceManga);
-      return;
     }
-    if (seriesId > 0 && initialQuery.trim() && orderedSources.length > 0) {
-      initialChapterBootedRef.current = true;
-      void loadChaptersWithFallback(false);
-    }
-  }, [
-    savedWorkspace,
-    directSourceManga,
-    seriesId,
-    initialQuery,
-    orderedSources.length,
-    loadChapters,
-    loadChaptersWithFallback,
-  ]);
+  }, [savedWorkspace, directSourceManga, loadChapters]);
 
   const runSearch = useCallback(
     (e?: React.FormEvent, overrideQuery?: string, overrideAlts?: string[]) => {
@@ -467,6 +407,7 @@ export function SourcesWorkspace({
         (activeAlts.length > 0 && lastAltResolvedQueryRef.current === cleanLower);
 
       setShowSearchResults(true);
+      setResultFilterTab('ALL');
       lastAltResolvedQueryRef.current = cleanLower;
 
       startBgSearch({
@@ -591,107 +532,17 @@ export function SourcesWorkspace({
     [availableSources, selectedSourceId],
   );
 
-  function renderDiagnosticBox(src: CatalogSourceItem, group: GlobalSourceSearchGroup) {
-    if (group.status === 'cloudflare') {
-      return (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#FFB800]/25 bg-[#FFB800]/10 px-3 py-2 text-[11px] text-[#FFB800]">
-          <div className="flex min-w-0 flex-1 items-start gap-2">
-            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span className="min-w-0 flex-1">
-              {group.error || 'Bloqueo Cloudflare / HTTP 403. Configura Cookie/User-Agent.'}
-            </span>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-            {canUseNativeCfSolver && (
-              <button
-                type="button"
-                disabled={solvingCfId === src.id}
-                onClick={() => void handleSolveCloudflare(src, 'search')}
-                className="inline-flex items-center gap-1 rounded bg-[#FFB800] px-2 py-1 text-[10px] font-bold text-[#0B0F1A] disabled:opacity-60"
-              >
-                <ShieldAlert className="h-3 w-3" />
-                {solvingCfId === src.id
-                  ? `Resolviendo Cloudflare... ${cfProgress?.elapsed ?? 0}s/${cfProgress?.total ?? 60}s`
-                  : 'Resolver Cloudflare'}
-              </button>
-            )}
-            {onOpenSourcesManager && (
-              <button
-                type="button"
-                onClick={() => onOpenSourcesManager('installed')}
-                className="inline-flex items-center gap-1 rounded bg-[#0B0F1A] px-2 py-1 text-[10px] font-semibold text-white"
-              >
-                <KeyRound className="h-3 w-3 text-[#FFB800]" />
-                Cabeceras
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => retrySingleSource(src)}
-              className="rounded bg-[#2D5BFF] px-2 py-1 text-[10px] font-semibold text-white"
-            >
-              Reintentar
-            </button>
-          </div>
-        </div>
-      );
-    }
+  const hasSearchActivity = Boolean(
+    submittedQuery || searching || Object.keys(groupsById).length > 0,
+  );
 
-    if (group.status === 'dns') {
-      return (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F97316]/30 bg-[#F97316]/10 px-3 py-2 text-[11px] text-[#FDBA74]">
-          <div className="flex min-w-0 flex-1 items-start gap-2">
-            <WifiOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span className="min-w-0 flex-1">
-              {group.error || 'Host no disponible / error de DNS.'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => retrySingleSource(src)}
-            className="shrink-0 rounded bg-[#0B0F1A] px-2 py-1 text-[10px] font-semibold text-white"
-          >
-            Reintentar
-          </button>
-        </div>
-      );
-    }
-
-    if (group.status === 'parse') {
-      return (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#EC4899]/30 bg-[#EC4899]/10 px-3 py-2 text-[11px] text-[#F9A8D4]">
-          <div className="flex min-w-0 flex-1 items-start gap-2">
-            <FileWarning className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span className="min-w-0 flex-1">
-              {group.error || 'Error de parseo de esquema / JSON.'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => retrySingleSource(src)}
-            className="shrink-0 rounded bg-[#0B0F1A] px-2 py-1 text-[10px] font-semibold text-white"
-          >
-            Reintentar
-          </button>
-        </div>
-      );
-    }
-
-    return (
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#EF4444]/25 bg-[#EF4444]/10 px-3 py-2 text-[11px] text-[#FCA5A5]">
-        <div className="flex min-w-0 flex-1 items-start gap-2">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span className="min-w-0 flex-1">{group.error || 'Error o tiempo agotado al consultar'}</span>
-        </div>
-        <button
-          type="button"
-          onClick={() => retrySingleSource(src)}
-          className="shrink-0 rounded bg-[#0B0F1A] px-2 py-1 text-[10px] font-semibold text-white"
-        >
-          Reintentar
-        </button>
-      </div>
-    );
+  function resolveSourceCardStatus(srcId: string): SourceCardStatus {
+    if (loadingIds[srcId] || retryingIds[srcId]) return 'searching';
+    const group = groupsById[srcId];
+    if (!group) return 'idle';
+    if (group.status === 'ok' && group.results.length > 0) return 'found';
+    if (group.status === 'empty') return 'not-found';
+    return 'error';
   }
 
   if (availableSources.length === 0) {
@@ -808,10 +659,10 @@ export function SourcesWorkspace({
           )}
         </form>
 
-        {/* Language selector (applies to source prioritization AND MangaDex/source chapter filtering) */}
+        {/* Language selector (filters sources BEFORE searching AND filters chapters once opened) */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8A93A6]">
-            Idioma (fuentes y capítulos):
+            {showSearchResults || chapters.length === 0 ? 'Idioma de fuentes:' : 'Idioma de capítulos:'}
           </span>
           <div className="flex flex-wrap items-center gap-1">
             {(
@@ -821,21 +672,26 @@ export function SourcesWorkspace({
                 ['en', 'English'],
                 ['ja', '日本語'],
               ] as Array<[WorkspaceLangFilter, string]>
-            ).map(([code, label]) => (
-              <button
-                key={code}
-                type="button"
-                onClick={() => setLangFilter(code)}
-                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
-                  langFilter === code
-                    ? 'border-[#2D5BFF] bg-[#2D5BFF] text-white'
-                    : 'border-white/10 bg-[#0B0F1A] text-[#8A93A6] hover:text-white'
-                }`}
-              >
-                {label}
-                {chapters.length > 0 && ` (${chapterLangCounts[code]})`}
-              </button>
-            ))}
+            ).map(([code, label]) => {
+              const count =
+                !showSearchResults && chapters.length > 0
+                  ? chapterLangCounts[code]
+                  : sourceLangCounts[code];
+              return (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => setLangFilter(code)}
+                  className={`min-h-[36px] rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition ${
+                    langFilter === code
+                      ? 'border-[#2D5BFF] bg-[#2D5BFF] text-white'
+                      : 'border-white/10 bg-[#0B0F1A] text-[#8A93A6] hover:text-white'
+                  }`}
+                >
+                  {label} ({count})
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -914,20 +770,19 @@ export function SourcesWorkspace({
         )}
       </div>
 
-      {/* Progress / Back-to-results toggle bar */}
-      {(submittedQuery || searching || Object.keys(groupsById).length > 0) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-[#1A2233] px-3 py-2 text-xs">
-          <div className="flex items-center gap-2">
+      {/* Compact top progress / status bar */}
+      {hasSearchActivity ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#2D5BFF]/25 bg-[#1A2233] px-3 py-2 text-xs">
+          <div className="flex min-w-0 items-center gap-2">
             {searching ? (
               <>
-                <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#6EA8FF]" />
-                <span className="font-semibold text-white">
-                  Consultadas {completedCount} / {searchTotalCount} fuentes · {totalFoundResults} series
-                  {slowLoadHint ? ' · Servidor iniciando o esperando protección (hasta 60s)...' : ''}
+                <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-[#6EA8FF]" />
+                <span className="truncate font-semibold tabular-nums text-white">
+                  Consultadas {completedCount}/{searchTotalCount} fuentes · {totalFoundResults} resultados
                 </span>
               </>
             ) : (
-              <span className="font-semibold text-[#B8C0D2]">
+              <span className="font-semibold tabular-nums text-[#B8C0D2]">
                 Consultadas {completedCount} fuentes · {totalFoundResults} resultados en {withResultsCount} fuentes
                 {errorSourcesCount > 0 ? ` · ${errorSourcesCount} con error` : ''}
               </span>
@@ -938,31 +793,50 @@ export function SourcesWorkspace({
             <button
               type="button"
               onClick={() => setShowSearchResults((v) => !v)}
-              className="rounded-lg bg-[#0B0F1A] px-2.5 py-1 text-[11px] font-semibold text-[#6EA8FF] hover:text-white"
+              className="shrink-0 rounded-lg bg-[#0B0F1A] px-2.5 py-1 text-[11px] font-semibold text-[#6EA8FF] hover:text-white"
             >
-              {showSearchResults ? 'Ocultar resultados' : `Ver resultados (${totalFoundResults})`}
+              {showSearchResults ? 'Ver capítulos cargados' : `Ver fuentes (${scopedSources.length})`}
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-[#1A2233] px-3 py-2 text-xs">
+          <span className="font-medium tabular-nums text-[#8A93A6]">
+            {scopedSources.length} {scopedSources.length === 1 ? 'fuente lista' : 'fuentes listas'} · Elige idioma y pulsa <strong className="text-white">Buscar</strong>
+          </span>
+          {linkedManga && !showSearchResults && (
+            <button
+              type="button"
+              onClick={() => setShowSearchResults(true)}
+              className="shrink-0 rounded-lg bg-[#0B0F1A] px-2.5 py-1 text-[11px] font-semibold text-[#6EA8FF] hover:text-white"
+            >
+              Ver fuentes ({scopedSources.length})
             </button>
           )}
         </div>
       )}
 
-      {/* INLINE SEARCH RESULTS SECTION */}
-      {showSearchResults && (submittedQuery || searching || Object.keys(groupsById).length > 0) && (
+      {/* COMPACT SOURCES LIST (IDLE + LIVE SEARCH RESULTS) */}
+      {showSearchResults && (
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                ['ALL', `Todas (${scopedSources.length})`],
-                ['WITH_RESULTS', `Con resultados (${withResultsCount})`],
-                ['ERRORS', `Errores (${errorSourcesCount})`],
-                ['PINNED', `Ancladas (${pinnedCount})`],
-              ] as Array<[SourceResultFilterTab, string]>
+            {(hasSearchActivity
+              ? ([
+                  ['ALL', `Todas (${scopedSources.length})`],
+                  ['WITH_RESULTS', `Con resultados (${withResultsCount})`],
+                  ['ERRORS', `Errores (${errorSourcesCount})`],
+                  ['PINNED', `Ancladas (${pinnedCount})`],
+                ] as Array<[SourceResultFilterTab, string]>)
+              : ([
+                  ['ALL', `Todas (${scopedSources.length})`],
+                  ['PINNED', `Ancladas (${pinnedCount})`],
+                ] as Array<[SourceResultFilterTab, string]>)
             ).map(([key, label]) => (
               <button
                 key={key}
                 type="button"
                 onClick={() => setResultFilterTab(key)}
-                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                className={`min-h-[36px] rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition ${
                   resultFilterTab === key
                     ? 'border-[#2D5BFF] bg-[#2D5BFF] text-white'
                     : 'border-white/10 bg-[#1A2233] text-[#8A93A6] hover:text-white'
@@ -973,166 +847,44 @@ export function SourcesWorkspace({
             ))}
           </div>
 
-          {visibleResultSources.length === 0 ? (
+          {scopedSources.length === 0 ? (
+            <div className="space-y-2 rounded-xl border border-dashed border-white/10 bg-[#1A2233] px-4 py-8 text-center text-xs text-[#8A93A6]">
+              <p>No tienes fuentes instaladas para el idioma seleccionado ({formatLangLabel(langFilter)}).</p>
+              <button
+                type="button"
+                onClick={() => setLangFilter('ALL')}
+                className="min-h-[40px] rounded-lg bg-[#2D5BFF] px-3.5 text-xs font-bold text-white"
+              >
+                Ver todas las fuentes ({orderedSources.length})
+              </button>
+            </div>
+          ) : visibleResultSources.length === 0 ? (
             <div className="rounded-xl border border-dashed border-white/10 bg-[#1A2233] py-8 text-center text-xs text-[#8A93A6]">
               No hay fuentes en esta categoría de filtro.
             </div>
           ) : (
-            visibleResultSources.map((src) => {
-              const group = groupsById[src.id];
-              const isSourceBusy = Boolean(loadingIds[src.id] || retryingIds[src.id]);
-              const count = group?.results.length ?? 0;
-
-              return (
-                <div
+            <div className="space-y-2">
+              {visibleResultSources.map((src) => (
+                <SourceCard
                   key={src.id}
-                  className="rounded-xl border border-white/[0.06] bg-[#1A2233] p-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <ExtensionIcon
-                        iconUrl={src.iconUrl}
-                        name={src.name}
-                        sourceId={src.id}
-                        size="sm"
-                      />
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-xs font-bold text-white">{src.name}</span>
-                          <span className="rounded bg-[#0B0F1A] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#6EA8FF]">
-                            {src.lang}
-                          </span>
-                          {isSourceBusy && (
-                            <span className="inline-flex items-center gap-1 rounded bg-[#2D5BFF]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#6EA8FF]">
-                              <RefreshCw className="h-2.5 w-2.5 animate-spin" />
-                              Buscando...
-                            </span>
-                          )}
-                          {favoriteSourceId === src.id && (
-                            <span className="inline-flex items-center gap-1 rounded bg-[#EF4444]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#FCA5A5]">
-                              <Heart className="h-2.5 w-2.5 fill-[#EF4444] text-[#EF4444]" />
-                              Favorita
-                            </span>
-                          )}
-                          {group && !isSourceBusy && count > 0 && (
-                            <span className="rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#34D399]">
-                              {count} resultados
-                            </span>
-                          )}
-                          {group?.matchedQuery &&
-                            submittedQuery &&
-                            group.matchedQuery.toLowerCase() !== submittedQuery.toLowerCase() && (
-                              <span className="max-w-[180px] truncate rounded bg-[#2D5BFF]/20 px-1.5 py-0.5 text-[10px] font-medium text-[#6EA8FF]">
-                                Vía: {group.matchedQuery}
-                              </span>
-                            )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleMangaFavoriteSource(src.id)}
-                        title={
-                          favoriteSourceId === src.id
-                            ? 'Quitar fuente favorita de este manga'
-                            : 'Marcar como fuente favorita para este manga'
-                        }
-                        aria-label={
-                          favoriteSourceId === src.id
-                            ? `Quitar ${src.name} como favorita`
-                            : `Marcar ${src.name} como favorita`
-                        }
-                        className={`rounded-lg p-1.5 transition ${
-                          favoriteSourceId === src.id
-                            ? 'bg-[#EF4444]/20 text-[#EF4444]'
-                            : 'text-[#8A93A6] hover:bg-[#0B0F1A] hover:text-[#FCA5A5]'
-                        }`}
-                      >
-                        <Heart
-                          className={`h-3.5 w-3.5 ${
-                            favoriteSourceId === src.id ? 'fill-[#EF4444] text-[#EF4444]' : ''
-                          }`}
-                        />
-                      </button>
-                      {onTogglePin && (
-                        <button
-                          type="button"
-                          onClick={() => onTogglePin(src.id)}
-                          title={src.pinned ? 'Quitar de ancladas' : 'Anclar fuente'}
-                          className={`rounded-lg p-1.5 transition ${
-                            src.pinned
-                              ? 'bg-[#2D5BFF]/20 text-[#6EA8FF]'
-                              : 'text-[#8A93A6] hover:bg-[#0B0F1A] hover:text-white'
-                          }`}
-                        >
-                          <Pin className={`h-3.5 w-3.5 ${src.pinned ? 'fill-[#6EA8FF]' : ''}`} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="mt-2.5">
-                    {isSourceBusy ? (
-                      <div className="flex gap-3 overflow-x-auto pb-1 no-scrollbar">
-                        {Array.from({ length: 3 }, (_, idx) => (
-                          <div key={idx} className="w-24 shrink-0 animate-pulse space-y-1.5">
-                            <div className="h-32 w-24 rounded-[10px] bg-white/10" />
-                            <div className="h-2.5 w-20 rounded bg-white/10" />
-                          </div>
-                        ))}
-                      </div>
-                    ) : !group ? (
-                      <p className="text-[11px] text-[#5F6B80]">En cola de búsqueda...</p>
-                    ) : group.status === 'ok' && group.results.length > 0 ? (
-                      <div className="flex gap-3 overflow-x-auto pb-1 no-scrollbar">
-                        {group.results.map((item) => {
-                          const isSelected = linkedManga?.url === item.url;
-                          return (
-                            <button
-                              key={item.url}
-                              type="button"
-                              onClick={() => handleSelectResultManga(item)}
-                              className={`group w-24 shrink-0 text-left sm:w-28 ${
-                                isSelected ? 'rounded-xl ring-2 ring-[#2D5BFF] ring-offset-2 ring-offset-[#1A2233]' : ''
-                              }`}
-                            >
-                              <MangaCover
-                                url={item.coverUrl}
-                                title={item.title}
-                                className="h-36 w-24 transition group-hover:ring-2 group-hover:ring-[#2D5BFF] sm:h-40 sm:w-28"
-                              />
-                              <p className="mt-1.5 line-clamp-2 text-[11px] font-semibold leading-tight text-white group-hover:text-[#6EA8FF]">
-                                {item.title}
-                              </p>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ) : group.status === 'empty' ? (
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#8A93A6]">
-                        <span>
-                          0 resultados
-                          {group.testedQueries && group.testedQueries.length > 1
-                            ? ` (probados ${group.testedQueries.length} títulos)`
-                            : ''}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => retrySingleSource(src)}
-                          className="shrink-0 rounded bg-[#0B0F1A] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#2D5BFF]"
-                        >
-                          Reintentar
-                        </button>
-                      </div>
-                    ) : (
-                      renderDiagnosticBox(src, group)
-                    )}
-                  </div>
-                </div>
-              );
-            })
+                  source={src}
+                  status={resolveSourceCardStatus(src.id)}
+                  group={groupsById[src.id]}
+                  submittedQuery={submittedQuery}
+                  linkedMangaUrl={linkedManga?.url}
+                  isFavorite={favoriteSourceId === src.id}
+                  isSolvingCf={solvingCfId === src.id}
+                  cfProgress={cfProgress}
+                  canUseNativeCfSolver={canUseNativeCfSolver}
+                  onToggleFavorite={handleToggleMangaFavoriteSource}
+                  onTogglePin={onTogglePin}
+                  onSelectManga={handleSelectResultManga}
+                  onRetry={(s) => void retrySingleSource(s)}
+                  onSolveCloudflare={(s) => void handleSolveCloudflare(s, 'search')}
+                  onOpenSourcesManager={onOpenSourcesManager}
+                />
+              ))}
+            </div>
           )}
         </div>
       )}
@@ -1206,14 +958,14 @@ export function SourcesWorkspace({
                   Favorita
                 </button>
               )}
-              {submittedQuery && !showSearchResults && (
+              {!showSearchResults && (
                 <button
                   type="button"
                   onClick={() => setShowSearchResults(true)}
                   className="inline-flex items-center gap-1 rounded-lg bg-[#0B0F1A] px-2.5 py-1.5 text-[11px] font-semibold text-[#B8C0D2] hover:text-white"
                 >
                   <ArrowLeft className="h-3 w-3" />
-                  Resultados
+                  Fuentes
                 </button>
               )}
               <button
