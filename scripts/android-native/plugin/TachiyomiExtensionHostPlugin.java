@@ -1,6 +1,6 @@
 package __APP_ID__;
 
-import android.util.Log
+import android.util.Log;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
