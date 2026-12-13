@@ -234,6 +234,7 @@ export interface AccountSettings {
   keiyoushiRepoUrl: string;
   autoUpdateExtensions: boolean;
   wifiOnly: boolean;
+  offlineMaxMb?: number;
   extensionLang: string;
   favoriteSources?: Record<string, string | null>;
   sourceHeaders?: Record<string, SourceCustomHeaders>;

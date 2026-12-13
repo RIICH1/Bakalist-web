@@ -50,6 +50,7 @@ import type {
   UserProfile,
 } from '../types';
 import { AppHeader } from './Common';
+import { DownloadManager } from './DownloadManager';
 import { SourcesWorkspace } from './SourcesWorkspace';
 
 export function AccountScreen({
@@ -86,6 +87,8 @@ export function AccountScreen({
   onTogglePin: (sourceId: string) => void;
   onOpenReader: (payload: {
     seriesId: number;
+    mangaKey?: string;
+    chapterId?: string;
     title: string;
     chapter: number;
     sourceId: string;
@@ -844,6 +847,12 @@ export function AccountScreen({
             </button>
           </div>
         </div>
+
+        <DownloadManager
+          settings={settings}
+          onUpdateSettings={onUpdateSettings}
+          onOpenReader={onOpenReader}
+        />
 
         <div className="space-y-2">
           <h2 className="text-sm font-bold text-white">Preferencias de la App</h2>

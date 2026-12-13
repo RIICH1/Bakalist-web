@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns2,
+  HardDrive,
   RefreshCw,
   Rows3,
   X,
@@ -16,10 +17,16 @@ import {
   solveCloudflareOnDevice,
 } from '../cloudflareSolver';
 import { fetchNativeImageObjectUrl, isNativeRuntime } from '../nativeHttp';
+import {
+  chapterDownloader,
+  type LocalPageAsset,
+} from '../services/chapter-downloader';
 import type { SourceCustomHeaders } from '../types';
 
 export function ReaderModal({
   seriesId,
+  mangaKey,
+  chapterId,
   title,
   chapter,
   sourceId,
@@ -31,6 +38,8 @@ export function ReaderModal({
   onMarkRead,
 }: {
   seriesId: number;
+  mangaKey?: string;
+  chapterId?: string;
   title: string;
   chapter: number;
   sourceId: string;
@@ -42,6 +51,8 @@ export function ReaderModal({
   onMarkRead: (seriesId: number, chapter: number) => void;
 }) {
   const [pages, setPages] = useState<string[]>([]);
+  const [localAssets, setLocalAssets] = useState<LocalPageAsset[]>([]);
+  const [isOfflineMode, setIsOfflineMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
   const [requiresHeaders, setRequiresHeaders] = useState(false);
@@ -88,6 +99,8 @@ export function ReaderModal({
     setLoading(true);
     setError(undefined);
     setRequiresHeaders(false);
+    setIsOfflineMode(false);
+    setLocalAssets([]);
     setFailedPages({});
     setPageRetries({});
     setNativeImageFallbacks({});
@@ -95,6 +108,36 @@ export function ReaderModal({
     revokeBlobUrls();
     setCurrentPage(0);
     try {
+      if (!forceRefresh) {
+        const localMeta = await chapterDownloader.findLocalChapter({
+          mangaId: mangaKey,
+          seriesId,
+          mangaTitle: title,
+          sourceId,
+          chapterNumber: chapter,
+          chapterId,
+          chapterUrl,
+        });
+        if (localMeta) {
+          const assets = await chapterDownloader.getLocalPages(
+            localMeta.mangaId,
+            localMeta.chapterId,
+          );
+          if (assets.length > 0) {
+            for (const asset of assets) {
+              if (asset.src.startsWith('blob:')) {
+                blobUrlsRef.current.push(asset.src);
+              }
+            }
+            setLocalAssets(assets);
+            setPages(assets.map((a) => a.src));
+            setResolvedSourceName(localMeta.sourceName || sourceName || sourceId);
+            setIsOfflineMode(true);
+            return;
+          }
+        }
+      }
+
       const res = await fetchReaderPages({
         seriesId,
         chapter,
@@ -111,7 +154,7 @@ export function ReaderModal({
     } finally {
       setLoading(false);
     }
-  }, [seriesId, chapter, sourceId, sourceName, chapterUrl, baseUrl, customHeaders, revokeBlobUrls]);
+  }, [seriesId, mangaKey, chapterId, title, chapter, sourceId, sourceName, chapterUrl, baseUrl, customHeaders, revokeBlobUrls]);
 
   useEffect(() => {
     loadPages();
@@ -119,6 +162,7 @@ export function ReaderModal({
 
   function getPageSrc(rawSrc: string, idx: number): string {
     if (nativeImageFallbacks[idx]) return nativeImageFallbacks[idx];
+    if (rawSrc.startsWith('blob:') || rawSrc.startsWith('data:')) return rawSrc;
     const attempt = pageRetries[idx] ?? 0;
     if (attempt === 0) return rawSrc;
     const sep = rawSrc.includes('?') ? '&' : '?';
@@ -126,6 +170,19 @@ export function ReaderModal({
   }
 
   async function handlePageError(rawSrc: string, idx: number) {
+    if (isOfflineMode && !attemptedNativeRef.current[idx] && localAssets[idx]) {
+      attemptedNativeRef.current[idx] = true;
+      const blobFallback = await chapterDownloader.readLocalPageBlobUrl(
+        localAssets[idx].path,
+        localAssets[idx].mimeType,
+      );
+      if (blobFallback) {
+        blobUrlsRef.current.push(blobFallback);
+        setNativeImageFallbacks((prev) => ({ ...prev, [idx]: blobFallback }));
+        return;
+      }
+    }
+
     if (isNativeRuntime() && !attemptedNativeRef.current[idx] && rawSrc.startsWith('http')) {
       attemptedNativeRef.current[idx] = true;
       const cfSession = getCachedCfSession(rawSrc) || (baseUrl ? getCachedCfSession(baseUrl) : null);
@@ -221,6 +278,24 @@ export function ReaderModal({
           </button>
         </div>
       </header>
+
+      {isOfflineMode && (
+        <div className="flex items-center justify-between gap-2 border-b border-[#00D68F]/20 bg-[#00D68F]/10 px-3 py-1.5 text-[11px] text-[#00D68F]">
+          <span className="inline-flex items-center gap-1.5 font-semibold">
+            <HardDrive className="h-3.5 w-3.5 shrink-0" />
+            Leyendo en modo offline · Guardado localmente
+          </span>
+          {chapterUrl && (
+            <button
+              type="button"
+              onClick={() => void loadPages(true)}
+              className="shrink-0 font-semibold text-[#6EA8FF] hover:underline"
+            >
+              Cargar online
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto">
         {loading ? (

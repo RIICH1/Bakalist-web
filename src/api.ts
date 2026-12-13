@@ -60,6 +60,7 @@ export const DEFAULT_SETTINGS: AccountSettings = {
   keiyoushiRepoUrl: DEFAULT_KEIYOUSHI_REPO,
   autoUpdateExtensions: true,
   wifiOnly: true,
+  offlineMaxMb: 1024,
   extensionLang: 'Todos',
   favoriteSources: {},
   sourceHeaders: {},

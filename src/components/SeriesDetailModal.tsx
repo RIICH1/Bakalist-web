@@ -93,6 +93,8 @@ export function SeriesDetailModal({
   onIncrementChapter: (item: MyListItem) => void;
   onOpenReader: (payload: {
     seriesId: number;
+    mangaKey?: string;
+    chapterId?: string;
     title: string;
     chapter: number;
     sourceId: string;

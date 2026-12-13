@@ -44,6 +44,7 @@ import type {
   SourceMangaResult,
 } from '../types';
 import { ExtensionIcon, MangaCover } from './Common';
+import { ChapterDownloadButton } from './ChapterDownloadButton';
 
 export type WorkspaceLangFilter = 'ALL' | 'es' | 'en' | 'ja';
 type SourceResultFilterTab = 'ALL' | 'WITH_RESULTS' | 'ERRORS' | 'PINNED';
@@ -97,6 +98,8 @@ export function SourcesWorkspace({
   onOpenSourcesManager?: (tab?: 'installed' | 'catalog') => void;
   onOpenReader: (payload: {
     seriesId: number;
+    mangaKey?: string;
+    chapterId?: string;
     title: string;
     chapter: number;
     sourceId: string;
@@ -1294,39 +1297,62 @@ export function SourcesWorkspace({
             </div>
           ) : (
             <div className="space-y-1.5">
-              {filteredChapters.map((ch, idx) => (
-                <button
-                  key={`${ch.id || ch.number}-${ch.lang || ''}-${idx}`}
-                  type="button"
-                  onClick={() =>
-                    onOpenReader({
-                      seriesId,
-                      title: linkedManga?.title || initialQuery || query || 'Lectura',
-                      chapter: ch.number || idx + 1,
-                      sourceId: ch.sourceId,
-                      sourceName: ch.sourceName,
-                      chapterUrl: ch.url,
-                      baseUrl: ch.baseUrl,
-                    })
-                  }
-                  className="flex w-full items-center justify-between rounded-xl border border-white/[0.06] bg-[#0B0F1A] px-3.5 py-2.5 text-left transition hover:border-[#2D5BFF]"
-                >
-                  <div className="min-w-0 flex-1 pr-3">
-                    <div className="flex items-center gap-1.5">
-                      {ch.lang && (
-                        <span className="shrink-0 rounded bg-[#1A2233] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#6EA8FF]">
-                          {ch.lang}
-                        </span>
-                      )}
-                      <p className="truncate text-xs font-bold text-white sm:text-sm">{ch.title}</p>
-                    </div>
-                    <p className="mt-0.5 truncate text-[11px] text-[#8A93A6]">
-                      {ch.group} · {ch.date}
-                    </p>
+              {filteredChapters.map((ch, idx) => {
+                const mangaTitle = linkedManga?.title || initialQuery || query || 'Lectura';
+                const chapterNum = ch.number || idx + 1;
+                return (
+                  <div
+                    key={`${ch.id || ch.number}-${ch.lang || ''}-${idx}`}
+                    className="flex w-full items-center gap-1 rounded-xl border border-white/[0.06] bg-[#0B0F1A] pr-1.5 transition hover:border-[#2D5BFF]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenReader({
+                          seriesId,
+                          mangaKey,
+                          chapterId: ch.id,
+                          title: mangaTitle,
+                          chapter: chapterNum,
+                          sourceId: ch.sourceId,
+                          sourceName: ch.sourceName,
+                          chapterUrl: ch.url,
+                          baseUrl: ch.baseUrl,
+                        })
+                      }
+                      className="flex min-h-[48px] min-w-0 flex-1 items-center justify-between px-3.5 py-2.5 text-left"
+                    >
+                      <div className="min-w-0 flex-1 pr-2">
+                        <div className="flex items-center gap-1.5">
+                          {ch.lang && (
+                            <span className="shrink-0 rounded bg-[#1A2233] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#6EA8FF]">
+                              {ch.lang}
+                            </span>
+                          )}
+                          <p className="truncate text-xs font-bold text-white sm:text-sm">{ch.title}</p>
+                        </div>
+                        <p className="mt-0.5 truncate text-[11px] text-[#8A93A6]">
+                          {ch.group} · {ch.date}
+                        </p>
+                      </div>
+                      <BookOpen className="h-4 w-4 shrink-0 text-[#6EA8FF]" />
+                    </button>
+                    <ChapterDownloadButton
+                      mangaId={mangaKey}
+                      seriesId={seriesId}
+                      mangaTitle={mangaTitle}
+                      chapterId={ch.id}
+                      chapterTitle={ch.title}
+                      chapterNumber={chapterNum}
+                      sourceId={ch.sourceId}
+                      sourceName={ch.sourceName || selectedSourceMeta?.name || ch.sourceId}
+                      chapterUrl={ch.url}
+                      baseUrl={ch.baseUrl || selectedSourceMeta?.baseUrl}
+                      customHeaders={settings.sourceHeaders?.[ch.sourceId]}
+                    />
                   </div>
-                  <BookOpen className="h-4 w-4 shrink-0 text-[#6EA8FF]" />
-                </button>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

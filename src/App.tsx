@@ -176,6 +176,8 @@ export function App() {
 
   const [readerState, setReaderState] = useState<{
     seriesId: number;
+    mangaKey?: string;
+    chapterId?: string;
     title: string;
     chapter: number;
     sourceId: string;
@@ -1177,6 +1179,8 @@ export function App() {
       {readerState && (
         <ReaderModal
           seriesId={readerState.seriesId}
+          mangaKey={readerState.mangaKey}
+          chapterId={readerState.chapterId}
           title={readerState.title}
           chapter={readerState.chapter}
           sourceId={readerState.sourceId}

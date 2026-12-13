@@ -441,62 +441,130 @@ export async function requestText(
   }
 }
 
+export interface DownloadedImageBytes {
+  bytes: Uint8Array;
+  mimeType: string;
+}
+
+export async function fetchImageBytes(
+  url: string,
+  headers: Record<string, string> = {},
+  timeoutMs = 20000,
+  signal?: AbortSignal,
+): Promise<DownloadedImageBytes | null> {
+  if (!url) return null;
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
+  let isMangaDexCdn = false;
+  try {
+    const parsedHost = new URL(url, typeof window !== 'undefined' ? window.location.origin : 'http://localhost').hostname.toLowerCase();
+    isMangaDexCdn = parsedHost.includes('mangadex.org') || parsedHost.includes('mangadex.network');
+  } catch {
+    // Ignore parse error
+  }
+
+  if (isNativeRuntime()) {
+    if (!url.startsWith('http://') && !url.startsWith('https://')) return null;
+    try {
+      const nativeHeaders: Record<string, string> = {
+        'User-Agent': isMangaDexCdn
+          ? 'BakaList/1.0 (+https://github.com/RIICH1/Bakalist-web)'
+          : 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        ...headers,
+      };
+      const res = await CapacitorHttp.request({
+        url,
+        method: 'GET',
+        headers: nativeHeaders,
+        responseType: 'arraybuffer',
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+        disableRedirects: false,
+      });
+
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      if (res.status < 200 || res.status >= 300) return null;
+
+      let contentType = 'image/jpeg';
+      for (const [k, v] of Object.entries(res.headers || {})) {
+        if (k.toLowerCase() === 'content-type' && typeof v === 'string' && v.trim()) {
+          contentType = v.split(';')[0].trim().toLowerCase();
+          break;
+        }
+      }
+      if (contentType.includes('text/html')) return null;
+
+      const bytes = rawResponseToBytes(res.data);
+      if (bytes.length === 0) return null;
+
+      const head = new TextDecoder().decode(bytes.subarray(0, 80));
+      if (/<!doctype|<html/i.test(head)) return null;
+
+      return { bytes, mimeType: contentType || 'image/jpeg' };
+    } catch (err) {
+      if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      return null;
+    }
+  }
+
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const fetchHeaders = url.startsWith('/') ? {} : filterFetchHeadersForWeb({
+      Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+      ...headers,
+    });
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: fetchHeaders,
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+
+    const rawCt = res.headers.get('content-type') || 'image/jpeg';
+    const contentType = rawCt.split(';')[0].trim().toLowerCase() || 'image/jpeg';
+    if (contentType.includes('text/html')) return null;
+
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.length === 0) return null;
+
+    const head = new TextDecoder().decode(bytes.subarray(0, 80));
+    if (/<!doctype|<html/i.test(head)) return null;
+
+    return { bytes, mimeType: contentType };
+  } catch (err) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
 export async function fetchNativeImageObjectUrl(
   url: string,
   headers: Record<string, string> = {},
   timeoutMs = 20000,
 ): Promise<string | null> {
   if (!isNativeRuntime()) return null;
-  if (!url.startsWith('http://') && !url.startsWith('https://')) return null;
-
-  try {
-    let isMangaDexCdn = false;
-    try {
-      const parsedHost = new URL(url).hostname.toLowerCase();
-      isMangaDexCdn = parsedHost.includes('mangadex.org') || parsedHost.includes('mangadex.network');
-    } catch {
-      // Ignore parse error
-    }
-    const nativeHeaders: Record<string, string> = {
-      'User-Agent': isMangaDexCdn
-        ? 'BakaList/1.0 (+https://github.com/RIICH1/Bakalist-web)'
-        : 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
-      Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-      ...headers,
-    };
-    const res = await CapacitorHttp.request({
-      url,
-      method: 'GET',
-      headers: nativeHeaders,
-      responseType: 'arraybuffer',
-      connectTimeout: timeoutMs,
-      readTimeout: timeoutMs,
-      disableRedirects: false,
-    });
-
-    if (res.status < 200 || res.status >= 300) return null;
-
-    let contentType = 'image/jpeg';
-    for (const [k, v] of Object.entries(res.headers || {})) {
-      if (k.toLowerCase() === 'content-type' && typeof v === 'string' && v.trim()) {
-        contentType = v.split(';')[0].trim();
-        break;
-      }
-    }
-    if (contentType.toLowerCase().includes('text/html')) return null;
-
-    const bytes = rawResponseToBytes(res.data);
-    if (bytes.length === 0) return null;
-
-    const head = new TextDecoder().decode(bytes.subarray(0, 80));
-    if (/<!doctype|<html/i.test(head)) return null;
-
-    const safeBytes = new Uint8Array(bytes.byteLength);
-    safeBytes.set(bytes);
-    const blob = new Blob([safeBytes.buffer], { type: contentType });
-    return URL.createObjectURL(blob);
-  } catch {
-    return null;
-  }
+  const result = await fetchImageBytes(url, headers, timeoutMs);
+  if (!result) return null;
+  const safeBytes = new Uint8Array(result.bytes.byteLength);
+  safeBytes.set(result.bytes);
+  const blob = new Blob([safeBytes.buffer], { type: result.mimeType });
+  return URL.createObjectURL(blob);
 }
+
 
