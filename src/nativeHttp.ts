@@ -458,9 +458,11 @@ export async function fetchImageBytes(
   }
 
   let isMangaDexCdn = false;
+  let isMangaUpdatesCdn = false;
   try {
     const parsedHost = new URL(url, typeof window !== 'undefined' ? window.location.origin : 'http://localhost').hostname.toLowerCase();
     isMangaDexCdn = parsedHost.includes('mangadex.org') || parsedHost.includes('mangadex.network');
+    isMangaUpdatesCdn = parsedHost.includes('mangaupdates.com') || parsedHost.includes('s3.amazonaws.com');
   } catch {
     // Ignore parse error
   }
@@ -468,11 +470,13 @@ export async function fetchImageBytes(
   if (isNativeRuntime()) {
     if (!url.startsWith('http://') && !url.startsWith('https://')) return null;
     try {
+      const hasReferer = Object.keys(headers).some((k) => k.toLowerCase() === 'referer');
       const nativeHeaders: Record<string, string> = {
         'User-Agent': isMangaDexCdn
           ? 'BakaList/1.0 (+https://github.com/RIICH1/Bakalist-web)'
           : 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
         Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        ...(!hasReferer && isMangaUpdatesCdn ? { Referer: 'https://www.mangaupdates.com/' } : {}),
         ...headers,
       };
       const res = await CapacitorHttp.request({

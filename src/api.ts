@@ -1,4 +1,8 @@
 import {
+  clearBakaUpdatesPersistedCache,
+  queryClient,
+} from './lib/queryClient';
+import {
   DEFAULT_KEIYOUSHI_REPO,
   fetchKeiyoushiCatalogDirect,
   normalizeKeiyoushiRepoUrl,
@@ -19,6 +23,7 @@ import {
 import { HttpStatusError, isNativeRuntime, requestJson } from './nativeHttp';
 import { getOriginFlag } from './origin';
 import { extractMuAvatarUrl } from './sensitive';
+import { extractCoverUrl } from './services/bakaupdates-covers';
 import {
   fetchReaderPagesDirect,
   fetchSourceChaptersDirect,
@@ -149,12 +154,16 @@ export function normalizeCoverUrl(url: string | null | undefined): string | null
     return trimmed;
   }
 
-  if (trimmed.startsWith('/api/cover?') || trimmed.startsWith('/api/image-proxy?')) {
+  if (
+    trimmed.startsWith('/api/cover?') ||
+    trimmed.startsWith('/api/proxy/cover?') ||
+    trimmed.startsWith('/api/image-proxy?')
+  ) {
     const unwrapped = unwrapProxyImageUrl(trimmed);
     if (isCapacitorNative()) {
       return unwrapped;
     }
-    if (trimmed.startsWith('/api/cover?') && unwrapped) {
+    if ((trimmed.startsWith('/api/cover?') || trimmed.startsWith('/api/proxy/cover?')) && unwrapped) {
       return `/api/image-proxy?url=${encodeURIComponent(unwrapped)}&referer=${encodeURIComponent('https://www.mangaupdates.com/')}`;
     }
     return resolveApiUrl(trimmed);
@@ -164,29 +173,17 @@ export function normalizeCoverUrl(url: string | null | undefined): string | null
     return resolveApiUrl(trimmed);
   }
 
-  if (trimmed.startsWith('//')) {
-    const abs = `https:${trimmed}`;
-    return isCapacitorNative()
-      ? abs
-      : `/api/image-proxy?url=${encodeURIComponent(abs)}&referer=${encodeURIComponent('https://www.mangaupdates.com/')}`;
-  }
+  const extracted = extractCoverUrl(trimmed);
+  const abs = extracted || trimmed;
 
-  if (/^https?:\/\//i.test(trimmed)) {
+  if (/^https?:\/\//i.test(abs)) {
     if (isCapacitorNative()) {
-      // Inside Android APK, load CDN images directly (bakalist.onrender.com has no /api/image-proxy)
-      return trimmed;
+      return abs;
     }
-    return `/api/image-proxy?url=${encodeURIComponent(trimmed)}&referer=${encodeURIComponent('https://www.mangaupdates.com/')}`;
+    return `/api/image-proxy?url=${encodeURIComponent(abs)}&referer=${encodeURIComponent('https://www.mangaupdates.com/')}`;
   }
 
-  if (trimmed.startsWith('/image/') || trimmed.startsWith('image/')) {
-    const abs = `https://cdn.mangaupdates.com${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
-    return isCapacitorNative()
-      ? abs
-      : `/api/image-proxy?url=${encodeURIComponent(abs)}&referer=${encodeURIComponent('https://www.mangaupdates.com/')}`;
-  }
-
-  return trimmed;
+  return null;
 }
 
 function readCoverCache(): Record<string, string> {
@@ -313,6 +310,7 @@ export function saveSession(token: string, user: UserProfile) {
 export function clearSession() {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
+  clearBakaUpdatesPersistedCache(queryClient);
 }
 
 export function loadSettings(): AccountSettings {
@@ -599,6 +597,7 @@ export async function fetchReleases(page = 1, forceRefresh = false): Promise<Rel
       const hydrated = hydrateListCovers(data.results);
       if (page === 1 && hydrated.length > 0) {
         saveOfflinePayload(RELEASES_CACHE_KEY, hydrated);
+        queryClient.setQueryData(['bakaupdates', 'releases'], hydrated);
       }
       return {
         results: hydrated,
@@ -627,6 +626,7 @@ export async function fetchReleases(page = 1, forceRefresh = false): Promise<Rel
       const hydrated = hydrateListCovers(data.results);
       if (page === 1 && hydrated.length > 0) {
         saveOfflinePayload(RELEASES_CACHE_KEY, hydrated);
+        queryClient.setQueryData(['bakaupdates', 'releases'], hydrated);
       }
       return {
         results: hydrated,
@@ -792,19 +792,33 @@ export async function fetchSeriesDetail(seriesId: number, titleHint?: string): P
   }
 
   const qs = cleanHint && !/^Serie #\d+$/.test(cleanHint) ? `?title=${encodeURIComponent(cleanHint)}` : '';
-  const data = await apiFetch<SeriesDetail>(`/api/web/series/${seriesId}${qs}`);
-  if (data && data.seriesId) {
-    const normalized = rememberCover(data.seriesId, data.coverUrl);
-    const cached = getCachedCover(data.seriesId);
-    const finalDetail: SeriesDetail = {
-      ...data,
-      origin: getOriginFlag(data),
-      coverUrl: normalized ?? cached ?? null,
-    };
-    saveOfflinePayload(`${DETAIL_CACHE_PREFIX}${finalDetail.seriesId}`, finalDetail);
-    return finalDetail;
+  try {
+    const data = await apiFetch<SeriesDetail>(`/api/web/series/${seriesId}${qs}`);
+    if (data && data.seriesId) {
+      const normalized = rememberCover(data.seriesId, data.coverUrl);
+      const cached = getCachedCover(data.seriesId);
+      const finalDetail: SeriesDetail = {
+        ...data,
+        origin: getOriginFlag(data),
+        coverUrl: normalized ?? cached ?? null,
+      };
+      saveOfflinePayload(`${DETAIL_CACHE_PREFIX}${finalDetail.seriesId}`, finalDetail);
+      return finalDetail;
+    }
+    throw new Error(`MangaUpdates no devolvió datos para la serie #${seriesId}.`);
+  } catch (err) {
+    if (seriesId > 0) {
+      const cached = loadOfflinePayload<SeriesDetail>(`${DETAIL_CACHE_PREFIX}${seriesId}`);
+      if (cached) {
+        return {
+          ...cached,
+          origin: getOriginFlag(cached),
+          coverUrl: normalizeCoverUrl(cached.coverUrl) ?? getCachedCover(seriesId) ?? null,
+        };
+      }
+    }
+    throw err;
   }
-  throw new Error(`MangaUpdates no devolvió datos para la serie #${seriesId}.`);
 }
 
 export async function syncMyListFromServer(): Promise<{
@@ -822,6 +836,7 @@ export async function syncMyListFromServer(): Promise<{
       const items = await muSyncMyListDirect(token);
       const hydrated = hydrateListCovers(items);
       saveLocalMyList(hydrated);
+      queryClient.setQueryData(['bakaupdates', 'mylist'], hydrated);
       return { items: hydrated };
     } catch (err) {
       if (err instanceof HttpStatusError && err.status === 401) {
@@ -839,6 +854,7 @@ export async function syncMyListFromServer(): Promise<{
     if (Array.isArray(data.items)) {
       const hydrated = hydrateListCovers(data.items);
       saveLocalMyList(hydrated);
+      queryClient.setQueryData(['bakaupdates', 'mylist'], hydrated);
       return { items: hydrated };
     }
     return { items: loadLocalMyList() };

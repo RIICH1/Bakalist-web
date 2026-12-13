@@ -24,6 +24,7 @@ import {
 import { useActiveBackgroundSearches } from './hooks/useBackgroundSearch';
 import { useExtensionUpdates } from './hooks/useExtensionUpdates';
 import { isSensitiveExtension, rememberCachedExtension } from './keiyoushiClient';
+import { queryClient } from './lib/queryClient';
 import { loadOfflinePayload } from './muClient';
 import { isNativeRuntime } from './nativeHttp';
 import { getOriginFlag } from './origin';
@@ -138,7 +139,10 @@ export function App() {
   const notifiedBgJobIdsRef = useRef<Set<string>>(new Set());
 
   const [releases, setReleases] = useState<ReleaseItem[]>(
-    () => loadOfflinePayload<ReleaseItem[]>('bakalist_cache_releases_v1') ?? [],
+    () =>
+      queryClient.getQueryData<ReleaseItem[]>(['bakaupdates', 'releases']) ??
+      loadOfflinePayload<ReleaseItem[]>('bakalist_cache_releases_v1') ??
+      [],
   );
   const [releasesPage, setReleasesPage] = useState(1);
   const [releasesHasMore, setReleasesHasMore] = useState(true);
@@ -158,7 +162,11 @@ export function App() {
     () => loadOfflinePayload<RankingItem[]>(`bakalist_cache_ranking_${rankingMode}`) ?? [],
   );
   const [rankingError, setRankingError] = useState<string | null>(null);
-  const [myList, setMyList] = useState<MyListItem[]>(() => loadLocalMyList());
+  const [myList, setMyList] = useState<MyListItem[]>(
+    () =>
+      queryClient.getQueryData<MyListItem[]>(['bakaupdates', 'mylist']) ??
+      loadLocalMyList(),
+  );
   const [myListError, setMyListError] = useState<string | null>(null);
   const [rpg, setRpg] = useState<RpgState>(() => loadRpgState());
 

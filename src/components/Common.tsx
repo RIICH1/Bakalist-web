@@ -2,6 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen } from 'lucide-react';
 import { fetchNativeImageObjectUrl, isNativeRuntime } from '../nativeHttp';
 import { getOriginFlag, getOriginLabel, type OriginSeriesInput } from '../origin';
+import {
+  buildMangaUpdatesCoverVariants,
+  isMangaUpdatesCoverUrl,
+  toAbsoluteMuCoverUrl,
+} from '../services/bakaupdates-covers';
 import type { MangaOrigin, ViewMode } from '../types';
 
 export function OriginFlag({
@@ -176,11 +181,17 @@ export function buildMangaDexCoverCandidates(rawUrl: string | null): string[] {
     if (mdCoverRawPattern.test(target)) {
       return [`${target}.512.jpg`, `${target}.256.jpg`, target];
     }
-    return [target];
+    return buildMangaUpdatesCoverVariants(target);
   };
 
   try {
-    if (trimmed.startsWith('/api/image-proxy') || trimmed.includes('/api/image-proxy?')) {
+    if (
+      trimmed.startsWith('/api/image-proxy') ||
+      trimmed.includes('/api/image-proxy?') ||
+      trimmed.startsWith('/api/proxy/cover') ||
+      trimmed.includes('/api/proxy/cover?') ||
+      trimmed.startsWith('/api/cover?')
+    ) {
       const parsed = new URL(trimmed, 'http://localhost');
       const target = parsed.searchParams.get('url') || '';
       const alts = buildAlts(target);
@@ -191,10 +202,17 @@ export function buildMangaDexCoverCandidates(rawUrl: string | null): string[] {
         if (!out.includes(candidate)) out.push(candidate);
       }
       if (!out.includes(trimmed)) out.unshift(trimmed);
+      // Direct URL fallbacks on Web in case proxy endpoint rejects or times out
+      for (const alt of alts) {
+        if (/^https?:\/\//i.test(alt) && !out.includes(alt)) {
+          out.push(alt);
+        }
+      }
       return out;
     }
 
-    for (const alt of buildAlts(trimmed)) {
+    const resolvedBase = toAbsoluteMuCoverUrl(trimmed) ?? trimmed;
+    for (const alt of buildAlts(resolvedBase)) {
       if (!out.includes(alt)) out.push(alt);
     }
   } catch {
@@ -288,7 +306,10 @@ export function MangaCover({
         for (const cand of candidates) {
           if (activeUrlRef.current !== snapshotUrl) return;
           if (!cand.startsWith('http://') && !cand.startsWith('https://')) continue;
-          const objUrl = await fetchNativeImageObjectUrl(cand);
+          const nativeHdrs: Record<string, string> = isMangaUpdatesCoverUrl(cand)
+            ? { Referer: 'https://www.mangaupdates.com/' }
+            : {};
+          const objUrl = await fetchNativeImageObjectUrl(cand, nativeHdrs);
           if (activeUrlRef.current !== snapshotUrl) {
             if (objUrl) URL.revokeObjectURL(objUrl);
             return;
@@ -335,6 +356,8 @@ export function MangaCover({
     </div>
   );
 }
+
+export const SeriesCover = MangaCover;
 
 export function ExtensionIcon({
   iconUrl,

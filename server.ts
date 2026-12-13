@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getOriginFlag } from './src/origin.ts';
 import { extractMuAgeVerification, extractMuAvatarUrl } from './src/sensitive.ts';
+import { extractCoverUrl } from './src/services/bakaupdates-covers.ts';
 import type {
   CatalogSourceItem,
   MangaOrigin,
@@ -49,32 +50,13 @@ function sanitizeBaseUrl(raw?: string): string {
 const UPSTREAM_BASE = sanitizeBaseUrl(process.env.API_BASE_URL);
 const PORT = 3000;
 
-function extractImageString(raw: unknown): string | null {
-  if (!raw) return null;
-  if (typeof raw === 'string') return raw;
-  if (typeof raw === 'object') {
-    const obj = raw as {
-      url?: string | { original?: string; thumb?: string };
-      original?: string;
-      thumb?: string;
-    };
-    if (typeof obj.url === 'string') return obj.url;
-    if (obj.url && typeof obj.url === 'object') {
-      return obj.url.original ?? obj.url.thumb ?? null;
-    }
-    return obj.original ?? obj.thumb ?? null;
-  }
-  return null;
-}
-
 function resolveCoverUrl(raw?: unknown): string | null {
-  const str = extractImageString(raw);
-  if (!str || !str.trim()) return null;
-  const trimmed = str.trim();
-  if (trimmed.startsWith('/api/image-proxy')) return trimmed;
-  if (trimmed.startsWith('/api/cover')) {
+  const str = extractCoverUrl(raw);
+  if (!str) return null;
+  if (str.startsWith('/api/image-proxy')) return str;
+  if (str.startsWith('/api/cover') || str.startsWith('/api/proxy/cover')) {
     try {
-      const parsed = new URL(trimmed, 'http://localhost');
+      const parsed = new URL(str, 'http://localhost');
       const inner = parsed.searchParams.get('url');
       if (inner && (inner.startsWith('http://') || inner.startsWith('https://'))) {
         return `/api/image-proxy?url=${encodeURIComponent(inner)}&referer=${encodeURIComponent('https://www.mangaupdates.com/')}`;
@@ -82,17 +64,12 @@ function resolveCoverUrl(raw?: unknown): string | null {
     } catch {
       // Keep original path
     }
-    return trimmed;
+    return str;
   }
-  const abs = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
-  if (abs.startsWith('http://') || abs.startsWith('https://')) {
-    return `/api/image-proxy?url=${encodeURIComponent(abs)}&referer=${encodeURIComponent('https://www.mangaupdates.com/')}`;
+  if (str.startsWith('http://') || str.startsWith('https://')) {
+    return `/api/image-proxy?url=${encodeURIComponent(str)}&referer=${encodeURIComponent('https://www.mangaupdates.com/')}`;
   }
-  if (abs.startsWith('/image/') || abs.startsWith('image/')) {
-    const muUrl = `https://cdn.mangaupdates.com${abs.startsWith('/') ? '' : '/'}${abs}`;
-    return `/api/image-proxy?url=${encodeURIComponent(muUrl)}&referer=${encodeURIComponent('https://www.mangaupdates.com/')}`;
-  }
-  return `${abs.startsWith('/') ? '' : '/'}${abs}`;
+  return str;
 }
 
 async function fetchUpstream(pathname: string, init?: RequestInit, timeoutMs = 8000): Promise<Response> {
@@ -141,7 +118,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/cover', async (req, res) => {
+  const handleMuCoverProxy = async (req: express.Request, res: express.Response) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     if (!rawUrl || !rawUrl.startsWith('http')) {
       res.status(400).json({ error: 'URL de portada inválida' });
@@ -158,7 +135,10 @@ async function startServer() {
     res.setHeader('Content-Type', result.contentType || 'image/jpeg');
     res.setHeader('Cache-Control', 'public, max-age=86400');
     res.send(result.buffer);
-  });
+  };
+
+  app.get('/api/cover', handleMuCoverProxy);
+  app.get('/api/proxy/cover', handleMuCoverProxy);
 
   app.get('/api/image-proxy', async (req, res) => {
     const url = typeof req.query.url === 'string' ? req.query.url : '';
@@ -861,7 +841,11 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
           publisher,
           completed: Boolean(det.completed),
           rating: typeof det.bayesian_rating === 'number' && det.bayesian_rating > 0 ? det.bayesian_rating : null,
-          coverUrl: resolveCoverUrl(entry.cover?.original ?? entry.cover?.thumb),
+          coverUrl:
+            resolveCoverUrl(entry.cover) ??
+            resolveCoverUrl(metaSeries) ??
+            resolveCoverUrl(det) ??
+            resolveCoverUrl(entry),
           genres,
           inMyList: Boolean(entry.metadata?.user_list?.list_type),
         };
@@ -1724,7 +1708,6 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
           const s = entry.metadata?.series;
           const sid = s?.series_id ?? entry.record?.series?.id;
           if (!sid) continue;
-          const imgRaw = typeof s?.image === 'string' ? s.image : s?.image?.url?.original ?? s?.image?.url?.thumb ?? null;
           const myGenres = (s?.genres ?? []).map((g) => g.genre).filter((g): g is string => Boolean(g));
           const myCategories = (s?.categories ?? [])
             .map((c) => (typeof c === 'string' ? c : c.category))
@@ -1735,7 +1718,10 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
             listId: l.list_id,
             seriesId: sid,
             title: myTitle,
-            coverUrl: resolveCoverUrl(imgRaw),
+            coverUrl:
+              resolveCoverUrl(s?.image) ??
+              resolveCoverUrl(s) ??
+              resolveCoverUrl(entry),
             origin: getOriginFlag({
               type: s?.type ?? null,
               publisher: s?.original_publisher ?? null,
@@ -1755,7 +1741,95 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
           });
         }
       }
-      return { expired: false as const, items };
+
+      const needEnrich = Array.from(
+        new Set(items.filter((it) => it.seriesId > 0 && !it.coverUrl).map((it) => it.seriesId)),
+      );
+      const now = Date.now();
+      const missingMetaIds = needEnrich.filter((sid) => {
+        const cached = seriesMetaCache.get(sid);
+        return !cached || now - cached.cachedAt >= META_CACHE_TTL_MS || !cached.coverUrl;
+      }).slice(0, 100);
+
+      for (let i = 0; i < missingMetaIds.length; i += 16) {
+        const slice = missingMetaIds.slice(i, i + 16);
+        await Promise.all(
+          slice.map(async (sid) => {
+            try {
+              const sRes = await fetchMuDirect(`/series/${sid}`, undefined, 7000);
+              if (!sRes.ok) return;
+              const s = (await sRes.json()) as {
+                image?: unknown;
+                type?: string;
+                genres?: Array<{ genre?: string } | string>;
+                categories?: Array<{ category?: string } | string>;
+                bayesian_rating?: number;
+                completed?: boolean;
+                publishers?: Array<{ publisher_name?: string; type?: string }>;
+                publications?: Array<{ publisher_name?: string }>;
+                original_publisher?: string;
+              };
+              const publisher =
+                s.original_publisher ??
+                s.publishers?.find((p) => p.type === 'Original')?.publisher_name ??
+                s.publishers?.[0]?.publisher_name ??
+                null;
+              const resolvedGenres = (s.genres ?? [])
+                .map((g) => (typeof g === 'string' ? g : g.genre))
+                .filter((g): g is string => Boolean(g));
+              const resolvedCategories = (s.categories ?? [])
+                .map((c) => (typeof c === 'string' ? c : c.category))
+                .filter((c): c is string => Boolean(c));
+              const resolvedType = s.type?.trim() || 'Manga';
+              seriesMetaCache.set(sid, {
+                coverUrl: resolveCoverUrl(s.image) ?? resolveCoverUrl(s),
+                type: resolvedType,
+                genres: resolvedGenres,
+                categories: resolvedCategories,
+                rating: typeof s.bayesian_rating === 'number' && s.bayesian_rating > 0 ? s.bayesian_rating : null,
+                publisher,
+                origin: getOriginFlag({
+                  type: s.type ?? resolvedType,
+                  publisher,
+                  publications: (s.publications ?? []).map((p) => p.publisher_name ?? ''),
+                  genres: resolvedGenres,
+                }),
+                completed: Boolean(s.completed),
+                cachedAt: Date.now(),
+              });
+            } catch {
+              // Skip failed enrichment
+            }
+          }),
+        );
+      }
+
+      const enrichedItems = items.map((item) => {
+        if (item.seriesId <= 0) return item;
+        const meta = seriesMetaCache.get(item.seriesId);
+        if (!meta) return item;
+        const finalType = item.type && item.type !== 'Manga' ? item.type : meta.type || item.type;
+        const finalGenres = item.genres.length > 0 ? item.genres : meta.genres;
+        const finalCategories =
+          item.categories && item.categories.length > 0 ? item.categories : meta.categories;
+        return {
+          ...item,
+          coverUrl: item.coverUrl ?? meta.coverUrl,
+          type: finalType,
+          genres: finalGenres,
+          categories: finalCategories,
+          ratingMangaUpdates: item.ratingMangaUpdates ?? meta.rating,
+          origin: getOriginFlag({
+            type: finalType,
+            publisher: meta.publisher,
+            title: item.title,
+            genres: finalGenres,
+            origin: meta.origin !== 'UNKNOWN' ? meta.origin : item.origin,
+          }),
+        };
+      });
+
+      return { expired: false as const, items: enrichedItems };
     };
 
     try {

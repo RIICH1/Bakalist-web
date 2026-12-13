@@ -1,6 +1,7 @@
 import { HttpStatusError, requestJson } from './nativeHttp';
 import { getOriginFlag } from './origin';
 import { extractMuAgeVerification, extractMuAvatarUrl } from './sensitive';
+import { extractCoverUrl } from './services/bakaupdates-covers';
 import type {
   ListStatus,
   MangaOrigin,
@@ -18,33 +19,7 @@ import type {
 const MU_API_BASE = 'https://api.mangaupdates.com/v1';
 
 export function extractMuDirectCoverUrl(raw: unknown): string | null {
-  if (!raw) return null;
-  let str: string | null = null;
-  if (typeof raw === 'string') {
-    str = raw;
-  } else if (typeof raw === 'object') {
-    const obj = raw as {
-      url?: string | { original?: string; thumb?: string };
-      original?: string;
-      thumb?: string;
-    };
-    if (typeof obj.url === 'string') str = obj.url;
-    else if (obj.url && typeof obj.url === 'object') {
-      str = obj.url.original ?? obj.url.thumb ?? null;
-    } else {
-      str = obj.original ?? obj.thumb ?? null;
-    }
-  }
-  if (!str || !str.trim()) return null;
-  const trimmed = str.trim();
-  if (trimmed.startsWith('//')) return `https:${trimmed}`;
-  if (trimmed.startsWith('/image/') || trimmed.startsWith('image/')) {
-    return `https://cdn.mangaupdates.com${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
-  }
-  if (/^https?:\/\//i.test(trimmed)) {
-    return trimmed;
-  }
-  return null;
+  return extractCoverUrl(raw);
 }
 
 function parseSeriesId(raw: unknown): number | null {
@@ -90,7 +65,120 @@ interface DirectMetaEntry {
 }
 
 const directMetaCache = new Map<number, DirectMetaEntry>();
-const META_TTL_MS = 30 * 60 * 1000;
+const META_TTL_MS = 12 * 60 * 60 * 1000;
+const META_STORAGE_KEY = 'bakalist_mu_meta_cache_v1';
+const META_MAX_ENTRIES = 600;
+let directMetaLoaded = false;
+
+function ensureDirectMetaLoaded(): void {
+  if (directMetaLoaded) return;
+  directMetaLoaded = true;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = localStorage.getItem(META_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, DirectMetaEntry>;
+    if (!parsed || typeof parsed !== 'object') return;
+    const cutoff = Date.now() - META_TTL_MS;
+    for (const [key, entry] of Object.entries(parsed)) {
+      const sid = Number(key);
+      if (!Number.isFinite(sid) || sid <= 0 || !entry || entry.cachedAt < cutoff) continue;
+      directMetaCache.set(sid, entry);
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+}
+
+function persistDirectMeta(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const cutoff = Date.now() - META_TTL_MS;
+    const entries = Array.from(directMetaCache.entries())
+      .filter(([, v]) => v && v.cachedAt >= cutoff)
+      .sort((a, b) => b[1].cachedAt - a[1].cachedAt)
+      .slice(0, META_MAX_ENTRIES);
+    const out: Record<string, DirectMetaEntry> = {};
+    for (const [sid, meta] of entries) {
+      out[String(sid)] = meta;
+    }
+    localStorage.setItem(META_STORAGE_KEY, JSON.stringify(out));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+async function enrichMuSeriesMetaBatch(seriesIds: number[], maxCount = 120): Promise<void> {
+  ensureDirectMetaLoaded();
+  const now = Date.now();
+  const seen = new Set<number>();
+  const targets: number[] = [];
+
+  for (const sid of seriesIds) {
+    if (!sid || sid <= 0 || seen.has(sid)) continue;
+    const cached = directMetaCache.get(sid);
+    if (!cached || now - cached.cachedAt >= META_TTL_MS || !cached.coverUrl) {
+      seen.add(sid);
+      targets.push(sid);
+      if (targets.length >= maxCount) break;
+    }
+  }
+
+  if (targets.length === 0) return;
+
+  for (let i = 0; i < targets.length; i += 15) {
+    const batch = targets.slice(i, i + 15);
+    await Promise.all(
+      batch.map(async (sid) => {
+        try {
+          const s = await requestJson<{
+            image?: unknown;
+            type?: string;
+            genres?: Array<{ genre?: string } | string>;
+            categories?: Array<{ category?: string } | string>;
+            bayesian_rating?: number;
+            completed?: boolean;
+            publishers?: Array<{ publisher_name?: string; type?: string }>;
+            publications?: Array<{ publisher_name?: string }>;
+            original_publisher?: string;
+          }>(`${MU_API_BASE}/series/${sid}`, { timeoutMs: 7500 });
+          const publisher =
+            s.original_publisher ??
+            s.publishers?.find((p) => p.type === 'Original')?.publisher_name ??
+            s.publishers?.[0]?.publisher_name ??
+            null;
+          const resolvedGenres = (s.genres ?? [])
+            .map((g) => (typeof g === 'string' ? g : g.genre))
+            .filter((g): g is string => Boolean(g));
+          const resolvedCategories = (s.categories ?? [])
+            .map((c) => (typeof c === 'string' ? c : c.category))
+            .filter((c): c is string => Boolean(c));
+          const resolvedType = s.type?.trim() || 'Manga';
+          const prev = directMetaCache.get(sid);
+          directMetaCache.set(sid, {
+            coverUrl: extractMuDirectCoverUrl(s.image) ?? extractMuDirectCoverUrl(s) ?? prev?.coverUrl ?? null,
+            type: resolvedType,
+            genres: resolvedGenres,
+            categories: resolvedCategories,
+            rating: typeof s.bayesian_rating === 'number' && s.bayesian_rating > 0 ? s.bayesian_rating : null,
+            publisher,
+            origin: getOriginFlag({
+              type: s.type ?? resolvedType,
+              publisher,
+              publications: (s.publications ?? []).map((p) => p.publisher_name ?? ''),
+              genres: resolvedGenres,
+            }),
+            completed: Boolean(s.completed),
+            cachedAt: Date.now(),
+          });
+        } catch {
+          // Skip individual failure
+        }
+      }),
+    );
+  }
+  persistDirectMeta();
+}
 
 export function saveOfflinePayload(key: string, data: unknown) {
   try {
@@ -325,103 +413,90 @@ export async function muFetchReleasesDirect(page = 1): Promise<{
       publisher: metaSeries.original_publisher ?? null,
       completed: false,
       rating: null,
-      coverUrl: null,
+      coverUrl: extractMuDirectCoverUrl(metaSeries) ?? extractMuDirectCoverUrl(entry),
       genres,
       inMyList: Boolean(entry.metadata?.user_list?.list_type),
     };
   });
 
-  // Enrich distinct series IDs (prioritizing missing genres first so NSFW filter never misses unenriched releases)
-  const now = Date.now();
+  ensureDirectMetaLoaded();
+
+  // Enrich all distinct series IDs (prioritizing missing genres/covers first)
   const orderedIds: number[] = [];
   const seenNeedIds = new Set<number>();
   const sortedForEnrich = [...items].sort((a, b) => Number(a.genres.length > 0) - Number(b.genres.length > 0));
   for (const x of sortedForEnrich) {
     if (x.seriesId <= 0 || seenNeedIds.has(x.seriesId)) continue;
-    const cached = directMetaCache.get(x.seriesId);
-    if (!cached || now - cached.cachedAt >= META_TTL_MS) {
-      seenNeedIds.add(x.seriesId);
-      orderedIds.push(x.seriesId);
-    }
+    seenNeedIds.add(x.seriesId);
+    orderedIds.push(x.seriesId);
   }
-  const needIds = orderedIds.slice(0, 48);
+  await enrichMuSeriesMetaBatch(orderedIds, 120);
 
-  for (let i = 0; i < needIds.length; i += 12) {
-    const batch = needIds.slice(i, i + 12);
+  // Resolve up to 8 unlinked (seriesId === 0) items by title so their covers appear too
+  const unlinkedTitles = Array.from(
+    new Set(
+      items
+        .filter((x) => x.seriesId <= 0 && x.seriesTitle && x.seriesTitle !== 'Sin título')
+        .map((x) => x.seriesTitle),
+    ),
+  ).slice(0, 8);
+  const titleMatches = new Map<string, { seriesId: number; coverUrl: string | null }>();
+  if (unlinkedTitles.length > 0) {
     await Promise.all(
-      batch.map(async (sid) => {
+      unlinkedTitles.map(async (title) => {
         try {
-          const s = await requestJson<{
-            image?: unknown;
-            type?: string;
-            genres?: Array<{ genre?: string } | string>;
-            categories?: Array<{ category?: string } | string>;
-            bayesian_rating?: number;
-            completed?: boolean;
-            publishers?: Array<{ publisher_name?: string; type?: string }>;
-            publications?: Array<{ publisher_name?: string }>;
-            original_publisher?: string;
-          }>(`${MU_API_BASE}/series/${sid}`, { timeoutMs: 8000 });
-          const publisher =
-            s.original_publisher ??
-            s.publishers?.find((p) => p.type === 'Original')?.publisher_name ??
-            s.publishers?.[0]?.publisher_name ??
-            null;
-          const resolvedGenres = (s.genres ?? [])
-            .map((g) => (typeof g === 'string' ? g : g.genre))
-            .filter((g): g is string => Boolean(g));
-          const resolvedCategories = (s.categories ?? [])
-            .map((c) => (typeof c === 'string' ? c : c.category))
-            .filter((c): c is string => Boolean(c));
-          const resolvedType = s.type?.trim() || 'Manga';
-          directMetaCache.set(sid, {
-            coverUrl: extractMuDirectCoverUrl(s.image),
-            type: resolvedType,
-            genres: resolvedGenres,
-            categories: resolvedCategories,
-            rating: typeof s.bayesian_rating === 'number' && s.bayesian_rating > 0 ? s.bayesian_rating : null,
-            publisher,
-            origin: getOriginFlag({
-              type: s.type ?? resolvedType,
-              publisher,
-              publications: (s.publications ?? []).map((p) => p.publisher_name ?? ''),
-              genres: resolvedGenres,
-            }),
-            completed: Boolean(s.completed),
-            cachedAt: Date.now(),
-          });
+          const searchRes = await muSearchSeriesDirect(title, 1, 3);
+          const key = normTitle(title);
+          const match =
+            searchRes.results.find((r) => normTitle(r.title) === key) ??
+            searchRes.results.find((r) => (r.alternativeTitles ?? []).some((a) => normTitle(a) === key)) ??
+            searchRes.results[0];
+          if (match?.seriesId) {
+            titleMatches.set(key, { seriesId: match.seriesId, coverUrl: match.coverUrl });
+          }
         } catch {
-          // Skip individual failure
+          // Optional lookup
         }
       }),
     );
   }
 
   const enriched = items.map((item) => {
-    if (item.seriesId <= 0) return item;
-    const meta = directMetaCache.get(item.seriesId);
-    if (!meta) return item;
-    const finalType = meta.type || item.type;
-    const finalPublisher = item.publisher ?? meta.publisher;
-    const finalGenres = item.genres.length > 0 ? item.genres : meta.genres;
+    let working = item;
+    if (working.seriesId <= 0 && working.seriesTitle) {
+      const hit = titleMatches.get(normTitle(working.seriesTitle));
+      if (hit && hit.seriesId > 0) {
+        working = {
+          ...working,
+          seriesId: hit.seriesId,
+          coverUrl: working.coverUrl ?? hit.coverUrl,
+        };
+      }
+    }
+    if (working.seriesId <= 0) return working;
+    const meta = directMetaCache.get(working.seriesId);
+    if (!meta) return working;
+    const finalType = meta.type || working.type;
+    const finalPublisher = working.publisher ?? meta.publisher;
+    const finalGenres = working.genres.length > 0 ? working.genres : meta.genres;
     const finalCategories =
-      item.categories && item.categories.length > 0 ? item.categories : meta.categories;
+      working.categories && working.categories.length > 0 ? working.categories : meta.categories;
     return {
-      ...item,
-      coverUrl: item.coverUrl ?? meta.coverUrl,
+      ...working,
+      coverUrl: working.coverUrl ?? meta.coverUrl,
       type: finalType,
       genres: finalGenres,
       categories: finalCategories,
-      rating: item.rating ?? meta.rating,
+      rating: working.rating ?? meta.rating,
       publisher: finalPublisher,
       origin: getOriginFlag({
         type: finalType,
         publisher: finalPublisher,
-        title: item.seriesTitle,
+        title: working.seriesTitle,
         genres: finalGenres,
-        origin: meta.origin !== 'UNKNOWN' ? meta.origin : item.origin,
+        origin: meta.origin !== 'UNKNOWN' ? meta.origin : working.origin,
       }),
-      completed: item.completed || meta.completed,
+      completed: working.completed || meta.completed,
     };
   });
 
@@ -1017,7 +1092,7 @@ export async function muSyncMyListDirect(token: string): Promise<MyListItem[]> {
         listId: l.list_id,
         seriesId: sid,
         title: myTitle,
-        coverUrl: extractMuDirectCoverUrl(s?.image),
+        coverUrl: extractMuDirectCoverUrl(s?.image) ?? extractMuDirectCoverUrl(s) ?? extractMuDirectCoverUrl(entry),
         origin: getOriginFlag({
           type: s?.type ?? null,
           publisher: s?.original_publisher ?? null,
@@ -1037,7 +1112,40 @@ export async function muSyncMyListDirect(token: string): Promise<MyListItem[]> {
       });
     }
   }
-  return items;
+
+  ensureDirectMetaLoaded();
+  const missingCoverIds = items
+    .filter((it) => it.seriesId > 0 && !it.coverUrl)
+    .map((it) => it.seriesId);
+  if (missingCoverIds.length > 0) {
+    await enrichMuSeriesMetaBatch(missingCoverIds, 100);
+  }
+
+  return items.map((item) => {
+    if (item.seriesId <= 0) return item;
+    const meta = directMetaCache.get(item.seriesId);
+    if (!meta) return item;
+    const nextCover = item.coverUrl ?? meta.coverUrl;
+    const nextGenres = item.genres.length > 0 ? item.genres : meta.genres;
+    const nextCategories =
+      item.categories && item.categories.length > 0 ? item.categories : meta.categories;
+    const nextType = item.type && item.type !== 'Manga' ? item.type : meta.type || item.type;
+    return {
+      ...item,
+      coverUrl: nextCover,
+      type: nextType,
+      genres: nextGenres,
+      categories: nextCategories,
+      ratingMangaUpdates: item.ratingMangaUpdates ?? meta.rating,
+      origin: getOriginFlag({
+        type: nextType,
+        publisher: meta.publisher,
+        title: item.title,
+        genres: nextGenres,
+        origin: meta.origin !== 'UNKNOWN' ? meta.origin : item.origin,
+      }),
+    };
+  });
 }
 
 export async function muUpdateEntryDirect(

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -15,8 +15,9 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { fetchSeriesDetail, getCachedCover, safeExternalUrl } from '../api';
+import { getCachedCover, safeExternalUrl } from '../api';
 import { useBackgroundSearch } from '../hooks/useBackgroundSearch';
+import { useMangaDetails } from '../hooks/useMangaDetails';
 import { getOriginFlag } from '../origin';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
 import { getMangaKey } from '../services/manga-sources';
@@ -104,10 +105,6 @@ export function SeriesDetailModal({
   }) => void;
   onSelectRelated: (id: number) => void;
 }) {
-  const [detail, setDetail] = useState<SeriesDetail | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(true);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [reloadNonce, setReloadNonce] = useState(0);
   const [tab, setTab] = useState<'info' | 'sources'>(initialTab ?? (directSourceManga ? 'sources' : 'info'));
   const [sourcesChapterCount, setSourcesChapterCount] = useState<number | null>(null);
 
@@ -122,70 +119,52 @@ export function SeriesDetailModal({
       (seriesId > 0 && blockedSeriesIds?.has(seriesId)),
   );
 
-  useEffect(() => {
-    let active = true;
-    setDetail(null);
-    setDetailError(null);
-
-    if (previewBlocked) {
-      setLoadingDetail(false);
-      return;
-    }
-
-    setLoadingDetail(true);
-
-    if (directSourceManga) {
-      const synthetic: SeriesDetail = {
-        seriesId: seriesId || 0,
-        title: directSourceManga.title,
-        coverUrl: directSourceManga.coverUrl,
-        origin: 'UNKNOWN',
-        description: `Serie cargada directamente desde ${directSourceManga.sourceName}.`,
-        type: 'Manga',
-        year: null,
-        status: 'En curso',
-        completed: false,
-        licensed: false,
-        bayesianRating: null,
-        ratingVotes: null,
-        rank: null,
-        latestChapter: null,
-        genres: [],
-        tags: [],
-        authors: [],
-        publishers: [directSourceManga.sourceName],
-        publications: [],
-        alternativeTitles: [],
-        related: [],
-        groups: [directSourceManga.sourceName],
-        comments: [],
-      };
-      setDetail(synthetic);
-      setLoadingDetail(false);
-      return;
-    }
-
-    fetchSeriesDetail(seriesId, preview?.title)
-      .then((d) => {
-        if (!active) return;
-        setDetail(d);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setDetailError(
-          err instanceof Error
-            ? err.message
-            : `No se pudo cargar la ficha desde MangaUpdates.`,
-        );
-      })
-      .finally(() => {
-        if (active) setLoadingDetail(false);
-      });
-
-    return () => {
-      active = false;
+  const syntheticDetail = useMemo<SeriesDetail | null>(() => {
+    if (!directSourceManga) return null;
+    return {
+      seriesId: seriesId || 0,
+      title: directSourceManga.title,
+      coverUrl: directSourceManga.coverUrl,
+      origin: 'UNKNOWN',
+      description: `Serie cargada directamente desde ${directSourceManga.sourceName}.`,
+      type: 'Manga',
+      year: null,
+      status: 'En curso',
+      completed: false,
+      licensed: false,
+      bayesianRating: null,
+      ratingVotes: null,
+      rank: null,
+      latestChapter: null,
+      genres: [],
+      tags: [],
+      authors: [],
+      publishers: [directSourceManga.sourceName],
+      publications: [],
+      alternativeTitles: [],
+      related: [],
+      groups: [directSourceManga.sourceName],
+      comments: [],
     };
-  }, [seriesId, directSourceManga, reloadNonce, preview?.title, previewBlocked]);
+  }, [directSourceManga, seriesId]);
+
+  const {
+    data: fetchedDetail,
+    isLoading: queryLoading,
+    isFetching,
+    error: queryError,
+    refetch,
+  } = useMangaDetails({
+    seriesId,
+    titleHint: preview?.title,
+    enabled: !previewBlocked && !directSourceManga,
+  });
+
+  const detail = syntheticDetail ?? fetchedDetail ?? null;
+  const loadingDetail = !previewBlocked && !directSourceManga && queryLoading && !detail;
+  const detailError = queryError
+    ? queryError.message || 'No se pudo cargar la ficha desde MangaUpdates.'
+    : null;
 
   const detailBlocked = Boolean(detail && isSeriesBlockedByPolicy(detail, sensitivePolicy));
   const isRestricted = previewBlocked || detailBlocked;
@@ -242,6 +221,19 @@ export function SeriesDetailModal({
                 : effectiveTitle}
           </h2>
         </div>
+        {!isRestricted && !directSourceManga && !isPendingVerification && (
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            disabled={isFetching}
+            aria-label="Actualizar ficha"
+            title={isFetching ? 'Actualizando...' : 'Actualizar ficha'}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-[#8A93A6] hover:bg-[#1A2233] hover:text-white disabled:opacity-60"
+          >
+            <RefreshCw className={`h-4 w-4 ${isFetching ? 'animate-spin text-[#6EA8FF]' : ''}`} />
+            {isFetching && detail ? <span className="hidden sm:inline text-[#6EA8FF]">Actualizando...</span> : null}
+          </button>
+        )}
         {!isRestricted && !isPendingVerification && effectiveSeriesId > 0 && (
           <a
             href={
@@ -743,7 +735,7 @@ export function SeriesDetailModal({
                     <p className="text-white/80">{detailError || 'Error de conexión con la API de MangaUpdates.'}</p>
                     <button
                       type="button"
-                      onClick={() => setReloadNonce((n) => n + 1)}
+                      onClick={() => void refetch()}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-[#2D5BFF] px-3 py-1.5 text-xs font-bold text-white"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />

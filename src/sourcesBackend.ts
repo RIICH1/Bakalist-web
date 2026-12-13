@@ -3716,6 +3716,17 @@ export async function proxyRemoteImage(params: {
     } else if (/\.(?:jpe?g|png|webp|gif)$/i.test(params.url)) {
       candidateUrls.push(`${params.url}.512.jpg`, `${params.url}.256.jpg`);
     }
+  } else if (/^https?:\/\/cdn2?\.mangaupdates\.com\//i.test(params.url)) {
+    try {
+      const parsed = new URL(params.url);
+      const alt = new URL(params.url);
+      alt.hostname = parsed.hostname.toLowerCase() === 'cdn.mangaupdates.com'
+        ? 'cdn2.mangaupdates.com'
+        : 'cdn.mangaupdates.com';
+      candidateUrls.push(alt.toString());
+    } catch {
+      // Ignore invalid URL
+    }
   }
 
   let lastStatus = 502;
