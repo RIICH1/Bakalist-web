@@ -162,11 +162,23 @@ export function SourceCard({
               <span className="text-[11px] font-medium uppercase text-[#8A93A6]">
                 · {source.lang || 'ALL'}
               </span>
-              {(source.hasNativeApk || group?.runtime === 'native') && (
+              {group?.runtime === 'native' ? (
+                <span className="text-[11px] font-semibold text-[#34D399]">
+                  · ✅ Nativo ({group.durationMs}ms)
+                </span>
+              ) : group?.nativeError ? (
+                <span className="text-[11px] font-semibold text-[#FCA5A5]">
+                  · ❌ Nativo falló (JS {group.durationMs}ms)
+                </span>
+              ) : group?.runtime === 'js' ? (
+                <span className="text-[11px] font-medium text-[#8A93A6]">
+                  · JS ({group.durationMs}ms)
+                </span>
+              ) : source.hasNativeApk ? (
                 <span className="text-[11px] font-semibold text-[#34D399]">
                   · APK nativo
                 </span>
-              )}
+              ) : null}
               {isFavorite && (
                 <span className="text-[11px] font-semibold text-[#FCA5A5]">
                   · Favorita
@@ -180,6 +192,11 @@ export function SourceCard({
                   </span>
                 )}
             </div>
+            {group?.nativeError && (
+              <p className="mt-0.5 truncate text-[10px] text-[#FCA5A5]">
+                Runtime nativo falló: {group.nativeError}
+              </p>
+            )}
           </div>
         </div>
 

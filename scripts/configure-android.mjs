@@ -329,16 +329,20 @@ public class ExtensionDetectorPlugin extends Plugin {
                     item.put("apkPath", appInfo.sourceDir != null ? appInfo.sourceDir : "");
 
                     String rawExtClass = meta != null ? meta.getString("tachiyomi.extension.class", "") : "";
-                    String resolvedExtClass = "";
+                    StringBuilder resolvedClasses = new StringBuilder();
+                    JSArray classArray = new JSArray();
                     if (rawExtClass != null && !rawExtClass.trim().isEmpty()) {
-                        String firstClass = rawExtClass.split(";")[0].trim();
-                        if (firstClass.startsWith(".")) {
-                            resolvedExtClass = packageName + firstClass;
-                        } else {
-                            resolvedExtClass = firstClass;
+                        for (String part : rawExtClass.split(";")) {
+                            String trimmed = part != null ? part.trim() : "";
+                            if (trimmed.isEmpty()) continue;
+                            String fqcn = trimmed.startsWith(".") ? (packageName + trimmed) : trimmed;
+                            if (resolvedClasses.length() > 0) resolvedClasses.append(";");
+                            resolvedClasses.append(fqcn);
+                            classArray.put(fqcn);
                         }
                     }
-                    item.put("sourceClassName", resolvedExtClass);
+                    item.put("sourceClassName", resolvedClasses.toString());
+                    item.put("sourceClassNames", classArray);
 
                     String iconBase64 = extractIconBase64(pm, appInfo);
                     if (iconBase64 != null) {

@@ -7,6 +7,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Response
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.DurationUnit
 
 private class RateLimitInterceptor(
@@ -55,7 +56,7 @@ fun OkHttpClient.Builder.rateLimit(
 
 fun OkHttpClient.Builder.rateLimit(
     permits: Int,
-    period: Duration,
+    period: Duration = 1.seconds,
 ): OkHttpClient.Builder {
     return addInterceptor(RateLimitInterceptor(null, permits, period.toLong(DurationUnit.MILLISECONDS)))
 }
@@ -84,7 +85,7 @@ fun OkHttpClient.Builder.rateLimitHost(
 fun OkHttpClient.Builder.rateLimitHost(
     url: HttpUrl,
     permits: Int,
-    period: Duration,
+    period: Duration = 1.seconds,
 ): OkHttpClient.Builder {
     return addInterceptor(
         RateLimitInterceptor(url.host, permits, period.toLong(DurationUnit.MILLISECONDS)),
@@ -94,7 +95,7 @@ fun OkHttpClient.Builder.rateLimitHost(
 fun OkHttpClient.Builder.rateLimitHost(
     url: String,
     permits: Int,
-    period: Duration,
+    period: Duration = 1.seconds,
 ): OkHttpClient.Builder {
     val parsedHost = url.toHttpUrlOrNull()?.host ?: url
     return addInterceptor(

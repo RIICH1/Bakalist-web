@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.network
 
 import android.content.Context
+import android.util.Log
 import android.webkit.WebSettings
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -21,12 +22,13 @@ class NetworkHelper(
     fun defaultUserAgentProvider(): String = defaultUserAgent
 
     val client: OkHttpClient by lazy {
+        Log.d("TachiyomiHost", "Initializing native OkHttpClient (connect=12s, read=15s, call=25s)")
         OkHttpClient.Builder()
             .cookieJar(cookieJar)
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(2, TimeUnit.MINUTES)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()

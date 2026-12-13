@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  Cpu,
   Download,
   FolderSearch,
   Globe,
@@ -22,6 +23,14 @@ import {
   normalizeKeiyoushiRepoUrl,
 } from '../keiyoushiClient';
 import { resolveEffectiveSensitivePolicy } from '../sensitive';
+import {
+  enrichSourcesWithNativeApkMetadata,
+  preloadAllInstalledNativeExtensions,
+} from '../services/extension-discovery';
+import {
+  isNativeExtensionRuntimeAvailable,
+  useNativeExtensionRuntimeStates,
+} from '../services/extension-runtime';
 import { openUnknownAppsInstallSettings } from '../updater';
 import type {
   AccountSettings,
@@ -83,6 +92,15 @@ export function SourcesManagerModal({
   const [confirmQueue, setConfirmQueue] = useState<CatalogSourceItem[] | null>(null);
   const [selectedConfirmIds, setSelectedConfirmIds] = useState<Set<string>>(new Set());
   const [confirmOrigin, setConfirmOrigin] = useState<'detected' | 'catalog'>('detected');
+  const [verifyingNative, setVerifyingNative] = useState(false);
+  const [nativeVerifySummary, setNativeVerifySummary] = useState<{
+    ok: boolean;
+    text: string;
+    failedDetails?: Array<{ packageName: string; appName: string; error: string }>;
+  } | null>(null);
+
+  const runtimeStates = useNativeExtensionRuntimeStates();
+  const canRunNativeHost = isNativeExtensionRuntimeAvailable();
 
   const {
     pendingUpdates,
@@ -317,6 +335,38 @@ export function SourcesManagerModal({
     }
   }
 
+  async function handleVerifyNativeRuntime() {
+    setVerifyingNative(true);
+    setNativeVerifySummary(null);
+    try {
+      const result = await preloadAllInstalledNativeExtensions(true);
+      const enriched = await enrichSourcesWithNativeApkMetadata(installedSources, false);
+      if (enriched.changed) {
+        onUpdateInstalled(enriched.items);
+      }
+      const missingInfo =
+        !result.verify.ok && result.verify.missing.length > 0
+          ? ` · Clases faltantes: ${result.verify.missing.join(', ')}`
+          : '';
+      const summaryText =
+        result.totalApks === 0
+          ? `Runtime nativo ${result.verify.ok ? 'OK' : 'INCOMPLETO'} (${result.verify.durationMs}ms)${missingInfo}. No hay APKs de extensiones Tachiyomi/Mihon instalados en el dispositivo.`
+          : `Runtime ${result.verify.ok ? 'OK' : 'CON ERRORES'}: ${result.loadedPackages}/${result.totalApks} APKs cargados (${result.loadedSources} fuentes) en ${result.durationMs}ms${missingInfo}`;
+      setNativeVerifySummary({
+        ok: result.verify.ok && result.failedPackages.length === 0,
+        text: summaryText,
+        failedDetails: result.failedPackages,
+      });
+    } catch (err) {
+      setNativeVerifySummary({
+        ok: false,
+        text: `Error verificando runtime nativo: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setVerifyingNative(false);
+    }
+  }
+
   function handleActivateSingleDetected(item: CatalogSourceItem) {
     if (!allowSensitive && isSensitiveExtension(item)) return;
     if (onInstallBatch) {
@@ -535,6 +585,17 @@ export function SourcesManagerModal({
                   <FolderSearch className="h-3 w-3 text-[#6EA8FF]" />
                   {detectingExtensions ? 'Buscando...' : 'Detectar instaladas'}
                 </button>
+                {canRunNativeHost && (
+                  <button
+                    type="button"
+                    onClick={() => void handleVerifyNativeRuntime()}
+                    disabled={verifyingNative}
+                    className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-[#1A2233] px-2.5 py-1.5 font-semibold text-[#34D399] hover:text-white disabled:opacity-50"
+                  >
+                    <Cpu className={`h-3 w-3 ${verifyingNative ? 'animate-pulse' : ''}`} />
+                    {verifyingNative ? 'Verificando...' : 'Verificar runtime nativo'}
+                  </button>
+                )}
                 {onOpenGlobalSearch && installedSources.length > 0 && (
                   <button
                     type="button"
@@ -557,6 +618,36 @@ export function SourcesManagerModal({
                 </button>
               </div>
             </div>
+
+            {nativeVerifySummary && (
+              <div
+                className={`space-y-1.5 rounded-xl border px-3 py-2.5 text-[11px] ${
+                  nativeVerifySummary.ok
+                    ? 'border-[#00D68F]/30 bg-[#00D68F]/10 text-[#34D399]'
+                    : 'border-[#EF4444]/35 bg-[#EF4444]/10 text-[#FCA5A5]'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="font-semibold">{nativeVerifySummary.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setNativeVerifySummary(null)}
+                    className="shrink-0 text-white/60 hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {nativeVerifySummary.failedDetails && nativeVerifySummary.failedDetails.length > 0 && (
+                  <div className="space-y-1 border-t border-white/10 pt-1.5 text-[10px] text-[#FCA5A5]">
+                    {nativeVerifySummary.failedDetails.slice(0, 6).map((f) => (
+                      <div key={f.packageName} className="truncate">
+                        • {f.appName} ({f.packageName}): {f.error}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {checkingExtUpdates && pendingUpdates.length === 0 && (
               <div className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-[#0B0F1A] px-3 py-2.5 text-[11px] text-[#A3AFC4]">
@@ -689,7 +780,12 @@ export function SourcesManagerModal({
             ) : (
               <>
                 {filteredInstalledSources.map((src) => {
-                  const isDeviceApk = Boolean(src.pkg && deviceInstalledPkgs.has(src.pkg.toLowerCase()));
+                  const isDeviceApk = Boolean(
+                    (src.pkg && deviceInstalledPkgs.has(src.pkg.toLowerCase())) || src.hasNativeApk,
+                  );
+                  const runtimeState =
+                    (src.pkg ? runtimeStates[src.pkg.toLowerCase()] : undefined) ||
+                    runtimeStates[src.id.toLowerCase()];
                   const hasCustomHeaders = Boolean(
                     settings.sourceHeaders?.[src.id]?.referer ||
                       settings.sourceHeaders?.[src.id]?.userAgent ||
@@ -714,11 +810,30 @@ export function SourcesManagerModal({
                             <span className="rounded bg-[#2D5BFF]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#6EA8FF]">
                               Activa
                             </span>
-                            {(isDeviceApk || src.hasNativeApk) && (
-                              <span className="rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#00D68F]">
-                                APK · Runtime nativo
+                            {runtimeState?.status === 'loaded' ? (
+                              <span className="rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#34D399]">
+                                ✅ Nativo cargado
+                                {typeof runtimeState.durationMs === 'number'
+                                  ? ` · ${runtimeState.durationMs}ms`
+                                  : ''}
                               </span>
-                            )}
+                            ) : runtimeState?.status === 'failed' ? (
+                              <span className="rounded bg-[#EF4444]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#F87171]">
+                                ❌ Error nativo (JS)
+                              </span>
+                            ) : runtimeState?.status === 'loading' ? (
+                              <span className="rounded bg-[#2D5BFF]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#6EA8FF]">
+                                Cargando APK...
+                              </span>
+                            ) : isDeviceApk ? (
+                              <span className="rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#00D68F]">
+                                APK listo (sin cargar)
+                              </span>
+                            ) : canRunNativeHost ? (
+                              <span className="rounded bg-[#EF4444]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#FCA5A5]">
+                                ❌ Sin APK (usando JS)
+                              </span>
+                            ) : null}
                             {src.adapterKind === 'dedicated' && (
                               <span className="rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#00D68F]">
                                 Adaptador directo
@@ -728,6 +843,11 @@ export function SourcesManagerModal({
                           <p className="mt-0.5 truncate text-[11px] text-[#8A93A6]">
                             {src.repoOrigin || 'Keiyoushi'} · {src.baseUrl}
                           </p>
+                          {runtimeState?.status === 'failed' && runtimeState.lastError && (
+                            <p className="mt-0.5 truncate text-[10px] text-[#FCA5A5]">
+                              Runtime: {runtimeState.lastError}
+                            </p>
+                          )}
                         </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         {onTogglePin && (

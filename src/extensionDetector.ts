@@ -13,6 +13,7 @@ export interface NativeDetectedExtension {
   isInstalled: boolean;
   apkPath?: string;
   sourceClassName?: string;
+  sourceClassNames?: string[];
 }
 
 interface ExtensionDetectorPlugin {
@@ -21,7 +22,7 @@ interface ExtensionDetectorPlugin {
 
 const ExtensionDetector = registerPlugin<ExtensionDetectorPlugin>('ExtensionDetector');
 
-const NATIVE_SCAN_CACHE_KEY = 'bakalist_native_ext_scan_v1';
+const NATIVE_SCAN_CACHE_KEY = 'bakalist_native_ext_scan_v2';
 const NATIVE_SCAN_TTL_MS = 5 * 60 * 1000;
 
 let memoryCache: { fetchedAt: number; items: NativeDetectedExtension[] } | null = null;
@@ -52,6 +53,16 @@ function sanitizeDetectedItem(raw: unknown): NativeDetectedExtension | null {
     typeof obj.sourceClassName === 'string' && obj.sourceClassName.trim()
       ? obj.sourceClassName.trim()
       : undefined;
+  const sourceClassNames = Array.isArray(obj.sourceClassNames)
+    ? obj.sourceClassNames
+        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        .map((x) => x.trim())
+    : sourceClassName
+      ? sourceClassName
+          .split(';')
+          .map((x) => x.trim())
+          .filter(Boolean)
+      : undefined;
 
   return {
     packageName,
@@ -65,6 +76,7 @@ function sanitizeDetectedItem(raw: unknown): NativeDetectedExtension | null {
     isInstalled: obj.isInstalled !== false,
     apkPath,
     sourceClassName,
+    sourceClassNames,
   };
 }
 
@@ -81,7 +93,14 @@ function readLocalScanCache(): NativeDetectedExtension[] | null {
     ) {
       return null;
     }
-    return parsed.items.map(sanitizeDetectedItem).filter((x): x is NativeDetectedExtension => x !== null);
+    const items = parsed.items
+      .map(sanitizeDetectedItem)
+      .filter((x): x is NativeDetectedExtension => x !== null);
+    // Invalidate legacy/partial cache entries missing apkPath
+    if (items.some((item) => !item.apkPath)) {
+      return null;
+    }
+    return items;
   } catch {
     return null;
   }
@@ -119,7 +138,12 @@ export async function getNativeInstalledExtensions(
 ): Promise<NativeDetectedExtension[]> {
   if (!isNativeRuntime()) return [];
 
-  if (!forceRefresh && memoryCache && Date.now() - memoryCache.fetchedAt < NATIVE_SCAN_TTL_MS) {
+  if (
+    !forceRefresh &&
+    memoryCache &&
+    Date.now() - memoryCache.fetchedAt < NATIVE_SCAN_TTL_MS &&
+    !memoryCache.items.some((item) => !item.apkPath)
+  ) {
     return memoryCache.items;
   }
 
@@ -143,10 +167,12 @@ export async function getNativeInstalledExtensions(
         .map(sanitizeDetectedItem)
         .filter((x): x is NativeDetectedExtension => x !== null);
 
+      console.log(`[Native] ExtensionDetector found ${parsed.length} installed extension APKs`);
       memoryCache = { fetchedAt: Date.now(), items: parsed };
       writeLocalScanCache(parsed);
       return parsed;
-    } catch {
+    } catch (err) {
+      console.warn('[Native] ExtensionDetector scan failed:', err);
       return memoryCache?.items ?? [];
     } finally {
       if (inflightPromise === currentPromise) {

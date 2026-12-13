@@ -13,9 +13,7 @@ import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceFactory
-import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -31,14 +29,14 @@ import org.json.JSONObject
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.InjektRegistrar
 import uy.kohesive.injekt.api.addSingletonFactory
+import uy.kohesive.injekt.api.get
 import java.io.File
 import java.net.URI
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 object TachiyomiRuntimeBridge {
-    private const val TAG = "TachiyomiRuntimeBridge"
+    private const val TAG = "TachiyomiHost"
     private val bootstrapped = AtomicBoolean(false)
 
     data class LoadedSourceEntry(
@@ -55,6 +53,7 @@ object TachiyomiRuntimeBridge {
     @Synchronized
     fun ensureBootstrapped(context: Context) {
         if (bootstrapped.get()) return
+        Log.d(TAG, "Bootstrapping native Tachiyomi Injekt & NetworkHelper runtime...")
         val appCtx = context.applicationContext
         val application = appCtx as? Application
         val networkHelper = NetworkHelper(appCtx)
@@ -90,6 +89,71 @@ object TachiyomiRuntimeBridge {
         }
 
         bootstrapped.set(true)
+        Log.d(TAG, "✅ Native runtime bootstrap complete (Injekt + NetworkHelper ready)")
+    }
+
+    fun verifyRuntime(context: Context): JSONObject {
+        val startedAt = System.currentTimeMillis()
+        ensureBootstrapped(context)
+
+        val checks = listOf(
+            "hasSourceClass" to "eu.kanade.tachiyomi.source.Source",
+            "hasCatalogueSourceClass" to "eu.kanade.tachiyomi.source.CatalogueSource",
+            "hasHttpSourceClass" to "eu.kanade.tachiyomi.source.online.HttpSource",
+            "hasParsedHttpSourceClass" to "eu.kanade.tachiyomi.source.online.ParsedHttpSource",
+            "hasNetworkHelperClass" to "eu.kanade.tachiyomi.network.NetworkHelper",
+            "hasInjektClass" to "uy.kohesive.injekt.Injekt",
+            "hasRxJavaClass" to "rx.Observable",
+            "hasOkHttpClass" to "okhttp3.OkHttpClient",
+            "hasJsoupClass" to "org.jsoup.Jsoup",
+        )
+
+        val out = JSONObject()
+        val missing = JSONArray()
+        var allOk = true
+
+        for ((key, fqcn) in checks) {
+            val present = try {
+                Class.forName(fqcn, false, context.classLoader)
+                true
+            } catch (t: Throwable) {
+                Log.e(TAG, "❌ Runtime missing class $fqcn: ${t.message}")
+                missing.put("$fqcn (${t.javaClass.simpleName})")
+                false
+            }
+            out.put(key, present)
+            if (!present) allOk = false
+        }
+
+        val injektReady = try {
+            val net = Injekt.get<NetworkHelper>()
+            net.defaultUserAgentProvider().isNotBlank()
+        } catch (t: Throwable) {
+            Log.e(TAG, "❌ Injekt NetworkHelper lookup failed: ${t.message}")
+            missing.put("Injekt<NetworkHelper> (${t.message})")
+            false
+        }
+
+        if (!injektReady) allOk = false
+
+        val elapsed = System.currentTimeMillis() - startedAt
+        out.put("ok", allOk)
+        out.put("injektReady", injektReady)
+        out.put("loadedPackagesCount", sourcesByPackage.size)
+        out.put("loadedSourcesCount", sourcesById.size)
+        out.put("missing", missing)
+        out.put("durationMs", elapsed)
+        out.put("runtime", "native")
+
+        Log.d(
+            TAG,
+            if (allOk) {
+                "✅ verifyRuntime OK (${elapsed}ms) · packages=${sourcesByPackage.size}, sources=${sourcesById.size}"
+            } else {
+                "❌ verifyRuntime FAILED (${elapsed}ms) · missing=$missing"
+            },
+        )
+        return out
     }
 
     fun inspectExtension(context: Context, packageName: String?, apkPath: String?): JSONObject {
@@ -98,7 +162,7 @@ object TachiyomiRuntimeBridge {
         val out = JSONObject()
         out.put("packageName", resolved.packageName)
         out.put("apkPath", resolved.apkPath)
-        out.put("sourceClassName", resolved.classNames.firstOrNull() ?: "")
+        out.put("sourceClassName", resolved.classNames.joinToString(";"))
         out.put("sourceClassNames", JSONArray(resolved.classNames))
         out.put("appName", resolved.appName)
         out.put("versionName", resolved.versionName)
@@ -112,24 +176,35 @@ object TachiyomiRuntimeBridge {
         apkPath: String?,
         className: String?,
     ): JSONObject {
+        val startedAt = System.currentTimeMillis()
         ensureBootstrapped(context)
         val resolved = resolveApkAndClass(context, packageName, apkPath, className)
         if (resolved.apkPath.isBlank()) {
-            throw IllegalArgumentException("No se encontró el APK de la extensión (${packageName ?: "sin paquete"}). Asegúrate de que esté instalada.")
+            val msg = "No se encontró el APK de la extensión (${packageName ?: "sin paquete"}). Asegúrate de que esté instalada."
+            Log.e(TAG, "❌ $msg")
+            throw IllegalArgumentException(msg)
         }
         if (resolved.classNames.isEmpty()) {
-            throw IllegalArgumentException("La extensión ${resolved.packageName} no declara tachiyomi.extension.class en su manifiesto.")
+            val msg = "La extensión ${resolved.packageName} no declara tachiyomi.extension.class en su manifiesto."
+            Log.e(TAG, "❌ $msg")
+            throw IllegalArgumentException(msg)
         }
 
         val cached = sourcesByPackage[resolved.packageName]
         if (!cached.isNullOrEmpty() && cached.first().apkPath == resolved.apkPath) {
-            return buildLoadResultJson(resolved, cached)
+            val elapsed = System.currentTimeMillis() - startedAt
+            Log.d(TAG, "✅ Extension already loaded (cache): ${resolved.packageName} (${cached.size} sources, ${elapsed}ms)")
+            return buildLoadResultJson(resolved, cached, elapsed, cached = true)
         }
 
         val apkFile = File(resolved.apkPath)
         if (!apkFile.exists()) {
-            throw IllegalStateException("El archivo APK no existe en disco: ${resolved.apkPath}")
+            val msg = "El archivo APK no existe en disco: ${resolved.apkPath}"
+            Log.e(TAG, "❌ $msg")
+            throw IllegalStateException(msg)
         }
+
+        Log.d(TAG, "Loading extension: ${resolved.packageName} from ${resolved.apkPath} (classes=${resolved.classNames.joinToString(",")})")
 
         val safeDirName = resolved.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val optimizedDir = File(context.codeCacheDir, "tachiyomi_odex/$safeDirName").apply {
@@ -148,6 +223,7 @@ object TachiyomiRuntimeBridge {
 
         for (rawCls in resolved.classNames) {
             try {
+                Log.d(TAG, "Instantiating extension class: $rawCls")
                 val clazz = Class.forName(rawCls, false, dexClassLoader)
                 val ctor = clazz.getDeclaredConstructor().apply { isAccessible = true }
                 val instance = ctor.newInstance()
@@ -155,6 +231,7 @@ object TachiyomiRuntimeBridge {
                     is SourceFactory -> instance.createSources()
                     is Source -> listOf(instance)
                     else -> {
+                        Log.e(TAG, "❌ Not a Tachiyomi Source: $rawCls (${instance?.javaClass?.name})")
                         classErrors.add("$rawCls no implementa Source ni SourceFactory")
                         emptyList()
                     }
@@ -169,21 +246,26 @@ object TachiyomiRuntimeBridge {
                     )
                     loadedEntries.add(entry)
                     sourcesById[src.id.toString()] = entry
+                    Log.d(TAG, "✅ Extension loaded: ${src.name} (id=${src.id}, lang=${src.lang}, pkg=${resolved.packageName})")
                 }
             } catch (t: Throwable) {
                 val rootMsg = rootCauseMessage(t)
-                Log.e(TAG, "Error loading extension class $rawCls: $rootMsg", t)
+                Log.e(TAG, "❌ Error loading extension class $rawCls: $rootMsg", t)
                 classErrors.add("$rawCls: $rootMsg")
             }
         }
 
         if (loadedEntries.isEmpty()) {
             val reason = if (classErrors.isNotEmpty()) classErrors.joinToString("; ") else "Sin fuentes válidas"
-            throw IllegalStateException("No se pudo cargar la extensión ${resolved.packageName}: $reason")
+            val msg = "No se pudo cargar la extensión ${resolved.packageName}: $reason"
+            Log.e(TAG, "❌ $msg")
+            throw IllegalStateException(msg)
         }
 
         sourcesByPackage[resolved.packageName] = loadedEntries
-        return buildLoadResultJson(resolved, loadedEntries)
+        val elapsed = System.currentTimeMillis() - startedAt
+        Log.d(TAG, "✅ Extension ready: ${resolved.packageName} -> ${loadedEntries.size} source(s) in ${elapsed}ms")
+        return buildLoadResultJson(resolved, loadedEntries, elapsed, cached = false)
     }
 
     fun listLoadedExtensions(): JSONObject {
@@ -193,11 +275,20 @@ object TachiyomiRuntimeBridge {
         }
         return JSONObject().apply {
             put("sources", arr)
+            put("loadedPackagesCount", sourcesByPackage.size)
+            put("loadedSourcesCount", sourcesById.size)
         }
     }
 
-    fun getSourceHeaders(sourceId: String): JSONObject {
-        val entry = requireLoadedSource(sourceId)
+    @JvmOverloads
+    fun getSourceHeaders(
+        sourceId: String,
+        context: Context? = null,
+        packageName: String? = null,
+        apkPath: String? = null,
+        className: String? = null,
+    ): JSONObject {
+        val entry = resolveOrLoadSource(context, sourceId, packageName, apkPath, className)
         val headersObj = JSONObject()
         val src = entry.source
         if (src is HttpSource) {
@@ -215,43 +306,96 @@ object TachiyomiRuntimeBridge {
         }
         return JSONObject().apply {
             put("sourceId", entry.source.id.toString())
+            put("sourceName", entry.source.name)
             put("baseUrl", (entry.source as? HttpSource)?.baseUrl ?: "")
             put("headers", headersObj)
+            put("runtime", "native")
         }
     }
 
-    fun search(sourceId: String, query: String, page: Int): JSONObject {
-        val entry = requireLoadedSource(sourceId)
+    @JvmOverloads
+    fun search(
+        sourceId: String,
+        query: String,
+        page: Int,
+        context: Context? = null,
+        packageName: String? = null,
+        apkPath: String? = null,
+        className: String? = null,
+    ): JSONObject {
+        val startedAt = System.currentTimeMillis()
+        val entry = resolveOrLoadSource(context, sourceId, packageName, apkPath, className)
         val cat = entry.source as? CatalogueSource
             ?: throw IllegalStateException("La fuente ${entry.source.name} no soporta búsqueda de catálogo.")
-        val result: MangasPage = executeBlocking(entry.source) {
-            cat.getSearchManga(page.coerceAtLeast(1), query, cat.getFilterList())
+        Log.d(TAG, "🔍 Searching with NATIVE runtime: ${entry.source.name} (id=${entry.source.id}, pkg=${entry.packageName}) query='$query' page=$page")
+        return try {
+            val result: MangasPage = executeBlocking(entry.source) {
+                cat.getSearchManga(page.coerceAtLeast(1), query, cat.getFilterList())
+            }
+            val elapsed = System.currentTimeMillis() - startedAt
+            Log.d(TAG, "✅ Found ${result.mangas.size} results in ${entry.source.name} (${elapsed}ms)")
+            serializeMangasPage(entry, result, elapsed)
+        } catch (t: Throwable) {
+            val elapsed = System.currentTimeMillis() - startedAt
+            Log.e(TAG, "❌ Search failed in ${entry.source.name} (${elapsed}ms): ${t.message}", t)
+            throw t
         }
-        return serializeMangasPage(entry, result)
     }
 
-    fun getPopularManga(sourceId: String, page: Int): JSONObject {
-        val entry = requireLoadedSource(sourceId)
+    @JvmOverloads
+    fun getPopularManga(
+        sourceId: String,
+        page: Int,
+        context: Context? = null,
+        packageName: String? = null,
+        apkPath: String? = null,
+        className: String? = null,
+    ): JSONObject {
+        val startedAt = System.currentTimeMillis()
+        val entry = resolveOrLoadSource(context, sourceId, packageName, apkPath, className)
         val cat = entry.source as? CatalogueSource
             ?: throw IllegalStateException("La fuente ${entry.source.name} no soporta populares.")
         val result: MangasPage = executeBlocking(entry.source) {
             cat.getPopularManga(page.coerceAtLeast(1))
         }
-        return serializeMangasPage(entry, result)
+        val elapsed = System.currentTimeMillis() - startedAt
+        Log.d(TAG, "✅ Popular fetched from ${entry.source.name}: ${result.mangas.size} items (${elapsed}ms)")
+        return serializeMangasPage(entry, result, elapsed)
     }
 
-    fun getLatestUpdates(sourceId: String, page: Int): JSONObject {
-        val entry = requireLoadedSource(sourceId)
+    @JvmOverloads
+    fun getLatestUpdates(
+        sourceId: String,
+        page: Int,
+        context: Context? = null,
+        packageName: String? = null,
+        apkPath: String? = null,
+        className: String? = null,
+    ): JSONObject {
+        val startedAt = System.currentTimeMillis()
+        val entry = resolveOrLoadSource(context, sourceId, packageName, apkPath, className)
         val cat = entry.source as? CatalogueSource
             ?: throw IllegalStateException("La fuente ${entry.source.name} no soporta últimos capítulos.")
         val result: MangasPage = executeBlocking(entry.source) {
             cat.getLatestUpdates(page.coerceAtLeast(1))
         }
-        return serializeMangasPage(entry, result)
+        val elapsed = System.currentTimeMillis() - startedAt
+        Log.d(TAG, "✅ Latest fetched from ${entry.source.name}: ${result.mangas.size} items (${elapsed}ms)")
+        return serializeMangasPage(entry, result, elapsed)
     }
 
-    fun getMangaDetails(sourceId: String, mangaUrl: String, title: String?): JSONObject {
-        val entry = requireLoadedSource(sourceId)
+    @JvmOverloads
+    fun getMangaDetails(
+        sourceId: String,
+        mangaUrl: String,
+        title: String?,
+        context: Context? = null,
+        packageName: String? = null,
+        apkPath: String? = null,
+        className: String? = null,
+    ): JSONObject {
+        val startedAt = System.currentTimeMillis()
+        val entry = resolveOrLoadSource(context, sourceId, packageName, apkPath, className)
         val manga = SManga.create().apply {
             this.url = normalizeExtensionRelativeUrl(entry.source, mangaUrl)
             this.title = title?.trim().orEmpty()
@@ -264,36 +408,80 @@ object TachiyomiRuntimeBridge {
         } else if (runCatching { details.url }.getOrNull().isNullOrBlank()) {
             details.url = manga.url
         }
-        return serializeManga(entry, details)
+        val elapsed = System.currentTimeMillis() - startedAt
+        Log.d(TAG, "✅ Manga details fetched from ${entry.source.name} (${elapsed}ms)")
+        return serializeManga(entry, details).apply {
+            put("durationMs", elapsed)
+            put("runtime", "native")
+        }
     }
 
-    fun getChapters(sourceId: String, mangaUrl: String, title: String?): JSONObject {
-        val entry = requireLoadedSource(sourceId)
+    @JvmOverloads
+    fun getChapters(
+        sourceId: String,
+        mangaUrl: String,
+        title: String?,
+        context: Context? = null,
+        packageName: String? = null,
+        apkPath: String? = null,
+        className: String? = null,
+    ): JSONObject {
+        val startedAt = System.currentTimeMillis()
+        val entry = resolveOrLoadSource(context, sourceId, packageName, apkPath, className)
         val manga = SManga.create().apply {
             this.url = normalizeExtensionRelativeUrl(entry.source, mangaUrl)
             this.title = title?.trim().orEmpty()
         }
-        val chapters = executeBlocking(entry.source) {
-            entry.source.getChapterList(manga)
-        }
-        val arr = JSONArray()
-        for (ch in chapters) {
-            arr.put(serializeChapter(entry, ch))
-        }
-        return JSONObject().apply {
-            put("sourceId", entry.source.id.toString())
-            put("chapters", arr)
+        Log.d(TAG, "🔍 Fetching chapters with NATIVE runtime: ${entry.source.name} url='${manga.url}'")
+        return try {
+            val chapters = executeBlocking(entry.source) {
+                entry.source.getChapterList(manga)
+            }
+            val arr = JSONArray()
+            for (ch in chapters) {
+                arr.put(serializeChapter(entry, ch))
+            }
+            val elapsed = System.currentTimeMillis() - startedAt
+            Log.d(TAG, "✅ Found ${chapters.size} chapters in ${entry.source.name} (${elapsed}ms)")
+            JSONObject().apply {
+                put("sourceId", entry.source.id.toString())
+                put("sourceName", entry.source.name)
+                put("chapters", arr)
+                put("durationMs", elapsed)
+                put("runtime", "native")
+            }
+        } catch (t: Throwable) {
+            val elapsed = System.currentTimeMillis() - startedAt
+            Log.e(TAG, "❌ Chapter fetch failed in ${entry.source.name} (${elapsed}ms): ${t.message}", t)
+            throw t
         }
     }
 
-    fun getPages(sourceId: String, chapterUrl: String, chapterName: String?): JSONObject {
-        val entry = requireLoadedSource(sourceId)
+    @JvmOverloads
+    fun getPages(
+        sourceId: String,
+        chapterUrl: String,
+        chapterName: String?,
+        context: Context? = null,
+        packageName: String? = null,
+        apkPath: String? = null,
+        className: String? = null,
+    ): JSONObject {
+        val startedAt = System.currentTimeMillis()
+        val entry = resolveOrLoadSource(context, sourceId, packageName, apkPath, className)
         val chapter = SChapter.create().apply {
             this.url = normalizeExtensionRelativeUrl(entry.source, chapterUrl)
             this.name = chapterName?.trim().orEmpty()
         }
-        val pages = executeBlocking(entry.source) {
-            entry.source.getPageList(chapter)
+        Log.d(TAG, "🔍 Fetching pages with NATIVE runtime: ${entry.source.name} chapter='${chapter.url}'")
+        val pages = try {
+            executeBlocking(entry.source) {
+                entry.source.getPageList(chapter)
+            }
+        } catch (t: Throwable) {
+            val elapsed = System.currentTimeMillis() - startedAt
+            Log.e(TAG, "❌ Page fetch failed in ${entry.source.name} (${elapsed}ms): ${t.message}", t)
+            throw t
         }
 
         val httpSource = entry.source as? HttpSource
@@ -344,11 +532,16 @@ object TachiyomiRuntimeBridge {
             }
         }
 
+        val elapsed = System.currentTimeMillis() - startedAt
+        Log.d(TAG, "✅ Found ${pagesArr.length()} pages in ${entry.source.name} (${elapsed}ms)")
         return JSONObject().apply {
             put("sourceId", entry.source.id.toString())
+            put("sourceName", entry.source.name)
             put("baseUrl", httpSource?.baseUrl ?: "")
             put("headers", headersObj)
             put("pages", pagesArr)
+            put("durationMs", elapsed)
+            put("runtime", "native")
         }
     }
 
@@ -392,10 +585,39 @@ object TachiyomiRuntimeBridge {
         return root.message?.takeIf { it.isNotBlank() } ?: root::class.java.simpleName
     }
 
-    private fun requireLoadedSource(sourceId: String): LoadedSourceEntry {
-        val key = sourceId.trim()
-        return sourcesById[key]
-            ?: throw IllegalStateException("Extensión no cargada en runtime (sourceId=$key). Llama loadExtension primero.")
+    private fun resolveOrLoadSource(
+        context: Context?,
+        sourceId: String?,
+        packageName: String?,
+        apkPath: String?,
+        className: String?,
+    ): LoadedSourceEntry {
+        val key = sourceId?.trim().orEmpty()
+        if (key.isNotEmpty()) {
+            sourcesById[key]?.let { return it }
+        }
+
+        val pkgTrim = packageName?.trim().orEmpty()
+        val apkTrim = apkPath?.trim().orEmpty()
+        if (pkgTrim.isNotEmpty()) {
+            sourcesByPackage[pkgTrim]?.let { pkgEntries ->
+                val exact = pkgEntries.firstOrNull { it.source.id.toString() == key }
+                if (exact != null) return exact
+                if (pkgEntries.isNotEmpty()) return pkgEntries.first()
+            }
+        }
+
+        if (context != null && (pkgTrim.isNotEmpty() || apkTrim.isNotEmpty())) {
+            loadExtension(context, pkgTrim.ifEmpty { null }, apkTrim.ifEmpty { null }, className)
+            if (key.isNotEmpty()) {
+                sourcesById[key]?.let { return it }
+            }
+            if (pkgTrim.isNotEmpty()) {
+                sourcesByPackage[pkgTrim]?.firstOrNull()?.let { return it }
+            }
+        }
+
+        throw IllegalStateException("Extensión no cargada en runtime (sourceId=$key, pkg=$pkgTrim). Llama loadExtension primero.")
     }
 
     private fun normalizeExtensionRelativeUrl(source: Source, rawUrl: String): String {
@@ -459,6 +681,8 @@ object TachiyomiRuntimeBridge {
     private fun buildLoadResultJson(
         resolved: ResolvedApkMetadata,
         entries: List<LoadedSourceEntry>,
+        durationMs: Long,
+        cached: Boolean,
     ): JSONObject {
         val arr = JSONArray()
         for (entry in entries) {
@@ -466,22 +690,31 @@ object TachiyomiRuntimeBridge {
         }
         val first = entries.first()
         return JSONObject().apply {
+            put("loaded", true)
+            put("cached", cached)
+            put("durationMs", durationMs)
+            put("runtime", "native")
             put("packageName", resolved.packageName)
             put("apkPath", resolved.apkPath)
-            put("sourceClassName", resolved.classNames.firstOrNull() ?: "")
+            put("sourceClassName", resolved.classNames.joinToString(";"))
+            put("className", first.className)
+            put("sourceName", first.source.name)
             put("primarySourceId", first.source.id.toString())
             put("sources", arr)
         }
     }
 
-    private fun serializeMangasPage(entry: LoadedSourceEntry, page: MangasPage): JSONObject {
+    private fun serializeMangasPage(entry: LoadedSourceEntry, page: MangasPage, durationMs: Long): JSONObject {
         val arr = JSONArray()
         for (manga in page.mangas) {
             arr.put(serializeManga(entry, manga))
         }
         return JSONObject().apply {
             put("sourceId", entry.source.id.toString())
+            put("sourceName", entry.source.name)
             put("hasNextPage", page.hasNextPage)
+            put("durationMs", durationMs)
+            put("runtime", "native")
             put("mangas", arr)
         }
     }
@@ -579,7 +812,13 @@ object TachiyomiRuntimeBridge {
         val resolvedApk = apkTrim.ifEmpty { appInfo?.sourceDir.orEmpty() }
         val nativeLibDir = appInfo?.nativeLibraryDir
         val rawMetaClass = appInfo?.metaData?.getString("tachiyomi.extension.class")?.trim().orEmpty()
-        val rawClassInput = requestedClassName?.trim().orEmpty().ifEmpty { rawMetaClass }
+        val reqClassTrim = requestedClassName?.trim().orEmpty()
+        // If manifest declares multiple semicolon-separated classes and caller only passed one legacy class, preserve all manifest classes.
+        val rawClassInput = if (rawMetaClass.contains(';') && !reqClassTrim.contains(';')) {
+            rawMetaClass
+        } else {
+            reqClassTrim.ifEmpty { rawMetaClass }
+        }
 
         val classNames = rawClassInput
             .split(';')
@@ -592,6 +831,7 @@ object TachiyomiRuntimeBridge {
                     cls
                 }
             }
+            .distinct()
 
         val appName = runCatching {
             appInfo?.loadLabel(pm)?.toString()?.trim()

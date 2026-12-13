@@ -8,9 +8,12 @@ import type { CatalogSourceItem } from '../types';
 import {
   inspectExtensionApk,
   isNativeExtensionRuntimeAvailable,
+  listLoadedNativeExtensions,
   loadExtensionApk,
   pickBestLoadedSource,
+  verifyNativeRuntime,
   type NativeRuntimeSourceInfo,
+  type NativeVerifyRuntimeResult,
 } from './extension-runtime';
 
 export interface ResolvedNativeExtension {
@@ -23,11 +26,103 @@ export interface ResolvedNativeExtension {
   versionName: string;
 }
 
+const SLUG_ALIASES: Record<string, string[]> = {
+  zonatmo: ['tmofans', 'tumangaonline', 'lectortmo', 'zonatmo'],
+  tmofans: ['zonatmo', 'tumangaonline', 'lectortmo'],
+  olympus: ['olympusscanlation', 'olympusbiblioteca', 'olympus'],
+  lectortmo: ['tmofans', 'tumangaonline', 'zonatmo'],
+  mangasin: ['mangasin', 'mangas'],
+  mangain: ['mangain', 'mangaindo'],
+  tmohentai: ['tmohentai', 'tmoh'],
+};
+
 function normalizeNameKey(raw: string): string {
   return raw
     .toLowerCase()
     .replace(/^(?:tachiyomi|mihon|keiyoushi|aniyomi)\s*:\s*/i, '')
     .replace(/[^a-z0-9]/g, '');
+}
+
+function extractHostSlug(rawUrl?: string): string {
+  if (!rawUrl) return '';
+  try {
+    const host = new URL(rawUrl).hostname.replace(/^www\./, '').toLowerCase();
+    return host.split('.')[0] || host;
+  } catch {
+    return '';
+  }
+}
+
+function getCandidateSlugs(hint: {
+  sourceId?: string;
+  sourceName?: string;
+  pkg?: string;
+  baseUrl?: string;
+}): string[] {
+  const out = new Set<string>();
+  const addWithAliases = (raw?: string) => {
+    const k = normalizeNameKey(raw || '');
+    if (!k) return;
+    out.add(k);
+    const aliases = SLUG_ALIASES[k];
+    if (aliases) {
+      for (const a of aliases) out.add(a);
+    }
+  };
+  addWithAliases(hint.sourceId);
+  addWithAliases(hint.sourceName);
+  const pkgTail = (hint.pkg || '').split('.').pop();
+  addWithAliases(pkgTail);
+  addWithAliases(extractHostSlug(hint.baseUrl));
+  return Array.from(out);
+}
+
+function matchInstalledExtensionByHint(
+  installed: NativeDetectedExtension[],
+  hint: {
+    sourceId?: string;
+    pkg?: string;
+    sourceName?: string;
+    lang?: string;
+    baseUrl?: string;
+  },
+): NativeDetectedExtension | undefined {
+  if (installed.length === 0) return undefined;
+
+  const pkgHint = (hint.pkg || '').trim().toLowerCase();
+  const idHint = (hint.sourceId || '').trim().toLowerCase();
+  const langHint = (hint.lang || '').trim().toLowerCase();
+
+  if (pkgHint) {
+    const directPkg = installed.find((ext) => ext.packageName.toLowerCase() === pkgHint);
+    if (directPkg) return directPkg;
+  }
+  if (idHint && idHint.includes('.')) {
+    const idPkg = installed.find((ext) => ext.packageName.toLowerCase() === idHint);
+    if (idPkg) return idPkg;
+  }
+
+  const candidateSlugs = getCandidateSlugs(hint);
+  if (candidateSlugs.length === 0) return undefined;
+
+  const candidates = installed.filter((ext) => {
+    const appKey = normalizeNameKey(cleanExtensionAppLabel(ext.appName, ext.sourceName));
+    const srcKey = normalizeNameKey(ext.sourceName);
+    const pkgTailKey = normalizeNameKey(ext.packageName.split('.').pop() || '');
+    return candidateSlugs.some(
+      (slug) => appKey === slug || srcKey === slug || pkgTailKey === slug,
+    );
+  });
+
+  if (candidates.length === 0) return undefined;
+  if (candidates.length === 1) return candidates[0];
+
+  return (
+    candidates.find((c) => c.sourceLang.toLowerCase() === langHint) ||
+    candidates.find((c) => langHint === 'es' && c.sourceLang.toLowerCase().startsWith('es')) ||
+    candidates.find((c) => c.sourceLang.toLowerCase() === 'all') ||
+    candidates[0]
+  );
 }
 
 export async function discoverSourceClass(params: {
@@ -81,46 +176,42 @@ export async function resolveInstalledNativeExtension(hint: {
   const installed = await getNativeInstalledExtensions(false);
   if (installed.length === 0) return null;
 
-  const pkgHint = (hint.pkg || '').trim().toLowerCase();
-  const idHint = (hint.sourceId || '').trim().toLowerCase();
-  const nameHintKey = normalizeNameKey(hint.sourceName || idHint);
-  const langHint = (hint.lang || '').trim().toLowerCase();
-
-  let matched: NativeDetectedExtension | undefined;
-
-  if (pkgHint) {
-    matched = installed.find((ext) => ext.packageName.toLowerCase() === pkgHint);
+  const matched = matchInstalledExtensionByHint(installed, hint);
+  if (matched) {
+    return {
+      packageName: matched.packageName,
+      apkPath: hint.apkPath || matched.apkPath,
+      sourceClassName: hint.sourceClassName || matched.sourceClassName,
+      nativeSourceId: hint.nativeSourceId,
+      appName: cleanExtensionAppLabel(matched.appName, matched.sourceName),
+      lang: matched.sourceLang,
+      versionName: matched.versionName,
+    };
   }
-  if (!matched && idHint && idHint.includes('.')) {
-    matched = installed.find((ext) => ext.packageName.toLowerCase() === idHint);
-  }
-  if (!matched && nameHintKey) {
-    const candidates = installed.filter((ext) => {
-      const appKey = normalizeNameKey(cleanExtensionAppLabel(ext.appName, ext.sourceName));
-      const srcKey = normalizeNameKey(ext.sourceName);
-      return appKey === nameHintKey || srcKey === nameHintKey;
-    });
-    if (candidates.length === 1) {
-      matched = candidates[0];
-    } else if (candidates.length > 1) {
-      matched =
-        candidates.find((c) => c.sourceLang.toLowerCase() === langHint) ||
-        candidates.find((c) => c.sourceLang.toLowerCase() === 'all') ||
-        candidates[0];
+
+  // Secondary check against already-loaded sources in DexClassLoader by host/name
+  if (hint.baseUrl) {
+    const targetHost = extractHostSlug(hint.baseUrl);
+    if (targetHost) {
+      const loadedSources = await listLoadedNativeExtensions().catch(() => []);
+      const hostMatch = loadedSources.find(
+        (s) => extractHostSlug(s.baseUrl) === targetHost,
+      );
+      if (hostMatch) {
+        return {
+          packageName: hostMatch.packageName,
+          apkPath: hostMatch.apkPath,
+          sourceClassName: hostMatch.className,
+          nativeSourceId: hostMatch.sourceId,
+          appName: hostMatch.name,
+          lang: hostMatch.lang,
+          versionName: '',
+        };
+      }
     }
   }
 
-  if (!matched) return null;
-
-  return {
-    packageName: matched.packageName,
-    apkPath: hint.apkPath || matched.apkPath,
-    sourceClassName: hint.sourceClassName || matched.sourceClassName,
-    nativeSourceId: hint.nativeSourceId,
-    appName: cleanExtensionAppLabel(matched.appName, matched.sourceName),
-    lang: matched.sourceLang,
-    versionName: matched.versionName,
-  };
+  return null;
 }
 
 export async function ensureNativeRuntimeSourceLoaded(hint: {
@@ -139,7 +230,14 @@ export async function ensureNativeRuntimeSourceLoaded(hint: {
   if (!isNativeExtensionRuntimeAvailable()) return null;
 
   const resolved = await resolveInstalledNativeExtension(hint);
-  if (!resolved) return null;
+  if (!resolved) {
+    console.log('[Native] No installed APK found for source:', {
+      sourceId: hint.sourceId,
+      sourceName: hint.sourceName,
+      pkg: hint.pkg,
+    });
+    return null;
+  }
 
   const loadRes = await loadExtensionApk({
     packageName: resolved.packageName,
@@ -157,6 +255,58 @@ export async function ensureNativeRuntimeSourceLoaded(hint: {
 
   if (!bestSource) return null;
   return { resolved, source: bestSource };
+}
+
+export async function preloadAllInstalledNativeExtensions(
+  forceReload = false,
+): Promise<{
+  verify: NativeVerifyRuntimeResult;
+  totalApks: number;
+  loadedPackages: number;
+  loadedSources: number;
+  failedPackages: Array<{ packageName: string; appName: string; error: string }>;
+  durationMs: number;
+}> {
+  const started = Date.now();
+  const verify = await verifyNativeRuntime();
+  const installed = await getNativeInstalledExtensions(true);
+
+  let loadedPackages = 0;
+  let loadedSources = 0;
+  const failedPackages: Array<{ packageName: string; appName: string; error: string }> = [];
+
+  for (const ext of installed) {
+    try {
+      const res = await loadExtensionApk({
+        packageName: ext.packageName,
+        apkPath: ext.apkPath,
+        className: ext.sourceClassName,
+        forceReload,
+      });
+      loadedPackages += 1;
+      loadedSources += res.sources.length;
+    } catch (err) {
+      failedPackages.push({
+        packageName: ext.packageName,
+        appName: cleanExtensionAppLabel(ext.appName, ext.sourceName),
+        error: err instanceof Error ? err.message : String(err || 'Error desconocido'),
+      });
+    }
+  }
+
+  const durationMs = Date.now() - started;
+  console.log(
+    `[Native] Verification summary: ${loadedPackages}/${installed.length} APKs loaded (${loadedSources} sources), ${failedPackages.length} failed in ${durationMs}ms`,
+  );
+
+  return {
+    verify,
+    totalApks: installed.length,
+    loadedPackages,
+    loadedSources,
+    failedPackages,
+    durationMs,
+  };
 }
 
 export async function enrichSourcesWithNativeApkMetadata(
@@ -181,33 +331,15 @@ export async function enrichSourcesWithNativeApkMetadata(
     };
   }
 
-  const byPkg = new Map<string, NativeDetectedExtension>();
-  const byName = new Map<string, NativeDetectedExtension[]>();
-
-  for (const ext of installed) {
-    byPkg.set(ext.packageName.toLowerCase(), ext);
-    const key = normalizeNameKey(cleanExtensionAppLabel(ext.appName, ext.sourceName));
-    if (key) {
-      const list = byName.get(key) ?? [];
-      list.push(ext);
-      byName.set(key, list);
-    }
-  }
-
   let changed = false;
   const next = sources.map((src) => {
-    const pkgKey = (src.pkg || '').toLowerCase();
-    let match = pkgKey ? byPkg.get(pkgKey) : undefined;
-    if (!match) {
-      const nameCandidates = byName.get(normalizeNameKey(src.name || src.id));
-      if (nameCandidates && nameCandidates.length > 0) {
-        const srcLang = (src.lang || '').toLowerCase();
-        match =
-          nameCandidates.find((c) => c.sourceLang.toLowerCase() === srcLang) ||
-          nameCandidates.find((c) => c.sourceLang.toLowerCase() === 'all') ||
-          nameCandidates[0];
-      }
-    }
+    const match = matchInstalledExtensionByHint(installed, {
+      sourceId: src.id,
+      pkg: src.pkg,
+      sourceName: src.name,
+      lang: src.lang,
+      baseUrl: src.baseUrl,
+    });
 
     if (!match) {
       if (src.hasNativeApk) {
@@ -217,7 +349,7 @@ export async function enrichSourcesWithNativeApkMetadata(
       return src;
     }
 
-    const nextPkg = src.pkg || match.packageName;
+    const nextPkg = match.packageName || src.pkg;
     const nextApkPath = match.apkPath || src.apkPath;
     const nextClass = match.sourceClassName || src.sourceClassName;
     const nextVersion = match.versionName || src.version;

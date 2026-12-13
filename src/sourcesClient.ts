@@ -38,6 +38,7 @@ import {
   isNativeExtensionRuntimeAvailable,
   isNativeRuntimeCloudflareError,
   isNativeRuntimeDnsError,
+  markNativeRuntimeFailed,
   searchInNativeExtension,
 } from './services/extension-runtime';
 import { scrapeLocally, shouldPreferLocalWebView } from './services/local-scraper';
@@ -2146,6 +2147,7 @@ export async function searchSourceDirect(params: {
   requiresHeaders?: boolean;
   error?: string;
   runtime?: 'native' | 'js' | 'server';
+  nativeError?: string;
 }> {
   if (params.signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
@@ -2192,7 +2194,11 @@ export async function searchSourceDirect(params: {
     requiresHeaders?: boolean;
     error?: string;
     runtime?: 'native' | 'js' | 'server';
+    nativeError?: string;
   };
+
+  const searchStartedAt = Date.now();
+  let capturedNativeError: string | undefined;
 
   if (isNativeExtensionRuntimeAvailable()) {
     try {
@@ -2208,6 +2214,12 @@ export async function searchSourceDirect(params: {
       });
 
       if (loaded) {
+        console.log('[Extension] Search method: NATIVE (DexClassLoader)', {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          packageName: loaded.resolved.packageName,
+          nativeSourceId: loaded.source.sourceId,
+        });
         const nativeBase = loaded.source.baseUrl || ctx.baseUrl;
         const testedNative: string[] = [];
         for (const candidateQ of orderedBatch.slice(0, 4)) {
@@ -2215,7 +2227,16 @@ export async function searchSourceDirect(params: {
             throw new DOMException('Aborted', 'AbortError');
           }
           testedNative.push(candidateQ);
-          const pageRes = await searchInNativeExtension(loaded.source.sourceId, candidateQ, 1);
+          const pageRes = await searchInNativeExtension(
+            loaded.source.sourceId,
+            candidateQ,
+            1,
+            {
+              packageName: loaded.resolved.packageName,
+              apkPath: loaded.resolved.apkPath,
+              className: loaded.resolved.sourceClassName,
+            },
+          );
           const mappedResults: SourceMangaResult[] = (pageRes.mangas ?? [])
             .filter((m) => Boolean(m?.title && (m.fullUrl || m.url)))
             .map((m) => {
@@ -2233,6 +2254,9 @@ export async function searchSourceDirect(params: {
             });
 
           if (mappedResults.length > 0) {
+            console.log(
+              `[Extension] Response time: ${Date.now() - searchStartedAt} ms (NATIVE) -> ${ctx.name} (${mappedResults.length} results)`,
+            );
             return {
               sourceId: ctx.sourceId,
               sourceName: ctx.name,
@@ -2247,6 +2271,9 @@ export async function searchSourceDirect(params: {
           }
         }
 
+        console.log(
+          `[Extension] Response time: ${Date.now() - searchStartedAt} ms (NATIVE) -> ${ctx.name} (0 results)`,
+        );
         return {
           sourceId: ctx.sourceId,
           sourceName: ctx.name,
@@ -2258,9 +2285,20 @@ export async function searchSourceDirect(params: {
           runtime: 'native',
         };
       }
+      console.log('[Extension] Search method: JS SCRAPER (No APK installed)', {
+        sourceId: ctx.sourceId,
+        sourceName: ctx.name,
+        pkg: params.pkg,
+      });
     } catch (nativeErr) {
       if (isAbortError(nativeErr)) throw nativeErr;
+      const nativeMsg =
+        nativeErr instanceof Error
+          ? nativeErr.message
+          : String(nativeErr || `Error ejecutando APK nativo de ${ctx.name}`);
+
       if (isNativeRuntimeCloudflareError(nativeErr)) {
+        console.warn(`[Extension] Response time: ${Date.now() - searchStartedAt} ms (NATIVE Cloudflare 403) -> ${ctx.name}: ${nativeMsg}`);
         return {
           sourceId: ctx.sourceId,
           sourceName: ctx.name,
@@ -2270,14 +2308,12 @@ export async function searchSourceDirect(params: {
           results: [],
           testedQueries: orderedBatch.slice(0, 1),
           requiresHeaders: true,
-          error:
-            nativeErr instanceof Error
-              ? nativeErr.message
-              : `Bloqueo Cloudflare al ejecutar la extensión ${ctx.name}.`,
+          error: nativeMsg,
           runtime: 'native',
         };
       }
       if (isNativeRuntimeDnsError(nativeErr)) {
+        console.warn(`[Extension] Response time: ${Date.now() - searchStartedAt} ms (NATIVE DNS error) -> ${ctx.name}: ${nativeMsg}`);
         return {
           sourceId: ctx.sourceId,
           sourceName: ctx.name,
@@ -2286,15 +2322,24 @@ export async function searchSourceDirect(params: {
           status: 'dns',
           results: [],
           testedQueries: orderedBatch.slice(0, 1),
-          error:
-            nativeErr instanceof Error
-              ? nativeErr.message
-              : `Error DNS conectando con ${ctx.name}.`,
+          error: nativeMsg,
           runtime: 'native',
         };
       }
-      // Unexpected APK runtime load/parse error -> fall through seamlessly to JS scraper
+
+      capturedNativeError = nativeMsg;
+      markNativeRuntimeFailed(params.pkg || ctx.sourceId, nativeMsg, params.pkg, ctx.name);
+      console.warn(
+        `[Native] ❌ Runtime failed for ${ctx.name} (${params.pkg || ctx.sourceId}), falling back to JS scraper:`,
+        nativeMsg,
+        nativeErr,
+      );
     }
+  } else {
+    console.log('[Extension] Search method: JS SCRAPER (Web/Non-native host)', {
+      sourceId: ctx.sourceId,
+      sourceName: ctx.name,
+    });
   }
 
   const runSearchLoop = async (): Promise<SearchOut> => {
@@ -2319,6 +2364,9 @@ export async function searchSourceDirect(params: {
         orderedBatch,
       );
       if (outcome.status === 'ok' && outcome.results.length > 0) {
+        console.log(
+          `[Extension] Response time: ${Date.now() - searchStartedAt} ms (JS SCRAPER) -> ${ctx.name} (${outcome.results.length} results)`,
+        );
         return {
           sourceId: ctx.sourceId,
           sourceName: ctx.name,
@@ -2329,6 +2377,7 @@ export async function searchSourceDirect(params: {
           matchedQuery: candidateQ,
           testedQueries,
           runtime: 'js',
+          nativeError: capturedNativeError,
         };
       }
       if (!bestFailure || bestFailure.status === 'empty') {
@@ -2345,6 +2394,9 @@ export async function searchSourceDirect(params: {
       }
     }
 
+    console.log(
+      `[Extension] Response time: ${Date.now() - searchStartedAt} ms (JS SCRAPER) -> ${ctx.name} (${bestFailure?.status ?? 'empty'})`,
+    );
     return {
       sourceId: ctx.sourceId,
       sourceName: ctx.name,
@@ -2356,11 +2408,13 @@ export async function searchSourceDirect(params: {
       requiresHeaders: bestFailure?.requiresHeaders,
       error: bestFailure?.error,
       runtime: 'js',
+      nativeError: capturedNativeError,
     };
   };
 
   return withHardTimeout<SearchOut>(runSearchLoop(), 65000, () => {
     const errMsg = `Tiempo de espera agotado al consultar ${ctx.name}. Puedes reintentar.`;
+    console.warn(`[Extension] Response time: ${Date.now() - searchStartedAt} ms (JS TIMEOUT) -> ${ctx.name}`);
     logSourceError({
       sourceId: ctx.sourceId,
       host: ctx.baseUrl,
@@ -2377,6 +2431,8 @@ export async function searchSourceDirect(params: {
       results: [],
       testedQueries: orderedBatch,
       error: errMsg,
+      runtime: 'js',
+      nativeError: capturedNativeError,
     };
   });
 }
@@ -2395,8 +2451,15 @@ export async function globalSearchSourcesDirect(params: {
     return { query: cleanQuery, testedQueries: titleBatch, groups: [], totalResults: 0 };
   }
 
-  const ordered = [...params.sources].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
-  const poolSize = Math.min(4, Math.max(1, params.concurrency ?? 4), ordered.length);
+  const isNativeHost = isNativeExtensionRuntimeAvailable();
+  const ordered = [...params.sources].sort((a, b) => {
+    const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+    if (pinDiff !== 0) return pinDiff;
+    return Number(Boolean(b.hasNativeApk)) - Number(Boolean(a.hasNativeApk));
+  });
+  const defaultConc = isNativeHost ? 8 : 4;
+  const maxConc = isNativeHost ? 10 : 4;
+  const poolSize = Math.min(maxConc, Math.max(1, params.concurrency ?? defaultConc), ordered.length);
   const groups: GlobalSourceSearchGroup[] = new Array(ordered.length);
   let cursor = 0;
 
@@ -2441,6 +2504,7 @@ export async function globalSearchSourcesDirect(params: {
             results: [] as SourceMangaResult[],
             testedQueries: titleBatch,
             error: errMsg,
+            runtime: 'js' as const,
           };
         },
       );
@@ -2459,6 +2523,7 @@ export async function globalSearchSourcesDirect(params: {
         error: searchOut.error,
         durationMs: Date.now() - started,
         runtime: searchOut.runtime,
+        nativeError: searchOut.nativeError,
       };
     }
   }
@@ -2551,6 +2616,7 @@ export async function fetchSourceChaptersDirect(params: {
     return out;
   };
 
+  const chapStart = Date.now();
   if (isNativeExtensionRuntimeAvailable()) {
     try {
       const loaded = await ensureNativeRuntimeSourceLoaded({
@@ -2565,6 +2631,11 @@ export async function fetchSourceChaptersDirect(params: {
       });
 
       if (loaded) {
+        console.log('[Extension] Chapters method: NATIVE (DexClassLoader)', {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          packageName: loaded.resolved.packageName,
+        });
         const nativeBase = loaded.source.baseUrl || ctx.baseUrl;
         let nativeTargetUrl = params.mangaUrl;
         let matchedManga: SourceMangaResult | null = null;
@@ -2573,7 +2644,16 @@ export async function fetchSourceChaptersDirect(params: {
           const allQueries = buildTitleBatch(params.seriesTitle, params.alternativeTitles);
           const candidateMangas: SourceMangaResult[] = [];
           for (const candidateQ of allQueries.slice(0, 3)) {
-            const pageRes = await searchInNativeExtension(loaded.source.sourceId, candidateQ, 1);
+            const pageRes = await searchInNativeExtension(
+              loaded.source.sourceId,
+              candidateQ,
+              1,
+              {
+                packageName: loaded.resolved.packageName,
+                apkPath: loaded.resolved.apkPath,
+                className: loaded.resolved.sourceClassName,
+              },
+            );
             for (const m of pageRes.mangas ?? []) {
               if (!m?.title || (!m.fullUrl && !m.url)) continue;
               const abs = m.fullUrl || toAbsoluteUrl(m.url, nativeBase);
@@ -2619,6 +2699,11 @@ export async function fetchSourceChaptersDirect(params: {
           loaded.source.sourceId,
           nativeTargetUrl,
           params.seriesTitle,
+          {
+            packageName: loaded.resolved.packageName,
+            apkPath: loaded.resolved.apkPath,
+            className: loaded.resolved.sourceClassName,
+          },
         );
         const mappedChapters: ChapterInfo[] = nativeChapters
           .filter((ch) => Boolean(ch?.url || ch?.fullUrl))
@@ -2646,6 +2731,9 @@ export async function fetchSourceChaptersDirect(params: {
             };
           });
 
+        console.log(
+          `[Extension] Response time: ${Date.now() - chapStart} ms (NATIVE chapters) -> ${ctx.name} (${mappedChapters.length})`,
+        );
         return returnChapters({
           sourceId: ctx.sourceId,
           sourceName: ctx.name,
@@ -2658,6 +2746,7 @@ export async function fetchSourceChaptersDirect(params: {
               : undefined,
         });
       }
+      console.log('[Extension] Chapters method: JS SCRAPER (No APK installed)', ctx.name);
     } catch (nativeErr) {
       if (isNativeRuntimeCloudflareError(nativeErr)) {
         return {
@@ -2686,7 +2775,9 @@ export async function fetchSourceChaptersDirect(params: {
               : `Host no disponible / DNS en ${ctx.name}.`,
         };
       }
-      // Fall through cleanly to JS scraper on unexpected native APK error
+      const errMsg = nativeErr instanceof Error ? nativeErr.message : String(nativeErr || '');
+      markNativeRuntimeFailed(params.pkg || ctx.sourceId, errMsg, params.pkg, ctx.name);
+      console.warn(`[Native] ❌ Chapters failed for ${ctx.name}, falling back to JS scraper:`, errMsg, nativeErr);
     }
   }
 
@@ -3341,6 +3432,7 @@ export async function fetchReaderPagesDirect(params: {
     return result;
   };
 
+  const pagesStart = Date.now();
   if (isNativeExtensionRuntimeAvailable()) {
     try {
       const loaded = await ensureNativeRuntimeSourceLoaded({
@@ -3354,9 +3446,20 @@ export async function fetchReaderPagesDirect(params: {
         nativeSourceId: params.nativeSourceId,
       });
       if (loaded) {
+        console.log('[Extension] Pages method: NATIVE (DexClassLoader)', {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          packageName: loaded.resolved.packageName,
+        });
         const pagesRes = await getPagesFromNativeExtension(
           loaded.source.sourceId,
           params.chapterUrl,
+          undefined,
+          {
+            packageName: loaded.resolved.packageName,
+            apkPath: loaded.resolved.apkPath,
+            className: loaded.resolved.sourceClassName,
+          },
         );
         const nativeBase = pagesRes.baseUrl || loaded.source.baseUrl || ctx.baseUrl;
         const pageUrls = (pagesRes.pages ?? [])
@@ -3365,6 +3468,9 @@ export async function fetchReaderPagesDirect(params: {
           .map((u) => (u.startsWith('http') ? u : toAbsoluteUrl(u, nativeBase)));
 
         if (pageUrls.length > 0) {
+          console.log(
+            `[Extension] Response time: ${Date.now() - pagesStart} ms (NATIVE pages) -> ${ctx.name} (${pageUrls.length} pages)`,
+          );
           return storePages({
             pages: pageUrls,
             sourceId: ctx.sourceId,
@@ -3376,6 +3482,7 @@ export async function fetchReaderPagesDirect(params: {
           });
         }
       }
+      console.log('[Extension] Pages method: JS SCRAPER (No APK installed or 0 native pages)', ctx.name);
     } catch (nativeErr) {
       if (isNativeRuntimeCloudflareError(nativeErr)) {
         return {
@@ -3391,7 +3498,9 @@ export async function fetchReaderPagesDirect(params: {
               : `Bloqueo Cloudflare al cargar páginas desde ${ctx.name}.`,
         };
       }
-      // Fall through cleanly to JS scraper on unexpected native APK error
+      const errMsg = nativeErr instanceof Error ? nativeErr.message : String(nativeErr || '');
+      markNativeRuntimeFailed(params.pkg || ctx.sourceId, errMsg, params.pkg, ctx.name);
+      console.warn(`[Native] ❌ Pages failed for ${ctx.name}, falling back to JS scraper:`, errMsg, nativeErr);
     }
   }
 

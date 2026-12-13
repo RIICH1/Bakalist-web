@@ -1,5 +1,6 @@
 package __APP_ID__;
 
+import android.util.Log
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -11,6 +12,7 @@ import org.json.JSONObject;
 
 @CapacitorPlugin(name = "TachiyomiExtensionHost")
 public class TachiyomiExtensionHostPlugin extends Plugin {
+    private static final String TAG = "TachiyomiHost";
     private final ExecutorService executor = Executors.newCachedThreadPool();
 
     @Override
@@ -18,7 +20,8 @@ public class TachiyomiExtensionHostPlugin extends Plugin {
         super.load();
         try {
             TachiyomiRuntimeBridge.INSTANCE.ensureBootstrapped(getContext());
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            Log.e(TAG, "❌ Bootstrap failed on plugin load: " + buildErrorMessage(err), err);
         }
     }
 
@@ -26,6 +29,20 @@ public class TachiyomiExtensionHostPlugin extends Plugin {
     protected void handleOnDestroy() {
         executor.shutdownNow();
         super.handleOnDestroy();
+    }
+
+    @PluginMethod
+    public void verifyRuntime(PluginCall call) {
+        executor.execute(() -> {
+            try {
+                JSONObject res = TachiyomiRuntimeBridge.INSTANCE.verifyRuntime(getContext());
+                call.resolve(JSObject.fromJSONObject(res));
+            } catch (Throwable err) {
+                String msg = buildErrorMessage(err);
+                Log.e(TAG, "❌ verifyRuntime exception: " + msg, err);
+                call.reject(msg);
+            }
+        });
     }
 
     @PluginMethod
@@ -61,7 +78,9 @@ public class TachiyomiExtensionHostPlugin extends Plugin {
                 );
                 call.resolve(JSObject.fromJSONObject(res));
             } catch (Throwable err) {
-                call.reject(buildErrorMessage(err));
+                String msg = buildErrorMessage(err);
+                Log.e(TAG, "❌ loadExtension failed (" + packageName + "): " + msg, err);
+                call.reject(msg);
             }
         });
     }
@@ -81,9 +100,18 @@ public class TachiyomiExtensionHostPlugin extends Plugin {
     @PluginMethod
     public void getSourceHeaders(PluginCall call) {
         String sourceId = call.getString("sourceId", "");
+        String packageName = call.getString("packageName", "");
+        String apkPath = call.getString("apkPath", "");
+        String className = call.getString("className", call.getString("sourceClassName", ""));
         executor.execute(() -> {
             try {
-                JSONObject res = TachiyomiRuntimeBridge.INSTANCE.getSourceHeaders(sourceId);
+                JSONObject res = TachiyomiRuntimeBridge.INSTANCE.getSourceHeaders(
+                    sourceId,
+                    getContext(),
+                    packageName,
+                    apkPath,
+                    className
+                );
                 call.resolve(JSObject.fromJSONObject(res));
             } catch (Throwable err) {
                 call.reject(buildErrorMessage(err));
@@ -96,9 +124,20 @@ public class TachiyomiExtensionHostPlugin extends Plugin {
         String sourceId = call.getString("sourceId", "");
         String query = call.getString("query", "");
         int page = call.getInt("page", 1);
+        String packageName = call.getString("packageName", "");
+        String apkPath = call.getString("apkPath", "");
+        String className = call.getString("className", call.getString("sourceClassName", ""));
         executor.execute(() -> {
             try {
-                JSONObject res = TachiyomiRuntimeBridge.INSTANCE.search(sourceId, query, page);
+                JSONObject res = TachiyomiRuntimeBridge.INSTANCE.search(
+                    sourceId,
+                    query,
+                    page,
+                    getContext(),
+                    packageName,
+                    apkPath,
+                    className
+                );
                 call.resolve(JSObject.fromJSONObject(res));
             } catch (Throwable err) {
                 call.reject(buildErrorMessage(err));
@@ -110,9 +149,19 @@ public class TachiyomiExtensionHostPlugin extends Plugin {
     public void getPopularManga(PluginCall call) {
         String sourceId = call.getString("sourceId", "");
         int page = call.getInt("page", 1);
+        String packageName = call.getString("packageName", "");
+        String apkPath = call.getString("apkPath", "");
+        String className = call.getString("className", call.getString("sourceClassName", ""));
         executor.execute(() -> {
             try {
-                JSONObject res = TachiyomiRuntimeBridge.INSTANCE.getPopularManga(sourceId, page);
+                JSONObject res = TachiyomiRuntimeBridge.INSTANCE.getPopularManga(
+                    sourceId,
+                    page,
+                    getContext(),
+                    packageName,
+                    apkPath,
+                    className
+                );
                 call.resolve(JSObject.fromJSONObject(res));
             } catch (Throwable err) {
                 call.reject(buildErrorMessage(err));
@@ -124,9 +173,19 @@ public class TachiyomiExtensionHostPlugin extends Plugin {
     public void getLatestUpdates(PluginCall call) {
         String sourceId = call.getString("sourceId", "");
         int page = call.getInt("page", 1);
+        String packageName = call.getString("packageName", "");
+        String apkPath = call.getString("apkPath", "");
+        String className = call.getString("className", call.getString("sourceClassName", ""));
         executor.execute(() -> {
             try {
-                JSONObject res = TachiyomiRuntimeBridge.INSTANCE.getLatestUpdates(sourceId, page);
+                JSONObject res = TachiyomiRuntimeBridge.INSTANCE.getLatestUpdates(
+                    sourceId,
+                    page,
+                    getContext(),
+                    packageName,
+                    apkPath,
+                    className
+                );
                 call.resolve(JSObject.fromJSONObject(res));
             } catch (Throwable err) {
                 call.reject(buildErrorMessage(err));
@@ -139,9 +198,20 @@ public class TachiyomiExtensionHostPlugin extends Plugin {
         String sourceId = call.getString("sourceId", "");
         String mangaUrl = call.getString("mangaUrl", "");
         String title = call.getString("title", "");
+        String packageName = call.getString("packageName", "");
+        String apkPath = call.getString("apkPath", "");
+        String className = call.getString("className", call.getString("sourceClassName", ""));
         executor.execute(() -> {
             try {
-                JSONObject res = TachiyomiRuntimeBridge.INSTANCE.getMangaDetails(sourceId, mangaUrl, title);
+                JSONObject res = TachiyomiRuntimeBridge.INSTANCE.getMangaDetails(
+                    sourceId,
+                    mangaUrl,
+                    title,
+                    getContext(),
+                    packageName,
+                    apkPath,
+                    className
+                );
                 call.resolve(JSObject.fromJSONObject(res));
             } catch (Throwable err) {
                 call.reject(buildErrorMessage(err));
@@ -154,9 +224,20 @@ public class TachiyomiExtensionHostPlugin extends Plugin {
         String sourceId = call.getString("sourceId", "");
         String mangaUrl = call.getString("mangaUrl", "");
         String title = call.getString("title", "");
+        String packageName = call.getString("packageName", "");
+        String apkPath = call.getString("apkPath", "");
+        String className = call.getString("className", call.getString("sourceClassName", ""));
         executor.execute(() -> {
             try {
-                JSONObject res = TachiyomiRuntimeBridge.INSTANCE.getChapters(sourceId, mangaUrl, title);
+                JSONObject res = TachiyomiRuntimeBridge.INSTANCE.getChapters(
+                    sourceId,
+                    mangaUrl,
+                    title,
+                    getContext(),
+                    packageName,
+                    apkPath,
+                    className
+                );
                 call.resolve(JSObject.fromJSONObject(res));
             } catch (Throwable err) {
                 call.reject(buildErrorMessage(err));
@@ -169,9 +250,20 @@ public class TachiyomiExtensionHostPlugin extends Plugin {
         String sourceId = call.getString("sourceId", "");
         String chapterUrl = call.getString("chapterUrl", "");
         String chapterName = call.getString("chapterName", "");
+        String packageName = call.getString("packageName", "");
+        String apkPath = call.getString("apkPath", "");
+        String className = call.getString("className", call.getString("sourceClassName", ""));
         executor.execute(() -> {
             try {
-                JSONObject res = TachiyomiRuntimeBridge.INSTANCE.getPages(sourceId, chapterUrl, chapterName);
+                JSONObject res = TachiyomiRuntimeBridge.INSTANCE.getPages(
+                    sourceId,
+                    chapterUrl,
+                    chapterName,
+                    getContext(),
+                    packageName,
+                    apkPath,
+                    className
+                );
                 call.resolve(JSObject.fromJSONObject(res));
             } catch (Throwable err) {
                 call.reject(buildErrorMessage(err));

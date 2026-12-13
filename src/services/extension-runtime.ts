@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { useSyncExternalStore } from 'react';
 import { isNativeRuntime } from '../nativeHttp';
 
 export interface NativeRuntimeSourceInfo {
@@ -23,11 +24,36 @@ export interface NativeInspectResult {
 }
 
 export interface NativeLoadExtensionResult {
+  loaded?: boolean;
+  cached?: boolean;
+  durationMs?: number;
+  runtime?: 'native';
   packageName: string;
   apkPath: string;
   sourceClassName: string;
+  className?: string;
+  sourceName?: string;
   primarySourceId: string;
   sources: NativeRuntimeSourceInfo[];
+}
+
+export interface NativeVerifyRuntimeResult {
+  ok: boolean;
+  injektReady: boolean;
+  hasSourceClass: boolean;
+  hasCatalogueSourceClass: boolean;
+  hasHttpSourceClass: boolean;
+  hasParsedHttpSourceClass: boolean;
+  hasNetworkHelperClass: boolean;
+  hasInjektClass: boolean;
+  hasRxJavaClass: boolean;
+  hasOkHttpClass: boolean;
+  hasJsoupClass: boolean;
+  loadedPackagesCount: number;
+  loadedSourcesCount: number;
+  missing: string[];
+  durationMs: number;
+  runtime: 'native';
 }
 
 export interface NativeMangaItem {
@@ -45,7 +71,10 @@ export interface NativeMangaItem {
 
 export interface NativeMangasPageResult {
   sourceId: string;
+  sourceName?: string;
   hasNextPage: boolean;
+  durationMs?: number;
+  runtime?: 'native';
   mangas: NativeMangaItem[];
 }
 
@@ -66,18 +95,38 @@ export interface NativePageItem {
 
 export interface NativePagesResult {
   sourceId: string;
+  sourceName?: string;
   baseUrl: string;
   headers: Record<string, string>;
+  durationMs?: number;
+  runtime?: 'native';
   pages: NativePageItem[];
 }
 
 export interface NativeHeadersResult {
   sourceId: string;
+  sourceName?: string;
   baseUrl: string;
   headers: Record<string, string>;
+  runtime?: 'native';
+}
+
+export type NativeRuntimeLoadStatus = 'unloaded' | 'loading' | 'loaded' | 'failed';
+
+export interface NativeRuntimeStatusEntry {
+  status: NativeRuntimeLoadStatus;
+  packageName?: string;
+  sourceId?: string;
+  sourceName?: string;
+  className?: string;
+  sourcesCount?: number;
+  durationMs?: number;
+  lastError?: string;
+  updatedAt: number;
 }
 
 interface TachiyomiExtensionHostPlugin {
+  verifyRuntime(): Promise<NativeVerifyRuntimeResult>;
   inspectExtension(opts: {
     packageName?: string;
     apkPath?: string;
@@ -87,35 +136,68 @@ interface TachiyomiExtensionHostPlugin {
     apkPath?: string;
     className?: string;
   }): Promise<NativeLoadExtensionResult>;
-  listLoadedExtensions(): Promise<{ sources: NativeRuntimeSourceInfo[] }>;
-  getSourceHeaders(opts: { sourceId: string }): Promise<NativeHeadersResult>;
+  listLoadedExtensions(): Promise<{
+    sources: NativeRuntimeSourceInfo[];
+    loadedPackagesCount?: number;
+    loadedSourcesCount?: number;
+  }>;
+  getSourceHeaders(opts: {
+    sourceId: string;
+    packageName?: string;
+    apkPath?: string;
+    className?: string;
+  }): Promise<NativeHeadersResult>;
   search(opts: {
     sourceId: string;
     query: string;
     page?: number;
+    packageName?: string;
+    apkPath?: string;
+    className?: string;
   }): Promise<NativeMangasPageResult>;
   getPopularManga(opts: {
     sourceId: string;
     page?: number;
+    packageName?: string;
+    apkPath?: string;
+    className?: string;
   }): Promise<NativeMangasPageResult>;
   getLatestUpdates(opts: {
     sourceId: string;
     page?: number;
+    packageName?: string;
+    apkPath?: string;
+    className?: string;
   }): Promise<NativeMangasPageResult>;
   getMangaDetails(opts: {
     sourceId: string;
     mangaUrl: string;
     title?: string;
+    packageName?: string;
+    apkPath?: string;
+    className?: string;
   }): Promise<NativeMangaItem>;
   getChapters(opts: {
     sourceId: string;
     mangaUrl: string;
     title?: string;
-  }): Promise<{ sourceId: string; chapters: NativeChapterItem[] }>;
+    packageName?: string;
+    apkPath?: string;
+    className?: string;
+  }): Promise<{
+    sourceId: string;
+    sourceName?: string;
+    chapters: NativeChapterItem[];
+    durationMs?: number;
+    runtime?: 'native';
+  }>;
   getPages(opts: {
     sourceId: string;
     chapterUrl: string;
     chapterName?: string;
+    packageName?: string;
+    apkPath?: string;
+    className?: string;
   }): Promise<NativePagesResult>;
 }
 
@@ -125,6 +207,82 @@ const TachiyomiExtensionHost = registerPlugin<TachiyomiExtensionHostPlugin>(
 
 const loadedExtensionCache = new Map<string, NativeLoadExtensionResult>();
 const inflightLoadCache = new Map<string, Promise<NativeLoadExtensionResult>>();
+
+let runtimeStatuses: Record<string, NativeRuntimeStatusEntry> = {};
+const statusListeners = new Set<() => void>();
+
+function emitStatusChange(): void {
+  for (const listener of statusListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore subscriber error
+    }
+  }
+}
+
+function setRuntimeStatuses(entries: Array<[string, NativeRuntimeStatusEntry]>): void {
+  const next = { ...runtimeStatuses };
+  for (const [k, val] of entries) {
+    const norm = k.trim().toLowerCase();
+    if (!norm) continue;
+    next[norm] = val;
+  }
+  runtimeStatuses = next;
+  emitStatusChange();
+}
+
+export function markNativeRuntimeFailed(
+  key: string,
+  error: string,
+  packageName?: string,
+  sourceName?: string,
+): void {
+  const entry: NativeRuntimeStatusEntry = {
+    status: 'failed',
+    packageName: packageName || undefined,
+    sourceId: key || undefined,
+    sourceName: sourceName || undefined,
+    lastError: error,
+    updatedAt: Date.now(),
+  };
+  const updates: Array<[string, NativeRuntimeStatusEntry]> = [];
+  if (key) updates.push([key, entry]);
+  if (packageName && packageName.toLowerCase() !== key.toLowerCase()) {
+    updates.push([packageName, entry]);
+  }
+  if (updates.length > 0) {
+    setRuntimeStatuses(updates);
+  }
+}
+
+export function getNativeRuntimeStatus(
+  pkgOrSourceId?: string,
+  fallbackId?: string,
+): NativeRuntimeStatusEntry | null {
+  if (pkgOrSourceId) {
+    const hit = runtimeStatuses[pkgOrSourceId.trim().toLowerCase()];
+    if (hit) return hit;
+  }
+  if (fallbackId) {
+    const hit = runtimeStatuses[fallbackId.trim().toLowerCase()];
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export function useNativeExtensionRuntimeStates(): Record<string, NativeRuntimeStatusEntry> {
+  return useSyncExternalStore(
+    (onStoreChange) => {
+      statusListeners.add(onStoreChange);
+      return () => {
+        statusListeners.delete(onStoreChange);
+      };
+    },
+    () => runtimeStatuses,
+    () => runtimeStatuses,
+  );
+}
 
 export function isNativeExtensionRuntimeAvailable(): boolean {
   if (!isNativeRuntime()) return false;
@@ -138,6 +296,22 @@ export function isNativeExtensionRuntimeAvailable(): boolean {
 export function clearLoadedExtensionRuntimeCache(): void {
   loadedExtensionCache.clear();
   inflightLoadCache.clear();
+  runtimeStatuses = {};
+  emitStatusChange();
+}
+
+export async function verifyNativeRuntime(): Promise<NativeVerifyRuntimeResult> {
+  if (!isNativeExtensionRuntimeAvailable()) {
+    throw new Error('El plugin nativo TachiyomiExtensionHost solo está disponible en Android.');
+  }
+  const started = Date.now();
+  console.log('[Native] Verifying TachiyomiExtensionHost runtime classpath & Injekt...');
+  const res = await TachiyomiExtensionHost.verifyRuntime();
+  console.log(
+    `[Native] verifyRuntime completed in ${Date.now() - started}ms -> ok=${res.ok}, loadedPackages=${res.loadedPackagesCount}, loadedSources=${res.loadedSourcesCount}`,
+    res,
+  );
+  return res;
 }
 
 export async function inspectExtensionApk(params: {
@@ -153,7 +327,8 @@ export async function loadExtensionApk(params: {
   className?: string;
   forceReload?: boolean;
 }): Promise<NativeLoadExtensionResult> {
-  const key = `${(params.packageName || '').trim().toLowerCase()}|${(params.apkPath || '').trim()}`;
+  const pkgLower = (params.packageName || '').trim().toLowerCase();
+  const key = `${pkgLower}|${(params.apkPath || '').trim()}`;
   if (!params.forceReload && key !== '|') {
     const cached = loadedExtensionCache.get(key);
     if (cached) return cached;
@@ -161,19 +336,81 @@ export async function loadExtensionApk(params: {
     if (inflight) return inflight;
   }
 
+  if (pkgLower) {
+    setRuntimeStatuses([
+      [
+        pkgLower,
+        {
+          status: 'loading',
+          packageName: params.packageName,
+          className: params.className,
+          updatedAt: Date.now(),
+        },
+      ],
+    ]);
+  }
+
+  const started = Date.now();
+  console.log('[Native] Loading APK via DexClassLoader:', {
+    packageName: params.packageName,
+    apkPath: params.apkPath,
+    className: params.className,
+  });
+
   const run = TachiyomiExtensionHost.loadExtension({
     packageName: params.packageName,
     apkPath: params.apkPath,
     className: params.className,
   })
     .then((res) => {
+      const elapsed = res.durationMs ?? Date.now() - started;
+      console.log(
+        `[Native] ✅ Loaded APK ${res.packageName} (${res.sources.length} sources) in ${elapsed}ms`,
+        res.sources.map((s) => `${s.name} [${s.lang}] (${s.sourceId})`),
+      );
       if (key !== '|') {
         loadedExtensionCache.set(key, res);
       }
       if (res.packageName) {
         loadedExtensionCache.set(`${res.packageName.toLowerCase()}|${res.apkPath}`, res);
       }
+
+      const statusEntry: NativeRuntimeStatusEntry = {
+        status: 'loaded',
+        packageName: res.packageName,
+        sourceId: res.primarySourceId,
+        sourceName: res.sourceName || res.sources[0]?.name,
+        className: res.className || res.sourceClassName,
+        sourcesCount: res.sources.length,
+        durationMs: elapsed,
+        updatedAt: Date.now(),
+      };
+      const updates: Array<[string, NativeRuntimeStatusEntry]> = [];
+      if (res.packageName) updates.push([res.packageName, statusEntry]);
+      if (pkgLower && pkgLower !== res.packageName.toLowerCase()) {
+        updates.push([pkgLower, statusEntry]);
+      }
+      for (const s of res.sources) {
+        updates.push([
+          s.sourceId,
+          {
+            ...statusEntry,
+            sourceId: s.sourceId,
+            sourceName: s.name,
+            className: s.className,
+          },
+        ]);
+      }
+      setRuntimeStatuses(updates);
       return res;
+    })
+    .catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err || 'Error al cargar APK');
+      console.error(`[Native] ❌ Failed loading APK ${params.packageName || params.apkPath}:`, msg);
+      if (pkgLower) {
+        markNativeRuntimeFailed(pkgLower, msg, params.packageName);
+      }
+      throw err;
     })
     .finally(() => {
       inflightLoadCache.delete(key);
@@ -252,7 +489,26 @@ export function pickBestLoadedSource(
 export async function listLoadedNativeExtensions(): Promise<NativeRuntimeSourceInfo[]> {
   if (!isNativeExtensionRuntimeAvailable()) return [];
   const res = await TachiyomiExtensionHost.listLoadedExtensions();
-  return Array.isArray(res?.sources) ? res.sources : [];
+  const sources = Array.isArray(res?.sources) ? res.sources : [];
+  if (sources.length > 0) {
+    const updates: Array<[string, NativeRuntimeStatusEntry]> = [];
+    for (const s of sources) {
+      const entry: NativeRuntimeStatusEntry = {
+        status: 'loaded',
+        packageName: s.packageName,
+        sourceId: s.sourceId,
+        sourceName: s.name,
+        className: s.className,
+        updatedAt: Date.now(),
+      };
+      updates.push([s.sourceId, entry]);
+      if (s.packageName) {
+        updates.push([s.packageName, entry]);
+      }
+    }
+    setRuntimeStatuses(updates);
+  }
+  return sources;
 }
 
 export async function getSourceHeadersFromNativeExtension(
@@ -265,8 +521,28 @@ export async function searchInNativeExtension(
   sourceId: string,
   query: string,
   page = 1,
+  hint?: { packageName?: string; apkPath?: string; className?: string },
 ): Promise<NativeMangasPageResult> {
-  return TachiyomiExtensionHost.search({ sourceId, query, page });
+  const started = Date.now();
+  console.log(`[Native] Search -> sourceId=${sourceId}, query="${query}", page=${page}`);
+  try {
+    const res = await TachiyomiExtensionHost.search({
+      sourceId,
+      query,
+      page,
+      packageName: hint?.packageName,
+      apkPath: hint?.apkPath,
+      className: hint?.className,
+    });
+    const elapsed = res.durationMs ?? Date.now() - started;
+    console.log(
+      `[Native] ✅ Search result -> ${res.sourceName || sourceId}: ${res.mangas?.length ?? 0} mangas in ${elapsed}ms`,
+    );
+    return res;
+  } catch (err) {
+    console.error(`[Native] ❌ Search error -> sourceId=${sourceId} (${Date.now() - started}ms):`, err);
+    throw err;
+  }
 }
 
 export async function getPopularFromNativeExtension(
@@ -295,17 +571,55 @@ export async function getChaptersFromNativeExtension(
   sourceId: string,
   mangaUrl: string,
   title?: string,
+  hint?: { packageName?: string; apkPath?: string; className?: string },
 ): Promise<NativeChapterItem[]> {
-  const res = await TachiyomiExtensionHost.getChapters({ sourceId, mangaUrl, title });
-  return Array.isArray(res?.chapters) ? res.chapters : [];
+  const started = Date.now();
+  console.log(`[Native] getChapters -> sourceId=${sourceId}, mangaUrl=${mangaUrl}`);
+  try {
+    const res = await TachiyomiExtensionHost.getChapters({
+      sourceId,
+      mangaUrl,
+      title,
+      packageName: hint?.packageName,
+      apkPath: hint?.apkPath,
+      className: hint?.className,
+    });
+    const chapters = Array.isArray(res?.chapters) ? res.chapters : [];
+    console.log(
+      `[Native] ✅ getChapters -> ${res.sourceName || sourceId}: ${chapters.length} chapters in ${res.durationMs ?? Date.now() - started}ms`,
+    );
+    return chapters;
+  } catch (err) {
+    console.error(`[Native] ❌ getChapters error -> sourceId=${sourceId}:`, err);
+    throw err;
+  }
 }
 
 export async function getPagesFromNativeExtension(
   sourceId: string,
   chapterUrl: string,
   chapterName?: string,
+  hint?: { packageName?: string; apkPath?: string; className?: string },
 ): Promise<NativePagesResult> {
-  return TachiyomiExtensionHost.getPages({ sourceId, chapterUrl, chapterName });
+  const started = Date.now();
+  console.log(`[Native] getPages -> sourceId=${sourceId}, chapterUrl=${chapterUrl}`);
+  try {
+    const res = await TachiyomiExtensionHost.getPages({
+      sourceId,
+      chapterUrl,
+      chapterName,
+      packageName: hint?.packageName,
+      apkPath: hint?.apkPath,
+      className: hint?.className,
+    });
+    console.log(
+      `[Native] ✅ getPages -> ${res.sourceName || sourceId}: ${res.pages?.length ?? 0} pages in ${res.durationMs ?? Date.now() - started}ms`,
+    );
+    return res;
+  } catch (err) {
+    console.error(`[Native] ❌ getPages error -> sourceId=${sourceId}:`, err);
+    throw err;
+  }
 }
 
 export function isNativeRuntimeCloudflareError(err: unknown): boolean {
