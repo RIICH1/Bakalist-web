@@ -48,6 +48,9 @@ export interface ReleaseItem {
   categories?: string[];
   inMyList?: boolean;
   favorite?: boolean;
+  seriesUrl?: string | null;
+  hasSeriesPage?: boolean;
+  isRegistered?: boolean;
 }
 
 export interface SeriesItem {
@@ -121,6 +124,9 @@ export interface SeriesPreview {
   genres?: string[];
   categories?: string[];
   latestChapter?: string | null;
+  seriesUrl?: string | null;
+  hasSeriesPage?: boolean;
+  skipDetails?: boolean;
 }
 
 export interface SeriesRecommendation {

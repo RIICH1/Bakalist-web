@@ -32,6 +32,7 @@ import { calculatePlayerDamage } from './rpg';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from './sensitive';
 import type { SearchJob } from './services/background-search';
 import { removeSourceFromFavorites } from './services/manga-sources';
+import { isSeriesUnregistered } from './services/releases';
 import { useAppStore } from './store/appStore';
 import {
   autoCleanupResidualApksOnStartup,
@@ -88,6 +89,7 @@ export function App() {
   const setExploreQuery = useAppStore((s) => s.setExploreQuery);
   const detailSeriesId = useAppStore((s) => s.detailSeriesId);
   const detailInitialTab = useAppStore((s) => s.detailInitialTab);
+  const detailSkipInfo = useAppStore((s) => s.detailSkipInfo);
   const clickedReleasePreview = useAppStore((s) => s.clickedReleasePreview);
   const directSourceManga = useAppStore((s) => s.directSourceManga);
   const setDetailState = useAppStore((s) => s.setDetailState);
@@ -97,19 +99,7 @@ export function App() {
   const resetNavigationState = useAppStore((s) => s.resetNavigationState);
 
   const setDetailSeriesId = useCallback(
-    (id: number | null) => setDetailState({ detailSeriesId: id }),
-    [setDetailState],
-  );
-  const setDetailInitialTab = useCallback(
-    (tab: 'info' | 'sources' | undefined) => setDetailState({ detailInitialTab: tab }),
-    [setDetailState],
-  );
-  const setClickedReleasePreview = useCallback(
-    (preview: SeriesPreview | null) => setDetailState({ clickedReleasePreview: preview }),
-    [setDetailState],
-  );
-  const setDirectSourceManga = useCallback(
-    (manga: SourceMangaResult | null) => setDetailState({ directSourceManga: manga }),
+    (id: number | null) => setDetailState({ detailSeriesId: id, detailSkipInfo: false }),
     [setDetailState],
   );
 
@@ -834,15 +824,18 @@ export function App() {
 
   const handleOpenBackgroundSearchJob = useCallback((job: SearchJob) => {
     if (/^\d+$/.test(job.mangaId) && Number(job.mangaId) > 0) {
-      setClickedReleasePreview(null);
-      setDirectSourceManga(null);
-      setDetailInitialTab('sources');
-      setDetailSeriesId(Number(job.mangaId));
+      setDetailState({
+        clickedReleasePreview: null,
+        directSourceManga: null,
+        detailInitialTab: 'sources',
+        detailSkipInfo: false,
+        detailSeriesId: Number(job.mangaId),
+      });
       return;
     }
     setAccountSection('fuentes');
     setDest('account');
-  }, []);
+  }, [setAccountSection, setDest, setDetailState]);
 
   const handleTogglePinSource = useCallback(
     (sourceId: string) => {
@@ -979,10 +972,12 @@ export function App() {
           onRefresh={() => refreshReleases(true)}
           onLoadMore={loadMoreReleases}
           onViewModeChange={handleViewModeChange}
-          onOpenSeries={(sid, rel) => {
+          onOpenSeries={(sid, rel, skipDetails) => {
+            const shouldSkip = Boolean(skipDetails || (rel && isSeriesUnregistered(rel)));
             setDetailState({
               detailSeriesId: sid,
-              detailInitialTab: undefined,
+              detailInitialTab: shouldSkip ? 'sources' : undefined,
+              detailSkipInfo: shouldSkip,
               directSourceManga: null,
               clickedReleasePreview: rel
                 ? {
@@ -995,6 +990,9 @@ export function App() {
                     genres: rel.genres,
                     categories: rel.categories,
                     latestChapter: rel.chapter,
+                    seriesUrl: rel.seriesUrl,
+                    hasSeriesPage: rel.hasSeriesPage,
+                    skipDetails: shouldSkip,
                   }
                 : null,
             });
@@ -1144,6 +1142,7 @@ export function App() {
           blockedSeriesIds={blockedSeriesIds}
           installedSources={installedSources}
           initialTab={detailInitialTab}
+          skipDetails={Boolean(detailSkipInfo || detailPreview?.skipDetails)}
           onUpdateSettings={handleUpdateSettings}
           onOpenSourcesManager={handleOpenSourcesManager}
           onTogglePin={handleTogglePinSource}
@@ -1158,6 +1157,7 @@ export function App() {
               clickedReleasePreview: null,
               directSourceManga: null,
               detailInitialTab: undefined,
+              detailSkipInfo: false,
               detailSeriesId: id,
             });
           }}

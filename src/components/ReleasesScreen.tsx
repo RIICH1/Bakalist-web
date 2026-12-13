@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Bookmark, RefreshCw, Search, SlidersHorizontal, Star, X } from 'lucide-react';
+import { AlertTriangle, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
 import type { AccountSettings, ReleaseItem, UserProfile, ViewMode } from '../types';
-import { getOriginFlag } from '../origin';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
-import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
+import { AppHeader, FilterChip, ViewToggle } from './Common';
+import { ReleaseCard } from './ReleaseCard';
 
 const TYPE_FILTERS = ['Todos', 'Manga', 'Manhwa', 'Manhua', 'Novel'];
 const TIME_FILTERS: Array<{ id: 'RECENT' | 'TODAY' | 'WEEK' | 'MY_LIST'; label: string }> = [
@@ -63,11 +63,9 @@ export function ReleasesScreen({
   onRefresh: () => void;
   onLoadMore?: () => void;
   onViewModeChange: (m: ViewMode) => void;
-  onOpenSeries: (seriesId: number, release?: ReleaseItem) => void;
+  onOpenSeries: (seriesId: number, release?: ReleaseItem, skipDetails?: boolean) => void;
   onQuickAdd: (seriesId: number) => void;
 }) {
-  const [searchInput, setSearchInput] = useState('');
-  const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('Todos');
   const [timeFilter, setTimeFilter] = useState<'RECENT' | 'TODAY' | 'WEEK' | 'MY_LIST'>('RECENT');
   const [showFilters, setShowFilters] = useState(false);
@@ -95,12 +93,7 @@ export function ReleasesScreen({
 
   const filtered = useMemo(() => {
     const now = Date.now();
-    const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const q = norm(query.trim());
     return allowedReleases.filter((r) => {
-      if (q && !norm(`${r.title} ${r.seriesTitle} ${r.groupName ?? ''}`).includes(q)) {
-        return false;
-      }
       if (typeFilter !== 'Todos' && r.type.toLowerCase() !== typeFilter.toLowerCase()) {
         return false;
       }
@@ -118,7 +111,7 @@ export function ReleasesScreen({
       if (hiddenByPref) return false;
       return true;
     });
-  }, [allowedReleases, query, typeFilter, timeFilter, hideCompleted, demographics, excludeGenres, settings.genrePrefs, myListSeriesIds]);
+  }, [allowedReleases, typeFilter, timeFilter, hideCompleted, demographics, excludeGenres, settings.genrePrefs, myListSeriesIds]);
 
   const groups = useMemo(() => {
     const map = new Map<string, ReleaseItem[]>();
@@ -158,34 +151,6 @@ export function ReleasesScreen({
           <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
-
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          setQuery(searchInput);
-        }}
-        className="flex items-center gap-2 px-4 py-2"
-      >
-        <div className="relative flex-1">
-          <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#8A93A6]" />
-          <input
-            type="text"
-            value={searchInput}
-            onChange={(e) => {
-              setSearchInput(e.target.value);
-              if (!e.target.value) setQuery('');
-            }}
-            placeholder="Buscar en Releases..."
-            className="w-full rounded-xl border border-white/10 bg-[#1A2233] py-2 pr-3 pl-9 text-sm text-white placeholder-[#5F6B80] outline-none focus:border-[#2D5BFF]"
-          />
-        </div>
-        <button
-          type="submit"
-          className="rounded-xl bg-[#2D5BFF] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#254CE0]"
-        >
-          Buscar
-        </button>
-      </form>
 
       <div className="flex gap-2 overflow-x-auto px-4 py-1 no-scrollbar">
         {TYPE_FILTERS.map((t) => (
@@ -244,18 +209,12 @@ export function ReleasesScreen({
         ) : settings.viewMode === 'GRID' ? (
           <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-5">
             {filtered.map((item) => (
-              <button
+              <ReleaseCard
                 key={item.id}
-                type="button"
-                onClick={() => onOpenSeries(item.seriesId, item)}
-                className="flex flex-col items-center text-left transition hover:opacity-90"
-              >
-                <MangaCover url={item.coverUrl} title={item.seriesTitle} className="aspect-[3/4] w-full" />
-                <span className="mt-1.5 line-clamp-1 w-full text-center text-xs font-medium text-white">
-                  {item.seriesTitle}
-                </span>
-                <span className="text-[11px] text-[#6EA8FF]">Cap. {item.chapter ?? '-'}</span>
-              </button>
+                release={item}
+                viewMode="GRID"
+                onTap={(rel, skipDetails) => onOpenSeries(rel.seriesId, rel, skipDetails)}
+              />
             ))}
           </div>
         ) : (
@@ -268,60 +227,18 @@ export function ReleasesScreen({
                 <div className="space-y-2">
                   {group.items.map((release) => {
                     const isFavorite = release.genres.some((g) => settings.genrePrefs[g] === 'FAVORITE');
-                    const inList = myListSeriesIds.has(release.seriesId) || release.inMyList;
+                    const inList = myListSeriesIds.has(release.seriesId) || Boolean(release.inMyList);
                     return (
-                      <div
+                      <ReleaseCard
                         key={release.id}
-                        onClick={() => onOpenSeries(release.seriesId, release)}
-                        className={`flex cursor-pointer items-center gap-3 rounded-xl border bg-[#1A2233] p-2.5 transition hover:border-[#2D5BFF]/60 ${
-                          isFavorite ? 'border-[#2D5BFF]' : 'border-white/[0.06]'
-                        }`}
-                      >
-                        <MangaCover url={release.coverUrl} title={release.seriesTitle} className="h-20 w-14" />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <OriginFlag origin={getOriginFlag(release)} series={release} />
-                              <h3 className="truncate text-[15px] font-bold text-white">{release.seriesTitle}</h3>
-                            </div>
-                            <span className="shrink-0 text-xs font-semibold text-[#6EA8FF]">
-                              {formatTime(release.publishedAt)} · Cap. {release.chapter ?? '-'}
-                            </span>
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-[#8A93A6]">
-                            <span>{release.groupName ?? 'Sin grupo'}</span>
-                            <span>·</span>
-                            <span>{release.type}</span>
-                            {release.rating != null && (
-                              <>
-                                <span>·</span>
-                                <span className="inline-flex items-center gap-0.5 text-[#FFB800]">
-                                  <Star className="h-3 w-3 fill-[#FFB800]" />
-                                  {release.rating.toFixed(1)}
-                                </span>
-                              </>
-                            )}
-                          </div>
-                          <div className="mt-1.5 flex items-center justify-between gap-2">
-                            <span className="truncate text-[11px] text-[#5F6B80]">
-                              {release.publisher ?? 'Baka-Updates'} · {release.genres.slice(0, 3).join(', ')}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onQuickAdd(release.seriesId);
-                              }}
-                              aria-label="Guardar en Mi Lista"
-                              className={`rounded-lg p-1.5 transition ${
-                                inList ? 'bg-[#2D5BFF]/20 text-[#6EA8FF]' : 'bg-[#0B0F1A] text-[#8A93A6] hover:text-white'
-                              }`}
-                            >
-                              <Bookmark className={`h-3.5 w-3.5 ${inList ? 'fill-[#6EA8FF]' : ''}`} />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
+                        release={release}
+                        viewMode="LIST"
+                        timeLabel={formatTime(release.publishedAt)}
+                        isFavorite={isFavorite}
+                        inList={inList}
+                        onTap={(rel, skipDetails) => onOpenSeries(rel.seriesId, rel, skipDetails)}
+                        onQuickAdd={onQuickAdd}
+                      />
                     );
                   })}
                 </div>

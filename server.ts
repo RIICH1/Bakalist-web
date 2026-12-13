@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { getOriginFlag } from './src/origin.ts';
 import { extractMuAgeVerification, extractMuAvatarUrl } from './src/sensitive.ts';
 import { extractCoverUrl } from './src/services/bakaupdates-covers.ts';
+import { hasAddTag } from './src/services/releases.ts';
 import type {
   CatalogSourceItem,
   MangaOrigin,
@@ -693,30 +694,9 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
       );
     }
 
-    // Resolve up to 8 unlinked (seriesId === 0) items by title
-    const unlinkedTitles = Array.from(
-      new Set(
-        items
-          .filter((x) => x.seriesId <= 0 && x.seriesTitle && x.seriesTitle !== 'Sin título')
-          .map((x) => x.seriesTitle),
-      ),
-    ).slice(0, 8);
-    if (unlinkedTitles.length > 0) {
-      await Promise.all(unlinkedTitles.map((t) => resolveSeriesByTitleOrUrl(t)));
-    }
-
+    // Unregistered releases (seriesId <= 0 or [Add]) stay marked unregistered so they navigate straight to Sources.
     return items.map((item) => {
       let updated = item;
-      if (updated.seriesId <= 0 && updated.seriesTitle) {
-        const hit = titleToSeriesCache.get(normMatchTitle(updated.seriesTitle));
-        if (hit && hit.seriesId > 0) {
-          updated = {
-            ...updated,
-            seriesId: hit.seriesId,
-            coverUrl: updated.coverUrl ?? hit.coverUrl,
-          };
-        }
-      }
       if (updated.seriesId > 0) {
         const meta = seriesMetaCache.get(updated.seriesId);
         if (meta && now - meta.cachedAt < META_CACHE_TTL_MS) {
@@ -826,10 +806,13 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
           parseSeriesIdentifier(metaSeries.series_id) ??
           parseSeriesIdentifier(metaSeries.url) ??
           0;
+        const rawSeriesUrl = typeof metaSeries.url === 'string' && metaSeries.url.trim() ? metaSeries.url.trim() : null;
+        const unregisteredByTag = hasAddTag(seriesTitle) || hasAddTag(rec.title);
+        const hasSeriesPage = resolvedSid > 0 && !unregisteredByTag;
 
         return {
           id: rec.id ?? 10000 + idx + upstreamPage * 1000,
-          seriesId: resolvedSid,
+          seriesId: hasSeriesPage ? resolvedSid : 0,
           title: rec.title ?? metaSeries.title ?? 'Sin título',
           seriesTitle,
           chapter: rec.chapter ?? null,
@@ -841,13 +824,17 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
           publisher,
           completed: Boolean(det.completed),
           rating: typeof det.bayesian_rating === 'number' && det.bayesian_rating > 0 ? det.bayesian_rating : null,
-          coverUrl:
-            resolveCoverUrl(entry.cover) ??
-            resolveCoverUrl(metaSeries) ??
-            resolveCoverUrl(det) ??
-            resolveCoverUrl(entry),
+          coverUrl: hasSeriesPage
+            ? (resolveCoverUrl(entry.cover) ??
+              resolveCoverUrl(metaSeries) ??
+              resolveCoverUrl(det) ??
+              resolveCoverUrl(entry))
+            : null,
           genres,
           inMyList: Boolean(entry.metadata?.user_list?.list_type),
+          seriesUrl: hasSeriesPage ? rawSeriesUrl : null,
+          hasSeriesPage,
+          isRegistered: hasSeriesPage,
         };
       });
 

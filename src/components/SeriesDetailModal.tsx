@@ -21,6 +21,7 @@ import { useMangaDetails } from '../hooks/useMangaDetails';
 import { getOriginFlag } from '../origin';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
 import { getMangaKey } from '../services/manga-sources';
+import { stripAddTag } from '../services/releases';
 import type {
   AccountSettings,
   CatalogSourceItem,
@@ -68,6 +69,7 @@ export function SeriesDetailModal({
   blockedSeriesIds,
   installedSources,
   initialTab,
+  skipDetails = false,
   onUpdateSettings,
   onOpenSourcesManager,
   onTogglePin,
@@ -86,6 +88,7 @@ export function SeriesDetailModal({
   blockedSeriesIds?: Set<number>;
   installedSources: CatalogSourceItem[];
   initialTab?: 'info' | 'sources';
+  skipDetails?: boolean;
   onUpdateSettings?: (next: AccountSettings) => void;
   onOpenSourcesManager?: (tab?: 'installed' | 'catalog') => void;
   onTogglePin?: (sourceId: string) => void;
@@ -105,7 +108,11 @@ export function SeriesDetailModal({
   }) => void;
   onSelectRelated: (id: number) => void;
 }) {
-  const [tab, setTab] = useState<'info' | 'sources'>(initialTab ?? (directSourceManga ? 'sources' : 'info'));
+  const [selectedTab, setSelectedTab] = useState<'info' | 'sources'>(
+    skipDetails ? 'sources' : (initialTab ?? (directSourceManga ? 'sources' : 'info')),
+  );
+  const tab = skipDetails ? 'sources' : selectedTab;
+  const setTab = setSelectedTab;
   const [sourcesChapterCount, setSourcesChapterCount] = useState<number | null>(null);
 
   const sensitivePolicy = useMemo(
@@ -157,11 +164,11 @@ export function SeriesDetailModal({
   } = useMangaDetails({
     seriesId,
     titleHint: preview?.title,
-    enabled: !previewBlocked && !directSourceManga,
+    enabled: !previewBlocked && !directSourceManga && !skipDetails,
   });
 
   const detail = syntheticDetail ?? fetchedDetail ?? null;
-  const loadingDetail = !previewBlocked && !directSourceManga && queryLoading && !detail;
+  const loadingDetail = !previewBlocked && !directSourceManga && !skipDetails && queryLoading && !detail;
   const detailError = queryError
     ? queryError.message || 'No se pudo cargar la ficha desde MangaUpdates.'
     : null;
@@ -171,12 +178,13 @@ export function SeriesDetailModal({
   const isPendingVerification = loadingDetail && !detail && !preview && !directSourceManga && !isRestricted;
 
   const effectiveSeriesId = detail?.seriesId || seriesId;
-  const effectiveTitle = detail?.title ?? preview?.title ?? (seriesId > 0 ? `Serie #${seriesId}` : 'Ficha de Serie');
+  const rawEffectiveTitle = detail?.title ?? preview?.title ?? (seriesId > 0 ? `Serie #${seriesId}` : 'Fuentes');
+  const effectiveTitle = stripAddTag(rawEffectiveTitle) || rawEffectiveTitle;
   const effectiveCover = isRestricted
     ? null
     : (detail?.coverUrl ?? preview?.coverUrl ?? getCachedCover(effectiveSeriesId));
   const effectiveOrigin = getOriginFlag(detail ?? preview ?? { origin: 'UNKNOWN' });
-  const cleanSearchTitle = /^Serie #\d+$/.test(effectiveTitle) ? '' : effectiveTitle;
+  const cleanSearchTitle = /^Serie #\d+$/.test(effectiveTitle) || effectiveTitle === 'Fuentes' ? '' : effectiveTitle;
   const mangaKey = useMemo(
     () =>
       getMangaKey({
@@ -221,7 +229,7 @@ export function SeriesDetailModal({
                 : effectiveTitle}
           </h2>
         </div>
-        {!isRestricted && !directSourceManga && !isPendingVerification && (
+        {!isRestricted && !directSourceManga && !skipDetails && !isPendingVerification && (
           <button
             type="button"
             onClick={() => void refetch()}
@@ -234,7 +242,7 @@ export function SeriesDetailModal({
             {isFetching && detail ? <span className="hidden sm:inline text-[#6EA8FF]">Actualizando...</span> : null}
           </button>
         )}
-        {!isRestricted && !isPendingVerification && effectiveSeriesId > 0 && (
+        {!isRestricted && !skipDetails && !isPendingVerification && effectiveSeriesId > 0 && (
           <a
             href={
               safeExternalUrl(detail?.url) ||
@@ -253,7 +261,7 @@ export function SeriesDetailModal({
         </button>
       </header>
 
-      {!isRestricted && !isPendingVerification && (
+      {!isRestricted && !isPendingVerification && !skipDetails && (
         <div className="grid grid-cols-2 border-b border-white/[0.06] bg-[#0B0F1A]">
           <button
             type="button"

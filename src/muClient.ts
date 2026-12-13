@@ -2,6 +2,7 @@ import { HttpStatusError, requestJson } from './nativeHttp';
 import { getOriginFlag } from './origin';
 import { extractMuAgeVerification, extractMuAvatarUrl } from './sensitive';
 import { extractCoverUrl } from './services/bakaupdates-covers';
+import { hasAddTag } from './services/releases';
 import type {
   ListStatus,
   MangaOrigin,
@@ -392,11 +393,14 @@ export async function muFetchReleasesDirect(page = 1): Promise<{
 
     const rawType = metaSeries.type?.trim() || null;
     const seriesTitle = metaSeries.title ?? rec.title ?? 'Sin título';
+    const rawSeriesUrl = typeof metaSeries.url === 'string' && metaSeries.url.trim() ? metaSeries.url.trim() : null;
+    const unregisteredByTag = hasAddTag(seriesTitle) || hasAddTag(rec.title);
+    const hasSeriesPage = sid > 0 && !unregisteredByTag;
     const genres = Array.isArray(metaSeries.genres) ? metaSeries.genres : [];
 
     return {
       id: rec.id ?? 10000 + idx + page * 1000,
-      seriesId: sid,
+      seriesId: hasSeriesPage ? sid : 0,
       title: rec.title ?? metaSeries.title ?? 'Sin título',
       seriesTitle,
       chapter: rec.chapter ?? null,
@@ -416,6 +420,9 @@ export async function muFetchReleasesDirect(page = 1): Promise<{
       coverUrl: extractMuDirectCoverUrl(metaSeries) ?? extractMuDirectCoverUrl(entry),
       genres,
       inMyList: Boolean(entry.metadata?.user_list?.list_type),
+      seriesUrl: hasSeriesPage ? rawSeriesUrl : null,
+      hasSeriesPage,
+      isRegistered: hasSeriesPage,
     };
   });
 
@@ -432,71 +439,31 @@ export async function muFetchReleasesDirect(page = 1): Promise<{
   }
   await enrichMuSeriesMetaBatch(orderedIds, 120);
 
-  // Resolve up to 8 unlinked (seriesId === 0) items by title so their covers appear too
-  const unlinkedTitles = Array.from(
-    new Set(
-      items
-        .filter((x) => x.seriesId <= 0 && x.seriesTitle && x.seriesTitle !== 'Sin título')
-        .map((x) => x.seriesTitle),
-    ),
-  ).slice(0, 8);
-  const titleMatches = new Map<string, { seriesId: number; coverUrl: string | null }>();
-  if (unlinkedTitles.length > 0) {
-    await Promise.all(
-      unlinkedTitles.map(async (title) => {
-        try {
-          const searchRes = await muSearchSeriesDirect(title, 1, 3);
-          const key = normTitle(title);
-          const match =
-            searchRes.results.find((r) => normTitle(r.title) === key) ??
-            searchRes.results.find((r) => (r.alternativeTitles ?? []).some((a) => normTitle(a) === key)) ??
-            searchRes.results[0];
-          if (match?.seriesId) {
-            titleMatches.set(key, { seriesId: match.seriesId, coverUrl: match.coverUrl });
-          }
-        } catch {
-          // Optional lookup
-        }
-      }),
-    );
-  }
-
   const enriched = items.map((item) => {
-    let working = item;
-    if (working.seriesId <= 0 && working.seriesTitle) {
-      const hit = titleMatches.get(normTitle(working.seriesTitle));
-      if (hit && hit.seriesId > 0) {
-        working = {
-          ...working,
-          seriesId: hit.seriesId,
-          coverUrl: working.coverUrl ?? hit.coverUrl,
-        };
-      }
-    }
-    if (working.seriesId <= 0) return working;
-    const meta = directMetaCache.get(working.seriesId);
-    if (!meta) return working;
-    const finalType = meta.type || working.type;
-    const finalPublisher = working.publisher ?? meta.publisher;
-    const finalGenres = working.genres.length > 0 ? working.genres : meta.genres;
+    if (item.seriesId <= 0) return item;
+    const meta = directMetaCache.get(item.seriesId);
+    if (!meta) return item;
+    const finalType = meta.type || item.type;
+    const finalPublisher = item.publisher ?? meta.publisher;
+    const finalGenres = item.genres.length > 0 ? item.genres : meta.genres;
     const finalCategories =
-      working.categories && working.categories.length > 0 ? working.categories : meta.categories;
+      item.categories && item.categories.length > 0 ? item.categories : meta.categories;
     return {
-      ...working,
-      coverUrl: working.coverUrl ?? meta.coverUrl,
+      ...item,
+      coverUrl: item.coverUrl ?? meta.coverUrl,
       type: finalType,
       genres: finalGenres,
       categories: finalCategories,
-      rating: working.rating ?? meta.rating,
+      rating: item.rating ?? meta.rating,
       publisher: finalPublisher,
       origin: getOriginFlag({
         type: finalType,
         publisher: finalPublisher,
-        title: working.seriesTitle,
+        title: item.seriesTitle,
         genres: finalGenres,
-        origin: meta.origin !== 'UNKNOWN' ? meta.origin : working.origin,
+        origin: meta.origin !== 'UNKNOWN' ? meta.origin : item.origin,
       }),
-      completed: working.completed || meta.completed,
+      completed: item.completed || meta.completed,
     };
   });
 

@@ -23,6 +23,7 @@ interface AppPersistedState {
   exploreQuery: string;
   detailSeriesId: number | null;
   detailInitialTab: 'info' | 'sources' | undefined;
+  detailSkipInfo: boolean;
   clickedReleasePreview: SeriesPreview | null;
   directSourceManga: SourceMangaResult | null;
   scrollPositions: Record<string, number>;
@@ -41,6 +42,7 @@ interface AppStoreActions {
   setDetailState: (patch: {
     detailSeriesId?: number | null;
     detailInitialTab?: 'info' | 'sources' | undefined;
+    detailSkipInfo?: boolean;
     clickedReleasePreview?: SeriesPreview | null;
     directSourceManga?: SourceMangaResult | null;
   }) => void;
@@ -71,6 +73,7 @@ export const useAppStore = create<AppStore>()(
       exploreQuery: '',
       detailSeriesId: null,
       detailInitialTab: undefined,
+      detailSkipInfo: false,
       clickedReleasePreview: null,
       directSourceManga: null,
       scrollPositions: {},
@@ -95,6 +98,7 @@ export const useAppStore = create<AppStore>()(
         set({
           detailSeriesId: null,
           detailInitialTab: undefined,
+          detailSkipInfo: false,
           clickedReleasePreview: null,
           directSourceManga: null,
         }),
@@ -152,6 +156,7 @@ export const useAppStore = create<AppStore>()(
           accountSection: 'main',
           detailSeriesId: null,
           detailInitialTab: undefined,
+          detailSkipInfo: false,
           clickedReleasePreview: null,
           directSourceManga: null,
         }),
@@ -166,6 +171,7 @@ export const useAppStore = create<AppStore>()(
         exploreQuery: state.exploreQuery,
         detailSeriesId: state.detailSeriesId,
         detailInitialTab: state.detailInitialTab,
+        detailSkipInfo: state.detailSkipInfo,
         clickedReleasePreview: state.clickedReleasePreview,
         directSourceManga: state.directSourceManga,
         scrollPositions: state.scrollPositions,
