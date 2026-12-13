@@ -31,6 +31,7 @@ import { getOriginFlag } from './origin';
 import { calculatePlayerDamage } from './rpg';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from './sensitive';
 import type { SearchJob } from './services/background-search';
+import { enrichSourcesWithNativeApkMetadata } from './services/extension-discovery';
 import { removeSourceFromFavorites } from './services/manga-sources';
 import { isSeriesUnregistered } from './services/releases';
 import { useAppStore } from './store/appStore';
@@ -112,6 +113,22 @@ export function App() {
 
   const reloadInstalledSourcesFromStorage = useCallback(() => {
     setInstalledSources(loadInstalledSources());
+  }, []);
+
+  useEffect(() => {
+    if (!isNativeRuntime() || installedSources.length === 0) return;
+    let cancelled = false;
+    enrichSourcesWithNativeApkMetadata(installedSources).then(({ items, changed }) => {
+      if (!cancelled && changed) {
+        setInstalledSources(items);
+        saveInstalledSources(items);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Sync native APK metadata once on startup
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const { pendingUpdates: pendingExtUpdates } = useExtensionUpdates({

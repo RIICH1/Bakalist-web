@@ -84,7 +84,12 @@ if (fs.existsSync(rootGradlePath)) {
   if (!rootGradle.includes('kotlin_version')) {
     rootGradle = rootGradle.replace(
       /buildscript\s*\{/,
-      "buildscript {\n    ext.kotlin_version = project.hasProperty('kotlin_version') ? rootProject.ext.kotlin_version : '1.9.24'",
+      "buildscript {\n    ext.kotlin_version = project.hasProperty('kotlin_version') ? rootProject.ext.kotlin_version : '2.0.21'",
+    );
+  } else {
+    rootGradle = rootGradle.replace(
+      /(ext\.kotlin_version\s*=[^\n]*?)'1\.\d+\.\d+'/,
+      "$1'2.0.21'",
     );
   }
 
@@ -321,6 +326,19 @@ public class ExtensionDetectorPlugin extends Plugin {
                     boolean isNsfw = meta != null && meta.getInt("tachiyomi.extension.nsfw", 0) == 1;
                     item.put("isNsfw", isNsfw);
                     item.put("isInstalled", true);
+                    item.put("apkPath", appInfo.sourceDir != null ? appInfo.sourceDir : "");
+
+                    String rawExtClass = meta != null ? meta.getString("tachiyomi.extension.class", "") : "";
+                    String resolvedExtClass = "";
+                    if (rawExtClass != null && !rawExtClass.trim().isEmpty()) {
+                        String firstClass = rawExtClass.split(";")[0].trim();
+                        if (firstClass.startsWith(".")) {
+                            resolvedExtClass = packageName + firstClass;
+                        } else {
+                            resolvedExtClass = firstClass;
+                        }
+                    }
+                    item.put("sourceClassName", resolvedExtClass);
 
                     String iconBase64 = extractIconBase64(pm, appInfo);
                     if (iconBase64 != null) {
@@ -1210,6 +1228,43 @@ public class AutoUpdaterPlugin extends Plugin {
 fs.writeFileSync(path.join(javaPackageDir, 'AutoUpdaterPlugin.java'), autoUpdaterJava, 'utf8');
 console.log(`Generated AutoUpdaterPlugin.java in ${javaPackageDir}`);
 
+// 2c. Copy native Tachiyomi runtime classes and TachiyomiExtensionHost plugin into android/app/src/main/java
+const nativeSrcRoot = path.join(root, 'scripts', 'android-native');
+const androidJavaRoot = path.join(androidDir, 'app', 'src', 'main', 'java');
+
+function copyDirRecursiveWithSubstitution(srcDir, destDir, replacements) {
+  if (!fs.existsSync(srcDir)) return 0;
+  let copiedCount = 0;
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copiedCount += copyDirRecursiveWithSubstitution(srcPath, destPath, replacements);
+    } else if (entry.isFile() && /\.(kt|java)$/i.test(entry.name)) {
+      let content = fs.readFileSync(srcPath, 'utf8');
+      for (const [token, val] of Object.entries(replacements)) {
+        content = content.split(token).join(val);
+      }
+      fs.writeFileSync(destPath, content, 'utf8');
+      copiedCount += 1;
+    }
+  }
+  return copiedCount;
+}
+
+const tachiyomiRuntimeDir = path.join(nativeSrcRoot, 'tachiyomi');
+const tachiyomiCopied = copyDirRecursiveWithSubstitution(tachiyomiRuntimeDir, androidJavaRoot, {
+  __APP_ID__: expectedAppId,
+});
+const pluginSrcDir = path.join(nativeSrcRoot, 'plugin');
+const pluginCopied = copyDirRecursiveWithSubstitution(pluginSrcDir, javaPackageDir, {
+  __APP_ID__: expectedAppId,
+});
+console.log(
+  `Copied ${tachiyomiCopied} Tachiyomi runtime files and ${pluginCopied} extension host plugin files into ${androidJavaRoot}.`,
+);
+
 const mainActivityJavaPath = path.join(javaPackageDir, 'MainActivity.java');
 const mainActivityKtPath = path.join(javaPackageDir, 'MainActivity.kt');
 if (fs.existsSync(mainActivityJavaPath)) {
@@ -1224,12 +1279,13 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ExtensionDetectorPlugin.class);
         registerPlugin(CloudflareSolverPlugin.class);
         registerPlugin(AutoUpdaterPlugin.class);
+        registerPlugin(TachiyomiExtensionHostPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }
 `;
   fs.writeFileSync(mainActivityJavaPath, mainActivityJava, 'utf8');
-  console.log('Registered ExtensionDetectorPlugin, CloudflareSolverPlugin, and AutoUpdaterPlugin in MainActivity.java.');
+  console.log('Registered ExtensionDetectorPlugin, CloudflareSolverPlugin, AutoUpdaterPlugin, and TachiyomiExtensionHostPlugin in MainActivity.java.');
 } else if (fs.existsSync(mainActivityKtPath)) {
   const mainActivityKt = `package ${expectedAppId}
 
@@ -1241,12 +1297,13 @@ class MainActivity : BridgeActivity() {
         registerPlugin(ExtensionDetectorPlugin::class.java)
         registerPlugin(CloudflareSolverPlugin::class.java)
         registerPlugin(AutoUpdaterPlugin::class.java)
+        registerPlugin(TachiyomiExtensionHostPlugin::class.java)
         super.onCreate(savedInstanceState)
     }
 }
 `;
   fs.writeFileSync(mainActivityKtPath, mainActivityKt, 'utf8');
-  console.log('Registered ExtensionDetectorPlugin, CloudflareSolverPlugin, and AutoUpdaterPlugin in MainActivity.kt.');
+  console.log('Registered ExtensionDetectorPlugin, CloudflareSolverPlugin, AutoUpdaterPlugin, and TachiyomiExtensionHostPlugin in MainActivity.kt.');
 }
 
 // 3. Ensure res/xml/file_paths.xml covers cache, files, external_cache, external_files
@@ -1399,9 +1456,61 @@ for (const gradleName of ['build.gradle', 'build.gradle.kts']) {
     gradle = gradle.replace(/(defaultConfig\s*\{)/, `$1\n        ${vnAssignment}`);
   }
 
+  // Enable multiDex for Tachiyomi runtime + extension host libraries
+  if (!gradle.includes('multiDexEnabled')) {
+    const mdxLine = isKts ? 'multiDexEnabled = true' : 'multiDexEnabled true';
+    gradle = gradle.replace(/(defaultConfig\s*\{)/, `$1\n        ${mdxLine}`);
+  }
+
+  // Ensure Tachiyomi/Mihon host runtime Maven Central dependencies are present
+  const runtimeDeps = [
+    'com.squareup.okhttp3:okhttp:4.12.0',
+    'org.jsoup:jsoup:1.18.3',
+    'io.reactivex:rxjava:1.3.8',
+    'uy.kohesive.injekt:injekt-core:1.16.1',
+    'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0',
+    'org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3',
+    'org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.7.3',
+    'com.google.code.gson:gson:2.11.0',
+    'androidx.preference:preference-ktx:1.2.1',
+    'app.cash.quickjs:quickjs-android:0.9.2',
+  ];
+  const missingDeps = runtimeDeps.filter((dep) => {
+    const [group, artifact] = dep.split(':');
+    return !gradle.includes(`${group}:${artifact}`);
+  });
+  if (missingDeps.length > 0 && /\ndependencies\s*\{/.test(gradle)) {
+    const depLines = missingDeps
+      .map((dep) => (isKts ? `    implementation("${dep}")` : `    implementation '${dep}'`))
+      .join('\n');
+    gradle = gradle.replace(/(\ndependencies\s*\{)/, `$1\n${depLines}`);
+  }
+
   fs.writeFileSync(appGradlePath, gradle, 'utf8');
   console.log(
     `Updated ${gradleName} -> applicationId=${expectedAppId}, versionName=${versionName}, versionCode=${versionCode}`,
   );
 }
+
+// 6. Preserve Tachiyomi host runtime classes from R8/ProGuard shrinking
+const proguardPath = path.join(androidDir, 'app', 'proguard-rules.pro');
+const proguardMarker = '# BakaList Tachiyomi Extension Host Runtime';
+if (fs.existsSync(proguardPath)) {
+  let pg = fs.readFileSync(proguardPath, 'utf8');
+  if (!pg.includes(proguardMarker)) {
+    pg += `\n${proguardMarker}
+-keep class eu.kanade.tachiyomi.** { *; }
+-keep interface eu.kanade.tachiyomi.** { *; }
+-keep class uy.kohesive.injekt.** { *; }
+-keep class rx.** { *; }
+-keep class okhttp3.** { *; }
+-keep class org.jsoup.** { *; }
+-keep class kotlinx.serialization.** { *; }
+-keep class app.cash.quickjs.** { *; }
+`;
+    fs.writeFileSync(proguardPath, pg, 'utf8');
+    console.log('Added Tachiyomi host runtime keep rules to proguard-rules.pro.');
+  }
+}
+
 

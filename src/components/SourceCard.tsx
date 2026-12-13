@@ -162,6 +162,11 @@ export function SourceCard({
               <span className="text-[11px] font-medium uppercase text-[#8A93A6]">
                 · {source.lang || 'ALL'}
               </span>
+              {(source.hasNativeApk || group?.runtime === 'native') && (
+                <span className="text-[11px] font-semibold text-[#34D399]">
+                  · APK nativo
+                </span>
+              )}
               {isFavorite && (
                 <span className="text-[11px] font-semibold text-[#FCA5A5]">
                   · Favorita

@@ -177,6 +177,10 @@ export function SourcesManagerModal({
                 version: nextVersion,
                 versionCode: nextVersionCode,
                 apkUrl: latest.apkUrl || inst.apkUrl,
+                apkPath: inst.apkPath,
+                sourceClassName: inst.sourceClassName,
+                nativeSourceId: inst.nativeSourceId,
+                hasNativeApk: inst.hasNativeApk ?? isDeviceInstalled,
                 nsfw: nextNsfw,
                 repoOrigin: nextOrigin,
                 adapterSupported: latest.adapterSupported,
@@ -710,9 +714,9 @@ export function SourcesManagerModal({
                             <span className="rounded bg-[#2D5BFF]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#6EA8FF]">
                               Activa
                             </span>
-                            {isDeviceApk && (
+                            {(isDeviceApk || src.hasNativeApk) && (
                               <span className="rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#00D68F]">
-                                APK instalado
+                                APK · Runtime nativo
                               </span>
                             )}
                             {src.adapterKind === 'dedicated' && (

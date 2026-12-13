@@ -67,6 +67,7 @@ export function ReaderModal({
   const [cfProgress, setCfProgress] = useState<{ elapsed: number; total: number } | null>(null);
   const [slowLoadHint, setSlowLoadHint] = useState(false);
   const attemptedNativeRef = useRef<Record<number, boolean>>({});
+  const extensionHeadersRef = useRef<Record<string, string>>({});
   const blobUrlsRef = useRef<string[]>([]);
 
   const revokeBlobUrls = useCallback(() => {
@@ -147,6 +148,7 @@ export function ReaderModal({
         customHeaders,
         forceRefresh,
       });
+      extensionHeadersRef.current = res.headers ?? {};
       setPages(res.pages);
       setResolvedSourceName(res.sourceName || sourceName || sourceId);
       setRequiresHeaders(Boolean(res.requiresHeaders));
@@ -186,12 +188,14 @@ export function ReaderModal({
     if (isNativeRuntime() && !attemptedNativeRef.current[idx] && rawSrc.startsWith('http')) {
       attemptedNativeRef.current[idx] = true;
       const cfSession = getCachedCfSession(rawSrc) || (baseUrl ? getCachedCfSession(baseUrl) : null);
-      const nativeHeaders: Record<string, string> = {};
-      const ref = customHeaders?.referer?.trim() || (baseUrl ? `${baseUrl.replace(/\/+$/, '')}/` : '');
+      const nativeHeaders: Record<string, string> = {
+        ...extensionHeadersRef.current,
+      };
+      const ref = customHeaders?.referer?.trim() || nativeHeaders.Referer || (baseUrl ? `${baseUrl.replace(/\/+$/, '')}/` : '');
       if (ref) nativeHeaders.Referer = ref;
-      const ua = customHeaders?.userAgent?.trim() || cfSession?.userAgent;
+      const ua = customHeaders?.userAgent?.trim() || cfSession?.userAgent || nativeHeaders['User-Agent'];
       if (ua) nativeHeaders['User-Agent'] = ua;
-      const ck = customHeaders?.cookie?.trim() || cfSession?.cookie;
+      const ck = customHeaders?.cookie?.trim() || cfSession?.cookie || nativeHeaders.Cookie;
       if (ck) nativeHeaders.Cookie = ck;
       const objUrl = await fetchNativeImageObjectUrl(rawSrc, nativeHeaders);
       if (objUrl) {

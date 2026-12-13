@@ -11,6 +11,8 @@ export interface NativeDetectedExtension {
   sourceName: string;
   isNsfw: boolean;
   isInstalled: boolean;
+  apkPath?: string;
+  sourceClassName?: string;
 }
 
 interface ExtensionDetectorPlugin {
@@ -44,6 +46,12 @@ function sanitizeDetectedItem(raw: unknown): NativeDetectedExtension | null {
     typeof obj.sourceName === 'string' && obj.sourceName.trim()
       ? obj.sourceName.trim()
       : packageName.split('.').pop() || appName;
+  const apkPath =
+    typeof obj.apkPath === 'string' && obj.apkPath.trim() ? obj.apkPath.trim() : undefined;
+  const sourceClassName =
+    typeof obj.sourceClassName === 'string' && obj.sourceClassName.trim()
+      ? obj.sourceClassName.trim()
+      : undefined;
 
   return {
     packageName,
@@ -55,6 +63,8 @@ function sanitizeDetectedItem(raw: unknown): NativeDetectedExtension | null {
     sourceName,
     isNsfw: Boolean(obj.isNsfw),
     isInstalled: obj.isInstalled !== false,
+    apkPath,
+    sourceClassName,
   };
 }
 

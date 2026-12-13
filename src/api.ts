@@ -1073,7 +1073,15 @@ export async function searchInSource(params: {
     throw new DOMException('Aborted', 'AbortError');
   }
   if (isCapacitorNative()) {
-    const directRes = await searchSourceDirect({ ...payload, signal });
+    const installedMatch = loadInstalledSources().find((s) => s.id === params.sourceId);
+    const directRes = await searchSourceDirect({
+      ...payload,
+      pkg: installedMatch?.pkg,
+      apkPath: installedMatch?.apkPath,
+      sourceClassName: installedMatch?.sourceClassName,
+      nativeSourceId: installedMatch?.nativeSourceId,
+      signal,
+    });
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
@@ -1193,8 +1201,13 @@ export async function fetchSourceChapters(params: {
   }
   try {
     if (isCapacitorNative()) {
+      const installedMatch = loadInstalledSources().find((s) => s.id === params.sourceId);
       const directRes = await fetchSourceChaptersDirect({
         sourceId: params.sourceId,
+        pkg: installedMatch?.pkg,
+        apkPath: installedMatch?.apkPath,
+        sourceClassName: installedMatch?.sourceClassName,
+        nativeSourceId: installedMatch?.nativeSourceId,
         baseUrl: params.baseUrl,
         seriesTitle: params.seriesTitle,
         alternativeTitles: params.alternativeTitles,
@@ -1284,8 +1297,13 @@ export async function fetchReaderPages(params: {
 }): Promise<ReaderPagesResult> {
   try {
     if (isCapacitorNative()) {
+      const installedMatch = loadInstalledSources().find((s) => s.id === params.sourceId);
       const directRes = await fetchReaderPagesDirect({
         sourceId: params.sourceId,
+        pkg: installedMatch?.pkg,
+        apkPath: installedMatch?.apkPath,
+        sourceClassName: installedMatch?.sourceClassName,
+        nativeSourceId: installedMatch?.nativeSourceId,
         chapterUrl: params.chapterUrl,
         seriesId: params.seriesId,
         chapter: params.chapter,

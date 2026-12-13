@@ -256,6 +256,10 @@ export interface CatalogSourceItem {
   version?: string;
   versionCode?: number;
   apkUrl?: string;
+  apkPath?: string;
+  sourceClassName?: string;
+  nativeSourceId?: string;
+  hasNativeApk?: boolean;
   nsfw?: 'SFW' | 'MIXED' | '18+';
   repoOrigin?: string;
   installedAt?: number;
@@ -309,6 +313,7 @@ export interface GlobalSourceSearchGroup {
   requiresHeaders?: boolean;
   error?: string;
   durationMs: number;
+  runtime?: 'native' | 'js' | 'server';
 }
 
 export interface GlobalSourceSearchResponse {
@@ -357,6 +362,8 @@ export interface ReaderPagesResult {
   sourceId: string;
   sourceName: string;
   baseUrl?: string;
+  headers?: Record<string, string>;
+  runtime?: 'native' | 'js' | 'server';
   isFallback?: boolean;
   requiresHeaders?: boolean;
   error?: string;

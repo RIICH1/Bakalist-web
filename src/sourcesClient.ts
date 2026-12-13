@@ -31,6 +31,15 @@ import {
   sleepMs,
 } from './domainRequestQueue';
 import { requestText, type NativeTextResponse } from './nativeHttp';
+import { ensureNativeRuntimeSourceLoaded } from './services/extension-discovery';
+import {
+  getChaptersFromNativeExtension,
+  getPagesFromNativeExtension,
+  isNativeExtensionRuntimeAvailable,
+  isNativeRuntimeCloudflareError,
+  isNativeRuntimeDnsError,
+  searchInNativeExtension,
+} from './services/extension-runtime';
 import { scrapeLocally, shouldPreferLocalWebView } from './services/local-scraper';
 import type {
   CatalogSourceItem,
@@ -2113,6 +2122,10 @@ async function withHardTimeout<T>(promise: Promise<T>, ms: number, onTimeout: ()
 
 export async function searchSourceDirect(params: {
   sourceId: string;
+  pkg?: string;
+  apkPath?: string;
+  sourceClassName?: string;
+  nativeSourceId?: string;
   sourceName?: string;
   lang?: string;
   baseUrl?: string;
@@ -2132,6 +2145,7 @@ export async function searchSourceDirect(params: {
   testedQueries?: string[];
   requiresHeaders?: boolean;
   error?: string;
+  runtime?: 'native' | 'js' | 'server';
 }> {
   if (params.signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
@@ -2177,7 +2191,111 @@ export async function searchSourceDirect(params: {
     testedQueries: string[];
     requiresHeaders?: boolean;
     error?: string;
+    runtime?: 'native' | 'js' | 'server';
   };
+
+  if (isNativeExtensionRuntimeAvailable()) {
+    try {
+      const loaded = await ensureNativeRuntimeSourceLoaded({
+        sourceId: ctx.sourceId,
+        pkg: params.pkg,
+        sourceName: ctx.name,
+        lang: ctx.lang,
+        baseUrl: ctx.baseUrl,
+        apkPath: params.apkPath,
+        sourceClassName: params.sourceClassName,
+        nativeSourceId: params.nativeSourceId,
+      });
+
+      if (loaded) {
+        const nativeBase = loaded.source.baseUrl || ctx.baseUrl;
+        const testedNative: string[] = [];
+        for (const candidateQ of orderedBatch.slice(0, 4)) {
+          if (params.signal?.aborted) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          testedNative.push(candidateQ);
+          const pageRes = await searchInNativeExtension(loaded.source.sourceId, candidateQ, 1);
+          const mappedResults: SourceMangaResult[] = (pageRes.mangas ?? [])
+            .filter((m) => Boolean(m?.title && (m.fullUrl || m.url)))
+            .map((m) => {
+              const resolvedUrl = m.fullUrl || toAbsoluteUrl(m.url, nativeBase);
+              return {
+                id: m.url || resolvedUrl,
+                title: m.title.trim(),
+                url: resolvedUrl,
+                coverUrl: m.thumbnailUrl ? toAbsoluteUrl(m.thumbnailUrl, nativeBase) : null,
+                sourceId: ctx.sourceId,
+                sourceName: ctx.name,
+                lang: loaded.source.lang || ctx.lang,
+                baseUrl: nativeBase,
+              };
+            });
+
+          if (mappedResults.length > 0) {
+            return {
+              sourceId: ctx.sourceId,
+              sourceName: ctx.name,
+              lang: loaded.source.lang || ctx.lang,
+              baseUrl: nativeBase,
+              status: 'ok',
+              results: mappedResults.slice(0, 24),
+              matchedQuery: candidateQ,
+              testedQueries: testedNative,
+              runtime: 'native',
+            };
+          }
+        }
+
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: loaded.source.lang || ctx.lang,
+          baseUrl: nativeBase,
+          status: 'empty',
+          results: [],
+          testedQueries: testedNative,
+          runtime: 'native',
+        };
+      }
+    } catch (nativeErr) {
+      if (isAbortError(nativeErr)) throw nativeErr;
+      if (isNativeRuntimeCloudflareError(nativeErr)) {
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+          status: 'cloudflare',
+          results: [],
+          testedQueries: orderedBatch.slice(0, 1),
+          requiresHeaders: true,
+          error:
+            nativeErr instanceof Error
+              ? nativeErr.message
+              : `Bloqueo Cloudflare al ejecutar la extensión ${ctx.name}.`,
+          runtime: 'native',
+        };
+      }
+      if (isNativeRuntimeDnsError(nativeErr)) {
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+          status: 'dns',
+          results: [],
+          testedQueries: orderedBatch.slice(0, 1),
+          error:
+            nativeErr instanceof Error
+              ? nativeErr.message
+              : `Error DNS conectando con ${ctx.name}.`,
+          runtime: 'native',
+        };
+      }
+      // Unexpected APK runtime load/parse error -> fall through seamlessly to JS scraper
+    }
+  }
 
   const runSearchLoop = async (): Promise<SearchOut> => {
     const testedQueries: string[] = [];
@@ -2210,6 +2328,7 @@ export async function searchSourceDirect(params: {
           results: outcome.results,
           matchedQuery: candidateQ,
           testedQueries,
+          runtime: 'js',
         };
       }
       if (!bestFailure || bestFailure.status === 'empty') {
@@ -2236,6 +2355,7 @@ export async function searchSourceDirect(params: {
       testedQueries,
       requiresHeaders: bestFailure?.requiresHeaders,
       error: bestFailure?.error,
+      runtime: 'js',
     };
   };
 
@@ -2290,6 +2410,10 @@ export async function globalSearchSourcesDirect(params: {
       const searchOut = await withHardTimeout(
         searchSourceDirect({
           sourceId: src.id,
+          pkg: src.pkg,
+          apkPath: src.apkPath,
+          sourceClassName: src.sourceClassName,
+          nativeSourceId: src.nativeSourceId,
           sourceName: src.name,
           lang: src.lang,
           baseUrl: src.baseUrl,
@@ -2334,6 +2458,7 @@ export async function globalSearchSourcesDirect(params: {
         requiresHeaders: searchOut.requiresHeaders,
         error: searchOut.error,
         durationMs: Date.now() - started,
+        runtime: searchOut.runtime,
       };
     }
   }
@@ -2381,6 +2506,10 @@ export function clearClientSourceCaches(): void {
 
 export async function fetchSourceChaptersDirect(params: {
   sourceId: string;
+  pkg?: string;
+  apkPath?: string;
+  sourceClassName?: string;
+  nativeSourceId?: string;
   baseUrl?: string;
   seriesTitle: string;
   alternativeTitles?: string[];
@@ -2421,6 +2550,145 @@ export async function fetchSourceChaptersDirect(params: {
     }
     return out;
   };
+
+  if (isNativeExtensionRuntimeAvailable()) {
+    try {
+      const loaded = await ensureNativeRuntimeSourceLoaded({
+        sourceId: ctx.sourceId,
+        pkg: params.pkg,
+        sourceName: ctx.name,
+        lang: ctx.lang,
+        baseUrl: ctx.baseUrl,
+        apkPath: params.apkPath,
+        sourceClassName: params.sourceClassName,
+        nativeSourceId: params.nativeSourceId,
+      });
+
+      if (loaded) {
+        const nativeBase = loaded.source.baseUrl || ctx.baseUrl;
+        let nativeTargetUrl = params.mangaUrl;
+        let matchedManga: SourceMangaResult | null = null;
+
+        if (!nativeTargetUrl) {
+          const allQueries = buildTitleBatch(params.seriesTitle, params.alternativeTitles);
+          const candidateMangas: SourceMangaResult[] = [];
+          for (const candidateQ of allQueries.slice(0, 3)) {
+            const pageRes = await searchInNativeExtension(loaded.source.sourceId, candidateQ, 1);
+            for (const m of pageRes.mangas ?? []) {
+              if (!m?.title || (!m.fullUrl && !m.url)) continue;
+              const abs = m.fullUrl || toAbsoluteUrl(m.url, nativeBase);
+              candidateMangas.push({
+                id: m.url || abs,
+                title: m.title.trim(),
+                url: abs,
+                coverUrl: m.thumbnailUrl ? toAbsoluteUrl(m.thumbnailUrl, nativeBase) : null,
+                sourceId: ctx.sourceId,
+                sourceName: ctx.name,
+                lang: loaded.source.lang || ctx.lang,
+                baseUrl: nativeBase,
+              });
+            }
+            if (candidateMangas.length > 0) break;
+          }
+
+          let best: { item: SourceMangaResult; score: number } | null = null;
+          for (const item of candidateMangas) {
+            let sc = scoreTitleMatch(params.seriesTitle, item.title);
+            for (const q of allQueries) {
+              sc = Math.max(sc, scoreTitleMatch(q, item.title));
+            }
+            if (!best || sc > best.score) {
+              best = { item, score: sc };
+            }
+          }
+          if (!best || best.score < 20) {
+            return {
+              sourceId: ctx.sourceId,
+              sourceName: ctx.name,
+              baseUrl: nativeBase,
+              matchedManga: null,
+              chapters: [],
+              error: `No se encontró "${params.seriesTitle}" automáticamente en ${ctx.name}. Usa el buscador manual de fuente.`,
+            };
+          }
+          matchedManga = best.item;
+          nativeTargetUrl = best.item.url;
+        }
+
+        const nativeChapters = await getChaptersFromNativeExtension(
+          loaded.source.sourceId,
+          nativeTargetUrl,
+          params.seriesTitle,
+        );
+        const mappedChapters: ChapterInfo[] = nativeChapters
+          .filter((ch) => Boolean(ch?.url || ch?.fullUrl))
+          .map((ch) => {
+            const chUrl = ch.fullUrl || toAbsoluteUrl(ch.url, nativeBase);
+            const num =
+              typeof ch.chapterNumber === 'number' && Number.isFinite(ch.chapterNumber) && ch.chapterNumber >= 0
+                ? ch.chapterNumber
+                : parseChapterNumber(ch.name || '');
+            const dateStr =
+              typeof ch.dateUpload === 'number' && ch.dateUpload > 0
+                ? new Date(ch.dateUpload).toISOString().slice(0, 10)
+                : 'Disponible';
+            return {
+              id: `${ctx.sourceId}:${ch.url || chUrl}`,
+              number: num,
+              title: ch.name || (num > 0 ? `Capítulo ${num}` : 'Capítulo'),
+              url: chUrl,
+              date: dateStr,
+              group: ch.scanlator || loaded.source.name || ctx.name,
+              lang: loaded.source.lang || ctx.lang,
+              sourceId: ctx.sourceId,
+              sourceName: ctx.name,
+              baseUrl: nativeBase,
+            };
+          });
+
+        return returnChapters({
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: nativeBase,
+          matchedManga,
+          chapters: mappedChapters,
+          error:
+            mappedChapters.length === 0
+              ? `La serie se encontró en ${ctx.name}, pero no se detectaron capítulos públicos.`
+              : undefined,
+        });
+      }
+    } catch (nativeErr) {
+      if (isNativeRuntimeCloudflareError(nativeErr)) {
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+          matchedManga: null,
+          chapters: [],
+          requiresHeaders: true,
+          error:
+            nativeErr instanceof Error
+              ? nativeErr.message
+              : `Fallo al evitar Cloudflare en ${ctx.name}.`,
+        };
+      }
+      if (isNativeRuntimeDnsError(nativeErr)) {
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+          matchedManga: null,
+          chapters: [],
+          error:
+            nativeErr instanceof Error
+              ? nativeErr.message
+              : `Host no disponible / DNS en ${ctx.name}.`,
+        };
+      }
+      // Fall through cleanly to JS scraper on unexpected native APK error
+    }
+  }
 
   try {
     const normalizeZonaTmoTarget = (rawUrl: string): string => {
@@ -3026,6 +3294,10 @@ export async function fetchSourceChaptersDirect(params: {
 
 export async function fetchReaderPagesDirect(params: {
   sourceId: string;
+  pkg?: string;
+  apkPath?: string;
+  sourceClassName?: string;
+  nativeSourceId?: string;
   chapterUrl?: string;
   seriesId?: number;
   chapter?: number;
@@ -3035,7 +3307,7 @@ export async function fetchReaderPagesDirect(params: {
 }): Promise<ReaderPagesResult> {
   const ctx = resolveAdapterContext(params.sourceId, params.baseUrl, params.customHeaders);
 
-  if (!params.chapterUrl || !params.chapterUrl.startsWith('http')) {
+  if (!params.chapterUrl || (!params.chapterUrl.startsWith('http') && !params.chapterUrl.startsWith('/'))) {
     return {
       pages: [],
       sourceId: ctx.sourceId,
@@ -3068,6 +3340,60 @@ export async function fetchReaderPagesDirect(params: {
     }
     return result;
   };
+
+  if (isNativeExtensionRuntimeAvailable()) {
+    try {
+      const loaded = await ensureNativeRuntimeSourceLoaded({
+        sourceId: ctx.sourceId,
+        pkg: params.pkg,
+        sourceName: ctx.name,
+        lang: ctx.lang,
+        baseUrl: ctx.baseUrl,
+        apkPath: params.apkPath,
+        sourceClassName: params.sourceClassName,
+        nativeSourceId: params.nativeSourceId,
+      });
+      if (loaded) {
+        const pagesRes = await getPagesFromNativeExtension(
+          loaded.source.sourceId,
+          params.chapterUrl,
+        );
+        const nativeBase = pagesRes.baseUrl || loaded.source.baseUrl || ctx.baseUrl;
+        const pageUrls = (pagesRes.pages ?? [])
+          .map((p) => (p.imageUrl || p.pageUrl || '').trim())
+          .filter(Boolean)
+          .map((u) => (u.startsWith('http') ? u : toAbsoluteUrl(u, nativeBase)));
+
+        if (pageUrls.length > 0) {
+          return storePages({
+            pages: pageUrls,
+            sourceId: ctx.sourceId,
+            sourceName: ctx.name,
+            baseUrl: nativeBase,
+            headers: pagesRes.headers,
+            runtime: 'native',
+            isFallback: false,
+          });
+        }
+      }
+    } catch (nativeErr) {
+      if (isNativeRuntimeCloudflareError(nativeErr)) {
+        return {
+          pages: [],
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+          requiresHeaders: true,
+          runtime: 'native',
+          error:
+            nativeErr instanceof Error
+              ? nativeErr.message
+              : `Bloqueo Cloudflare al cargar páginas desde ${ctx.name}.`,
+        };
+      }
+      // Fall through cleanly to JS scraper on unexpected native APK error
+    }
+  }
 
   try {
     if (ctx.adapterId === 'mangadex') {
