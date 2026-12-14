@@ -24,6 +24,12 @@ import {
 } from '../keiyoushiClient';
 import { resolveEffectiveSensitivePolicy } from '../sensitive';
 import {
+  isBakalistBridgeAvailable,
+  loadBakalistBridgeExtensions,
+  resolveBridgeLoadStatus,
+  useBakalistBridgeState,
+} from '../services/bakalistBridge';
+import {
   enrichSourcesWithNativeApkMetadata,
   preloadAllInstalledNativeExtensions,
 } from '../services/extension-discovery';
@@ -39,6 +45,7 @@ import type {
   UserProfile,
 } from '../types';
 import { ExtensionIcon } from './Common';
+import { ExtensionsScreen } from './ExtensionsScreen';
 import { ExtensionUpdateCard } from './ExtensionUpdateCard';
 
 export function SourcesManagerModal({
@@ -68,7 +75,7 @@ export function SourcesManagerModal({
   onUpdateSettings: (next: AccountSettings) => void;
   onOpenGlobalSearch?: () => void;
 }) {
-  const [activeTab, setActiveTab] = useState<'installed' | 'catalog'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'installed' | 'catalog' | 'native'>(initialTab);
   const [catalog, setCatalog] = useState<CatalogSourceItem[]>([]);
   const [catalogTotal, setCatalogTotal] = useState(0);
   const [catalogWarning, setCatalogWarning] = useState<string | undefined>(undefined);
@@ -100,7 +107,9 @@ export function SourcesManagerModal({
   } | null>(null);
 
   const runtimeStates = useNativeExtensionRuntimeStates();
+  const bridgeState = useBakalistBridgeState();
   const canRunNativeHost = isNativeExtensionRuntimeAvailable();
+  const canUseBakalistBridge = isBakalistBridgeAvailable();
 
   const {
     pendingUpdates,
@@ -320,6 +329,9 @@ export function SourcesManagerModal({
         setDetectedPending(res.items);
         openConfirmDialog(res.items, 'detected');
       }
+      if (canUseBakalistBridge) {
+        void loadBakalistBridgeExtensions(true);
+      }
       void checkExtUpdates(true);
     } finally {
       setDetectingExtensions(false);
@@ -339,6 +351,29 @@ export function SourcesManagerModal({
     setVerifyingNative(true);
     setNativeVerifySummary(null);
     try {
+      if (!canRunNativeHost && canUseBakalistBridge) {
+        const res = await loadBakalistBridgeExtensions(true);
+        const enriched = await enrichSourcesWithNativeApkMetadata(installedSources, false);
+        if (enriched.changed) {
+          onUpdateInstalled(enriched.items);
+        }
+        const summaryText = res.error
+          ? `Error cargando extensiones nativas: ${res.error}`
+          : res.totalApks === 0
+            ? `Bridge nativo OK (${res.durationMs}ms). No hay APKs de extensiones Tachiyomi/Mihon instalados en el dispositivo.`
+            : `Bridge nativo ${res.failedCount === 0 ? 'OK' : 'CON ERRORES'}: ${res.loadedCount}/${res.totalApks} APKs cargados (${res.sources.length} fuentes) en ${res.durationMs}ms`;
+        setNativeVerifySummary({
+          ok: !res.error && res.failedCount === 0,
+          text: summaryText,
+          failedDetails: res.failed.map((f) => ({
+            packageName: f.packageName,
+            appName: f.appName,
+            error: f.error,
+          })),
+        });
+        return;
+      }
+
       const result = await preloadAllInstalledNativeExtensions(true);
       const enriched = await enrichSourcesWithNativeApkMetadata(installedSources, false);
       if (enriched.changed) {
@@ -501,7 +536,7 @@ export function SourcesManagerModal({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 border-b border-white/[0.06] bg-[#0B0F1A]/60">
+        <div className={`grid border-b border-white/[0.06] bg-[#0B0F1A]/60 ${canUseBakalistBridge ? 'grid-cols-3' : 'grid-cols-2'}`}>
           <button
             type="button"
             onClick={() => setActiveTab('installed')}
@@ -528,6 +563,17 @@ export function SourcesManagerModal({
           >
             Catálogo Keiyoushi ({catalogTotal})
           </button>
+          {canUseBakalistBridge && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('native')}
+              className={`py-2.5 text-xs font-bold transition ${
+                activeTab === 'native' ? 'border-b-2 border-[#2D5BFF] text-white' : 'text-[#8A93A6] hover:text-white'
+              }`}
+            >
+              Bridge APK ({bridgeState.loadedCount})
+            </button>
+          )}
         </div>
 
         {(detectedPending.length > 0 || detectFeedback) && (
@@ -585,7 +631,7 @@ export function SourcesManagerModal({
                   <FolderSearch className="h-3 w-3 text-[#6EA8FF]" />
                   {detectingExtensions ? 'Buscando...' : 'Detectar instaladas'}
                 </button>
-                {canRunNativeHost && (
+                {(canRunNativeHost || canUseBakalistBridge) && (
                   <button
                     type="button"
                     onClick={() => void handleVerifyNativeRuntime()}
@@ -786,6 +832,19 @@ export function SourcesManagerModal({
                   const runtimeState =
                     (src.pkg ? runtimeStates[src.pkg.toLowerCase()] : undefined) ||
                     runtimeStates[src.id.toLowerCase()];
+                  const bridgeStatus = resolveBridgeLoadStatus(bridgeState, src);
+                  const isConfirmedNativeLoaded =
+                    bridgeStatus.status === 'loaded' ||
+                    (canRunNativeHost && runtimeState?.status === 'loaded');
+                  const nativeLoadFailure =
+                    bridgeStatus.status === 'failed'
+                      ? bridgeStatus.error
+                      : canRunNativeHost && runtimeState?.status === 'failed'
+                        ? runtimeState.lastError
+                        : undefined;
+                  const isNativeLoading =
+                    (bridgeState.loading && isDeviceApk && !isConfirmedNativeLoaded) ||
+                    (canRunNativeHost && runtimeState?.status === 'loading');
                   const hasCustomHeaders = Boolean(
                     settings.sourceHeaders?.[src.id]?.referer ||
                       settings.sourceHeaders?.[src.id]?.userAgent ||
@@ -810,24 +869,27 @@ export function SourcesManagerModal({
                             <span className="rounded bg-[#2D5BFF]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#6EA8FF]">
                               Activa
                             </span>
-                            {runtimeState?.status === 'loaded' ? (
+                            {isConfirmedNativeLoaded ? (
                               <span className="rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#34D399]">
                                 ✅ Nativo cargado
-                                {typeof runtimeState.durationMs === 'number'
+                                {typeof bridgeStatus.sourcesCount === 'number' && bridgeStatus.sourcesCount > 1
+                                  ? ` (${bridgeStatus.sourcesCount})`
+                                  : ''}
+                                {typeof runtimeState?.durationMs === 'number'
                                   ? ` · ${runtimeState.durationMs}ms`
                                   : ''}
                               </span>
-                            ) : runtimeState?.status === 'failed' ? (
+                            ) : nativeLoadFailure ? (
                               <span className="rounded bg-[#EF4444]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#F87171]">
-                                ❌ Error nativo (JS)
+                                ❌ Error carga APK
                               </span>
-                            ) : runtimeState?.status === 'loading' ? (
+                            ) : isNativeLoading ? (
                               <span className="rounded bg-[#2D5BFF]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#6EA8FF]">
                                 Cargando APK...
                               </span>
                             ) : isDeviceApk ? (
-                              <span className="rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#00D68F]">
-                                APK listo (sin cargar)
+                              <span className="rounded bg-[#1A2233] px-1.5 py-0.5 text-[10px] font-semibold text-[#8A93A6]">
+                                APK detectado
                               </span>
                             ) : canRunNativeHost ? (
                               <span className="rounded bg-[#EF4444]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#FCA5A5]">
@@ -843,9 +905,9 @@ export function SourcesManagerModal({
                           <p className="mt-0.5 truncate text-[11px] text-[#8A93A6]">
                             {src.repoOrigin || 'Keiyoushi'} · {src.baseUrl}
                           </p>
-                          {runtimeState?.status === 'failed' && runtimeState.lastError && (
+                          {nativeLoadFailure && (
                             <p className="mt-0.5 truncate text-[10px] text-[#FCA5A5]">
-                              Runtime: {runtimeState.lastError}
+                              Bridge: {nativeLoadFailure}
                             </p>
                           )}
                         </div>
@@ -991,6 +1053,10 @@ export function SourcesManagerModal({
                 )}
               </>
             )}
+          </div>
+        ) : activeTab === 'native' ? (
+          <div className="flex-1 overflow-y-auto text-xs">
+            <ExtensionsScreen />
           </div>
         ) : (
           <div className="flex-1 space-y-3 overflow-y-auto p-4 text-xs">

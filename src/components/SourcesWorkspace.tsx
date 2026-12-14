@@ -25,11 +25,23 @@ import {
 } from '../cloudflareSolver';
 import { useBackgroundSearch } from '../hooks/useBackgroundSearch';
 import {
+  isBakalistBridgeAvailable,
+  isSourceMatchedInBridgeState,
+  loadBakalistBridgeExtensions,
+  useBakalistBridgeState,
+} from '../services/bakalistBridge';
+import { chapterDownloader } from '../services/chapter-downloader';
+import {
   getFavoriteSource,
   getMangaKey,
   setFavoriteSource,
   sortSourcesForManga,
 } from '../services/manga-sources';
+import {
+  AUTO_DISABLED_MESSAGE,
+  reactivateSource,
+  useSourceReliability,
+} from '../services/source-reliability';
 import { useAppStore } from '../store/appStore';
 import type {
   AccountSettings,
@@ -201,13 +213,26 @@ export function SourcesWorkspace({
     initialAlternativeTitles.length > 0 ? initialQuery.trim().toLowerCase() : '',
   );
   const initialChapterBootedRef = useRef(false);
+  const bridgeState = useBakalistBridgeState();
+  const reliabilityMap = useSourceReliability();
+  const [downloadSyncTick, setDownloadSyncTick] = useState(0);
 
   useEffect(() => {
     mountedRef.current = true;
+    if (isBakalistBridgeAvailable() && !bridgeState.initialized && !bridgeState.loading) {
+      void loadBakalistBridgeExtensions(false);
+    }
+    void chapterDownloader.listDownloadedChapters();
+    const unsubDownloads = chapterDownloader.subscribe(() => {
+      if (mountedRef.current) {
+        setDownloadSyncTick((v) => v + 1);
+      }
+    });
     return () => {
       mountedRef.current = false;
+      unsubDownloads();
     };
-  }, []);
+  }, [bridgeState.initialized, bridgeState.loading]);
 
   useEffect(() => {
     if (!searching && !chaptersLoading) {
@@ -263,8 +288,9 @@ export function SourcesWorkspace({
   ]);
 
   const orderedSources = useMemo(() => {
+    void reliabilityMap;
     return sortSourcesForManga(availableSources, mangaKey, settings, langFilter);
-  }, [availableSources, mangaKey, settings, langFilter]);
+  }, [availableSources, mangaKey, settings, langFilter, reliabilityMap]);
 
   const sourceLangCounts = useMemo(() => {
     const counts: Record<WorkspaceLangFilter, number> = {
@@ -392,7 +418,12 @@ export function SourcesWorkspace({
   }, [savedWorkspace, directSourceManga, loadChapters]);
 
   const runSearch = useCallback(
-    (e?: React.FormEvent, overrideQuery?: string, overrideAlts?: string[]) => {
+    (
+      e?: React.FormEvent,
+      overrideQuery?: string,
+      overrideAlts?: string[],
+      forceRefresh = false,
+    ) => {
       e?.preventDefault();
       const clean = (overrideQuery ?? query).trim();
       const targetSources = scopedSources;
@@ -417,6 +448,7 @@ export function SourcesWorkspace({
         sources: targetSources,
         sourceHeaders: settings.sourceHeaders,
         skipAltResolution,
+        forceRefresh,
       });
     },
     [
@@ -449,6 +481,13 @@ export function SourcesWorkspace({
     }
   }
 
+  function handleReactivateSource(src: CatalogSourceItem) {
+    reactivateSource(src.id);
+    if ((submittedQuery || query).trim()) {
+      void retrySingleSource(src);
+    }
+  }
+
   function handleStopSearch() {
     cancelBgSearch();
   }
@@ -475,7 +514,13 @@ export function SourcesWorkspace({
   }
 
   const completedCount = useMemo(
-    () => scopedSources.filter((s) => Boolean(groupsById[s.id]) && !loadingIds[s.id]).length,
+    () =>
+      scopedSources.filter(
+        (s) =>
+          Boolean(groupsById[s.id]) &&
+          !loadingIds[s.id] &&
+          groupsById[s.id]?.error !== AUTO_DISABLED_MESSAGE,
+      ).length,
     [scopedSources, groupsById, loadingIds],
   );
   const withResultsCount = useMemo(
@@ -485,10 +530,15 @@ export function SourcesWorkspace({
   const errorSourcesCount = useMemo(
     () =>
       scopedSources.filter((s) => {
+        if (reliabilityMap[s.id]?.disabled) return true;
         const st = groupsById[s.id]?.status;
         return st === 'cloudflare' || st === 'dns' || st === 'parse' || st === 'error';
       }).length,
-    [scopedSources, groupsById],
+    [scopedSources, groupsById, reliabilityMap],
+  );
+  const autoDisabledCount = useMemo(
+    () => scopedSources.filter((s) => Boolean(reliabilityMap[s.id]?.disabled)).length,
+    [scopedSources, reliabilityMap],
   );
   const pinnedCount = useMemo(
     () => scopedSources.filter((s) => Boolean(s.pinned)).length,
@@ -504,12 +554,13 @@ export function SourcesWorkspace({
       if (resultFilterTab === 'PINNED') return Boolean(src.pinned);
       if (resultFilterTab === 'WITH_RESULTS') return (groupsById[src.id]?.results.length ?? 0) > 0;
       if (resultFilterTab === 'ERRORS') {
+        if (reliabilityMap[src.id]?.disabled) return true;
         const st = groupsById[src.id]?.status;
         return st === 'cloudflare' || st === 'dns' || st === 'parse' || st === 'error';
       }
       return true;
     });
-  }, [scopedSources, resultFilterTab, groupsById]);
+  }, [scopedSources, resultFilterTab, groupsById, reliabilityMap]);
 
   // Real client-side chapter language filtering (instant, no reload)
   const chapterLangCounts = useMemo(() => {
@@ -782,10 +833,30 @@ export function SourcesWorkspace({
                 </span>
               </>
             ) : (
-              <span className="font-semibold tabular-nums text-[#B8C0D2]">
-                Consultadas {completedCount} fuentes · {totalFoundResults} resultados en {withResultsCount} fuentes
-                {errorSourcesCount > 0 ? ` · ${errorSourcesCount} con error` : ''}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold tabular-nums text-[#B8C0D2]">
+                  Consultadas {completedCount}/{searchTotalCount || completedCount} fuentes · {totalFoundResults} resultados en {withResultsCount} fuentes
+                  {errorSourcesCount > 0 ? ` · ${errorSourcesCount} con error` : ''}
+                  {autoDisabledCount > 0 ? ` · ${autoDisabledCount} desactivadas` : ''}
+                  {bgJob?.fromCache ? ' · En caché (<1h)' : ''}
+                </span>
+                {bgJob?.refreshingInBackground && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6EA8FF]">
+                    <RefreshCw className="h-3 w-3 animate-spin" />
+                    Actualizando en segundo plano...
+                  </span>
+                )}
+                {submittedQuery && !bgJob?.refreshingInBackground && (
+                  <button
+                    type="button"
+                    onClick={() => runSearch(undefined, submittedQuery, undefined, true)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#0B0F1A] px-2 py-0.5 text-[10px] font-semibold text-[#6EA8FF] hover:text-white"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Actualizar
+                  </button>
+                )}
+              </div>
             )}
           </div>
 
@@ -873,6 +944,8 @@ export function SourcesWorkspace({
                   submittedQuery={submittedQuery}
                   linkedMangaUrl={linkedManga?.url}
                   isFavorite={favoriteSourceId === src.id}
+                  isNativeLoaded={isSourceMatchedInBridgeState(bridgeState, src)}
+                  reliability={reliabilityMap[src.id]}
                   isSolvingCf={solvingCfId === src.id}
                   cfProgress={cfProgress}
                   canUseNativeCfSolver={canUseNativeCfSolver}
@@ -880,6 +953,7 @@ export function SourcesWorkspace({
                   onTogglePin={onTogglePin}
                   onSelectManga={handleSelectResultManga}
                   onRetry={(s) => void retrySingleSource(s)}
+                  onReactivate={handleReactivateSource}
                   onSolveCloudflare={(s) => void handleSolveCloudflare(s, 'search')}
                   onOpenSourcesManager={onOpenSourcesManager}
                 />
@@ -1052,10 +1126,23 @@ export function SourcesWorkspace({
               {filteredChapters.map((ch, idx) => {
                 const mangaTitle = linkedManga?.title || initialQuery || query || 'Lectura';
                 const chapterNum = ch.number || idx + 1;
+                const isOfflineDownloaded =
+                  downloadSyncTick >= 0 &&
+                  chapterDownloader.isChapterDownloadedSync({
+                    mangaId: mangaKey,
+                    seriesId,
+                    mangaTitle,
+                    sourceId: ch.sourceId,
+                    chapterNumber: chapterNum,
+                    chapterId: ch.id,
+                    chapterUrl: ch.url,
+                  });
                 return (
                   <div
                     key={`${ch.id || ch.number}-${ch.lang || ''}-${idx}`}
-                    className="flex w-full items-center gap-1 rounded-xl border border-white/[0.06] bg-[#0B0F1A] pr-1.5 transition hover:border-[#2D5BFF]"
+                    className={`flex w-full items-center gap-1 rounded-xl border bg-[#0B0F1A] pr-1.5 transition hover:border-[#2D5BFF] ${
+                      isOfflineDownloaded ? 'border-[#00D68F]/25' : 'border-white/[0.06]'
+                    }`}
                   >
                     <button
                       type="button"
@@ -1079,6 +1166,11 @@ export function SourcesWorkspace({
                           {ch.lang && (
                             <span className="shrink-0 rounded bg-[#1A2233] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#6EA8FF]">
                               {ch.lang}
+                            </span>
+                          )}
+                          {isOfflineDownloaded && (
+                            <span className="shrink-0 rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#00D68F]">
+                              Offline
                             </span>
                           )}
                           <p className="truncate text-xs font-bold text-white sm:text-sm">{ch.title}</p>

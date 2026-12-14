@@ -5,6 +5,7 @@ import type {
   SourceCustomHeaders,
   SourceMangaResult,
 } from '../types';
+import { getSourcePriorityScore, isSourceAutoDisabled } from './source-reliability';
 
 export interface MangaKeyInput {
   seriesId?: number;
@@ -101,13 +102,22 @@ export function sortSourcesForManga(
       const bFav = b.id === favoriteId ? 1 : 0;
       if (bFav !== aFav) return bFav - aFav;
     }
+    const aDisabled = isSourceAutoDisabled(a.id) ? 1 : 0;
+    const bDisabled = isSourceAutoDisabled(b.id) ? 1 : 0;
+    if (aDisabled !== bDisabled) return aDisabled - bDisabled;
+
     const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
     if (pinDiff !== 0) return pinDiff;
+
     if (preferredLangCode && preferredLangCode !== 'ALL') {
       const aLang = (a.lang || '').toLowerCase().startsWith(preferredLangCode) ? 1 : 0;
       const bLang = (b.lang || '').toLowerCase().startsWith(preferredLangCode) ? 1 : 0;
       if (bLang !== aLang) return bLang - aLang;
     }
+
+    const reliabilityDiff = getSourcePriorityScore(b.id) - getSourcePriorityScore(a.id);
+    if (reliabilityDiff !== 0) return reliabilityDiff;
+
     return a.name.localeCompare(b.name);
   });
 }
@@ -245,3 +255,11 @@ export async function searchChaptersWithFavoriteFallback(params: {
     triedSources,
   };
 }
+
+export {
+  searchMangaWithFallback,
+  type PartialSourceSearchEvent,
+  type SearchMangaWithFallbackParams,
+  type SearchMangaWithFallbackResult,
+} from './search-orchestrator';
+

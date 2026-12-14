@@ -65,7 +65,7 @@ export function DownloadManager({
     return unsubscribe;
   }, [loadDownloads]);
 
-  const currentMaxMb = settings.offlineMaxMb ?? 1024;
+  const currentMaxMb = settings.offlineMaxMb ?? 500;
   const maxBytes = currentMaxMb > 0 ? currentMaxMb * 1024 * 1024 : 0;
   const usedRatio =
     maxBytes > 0 ? Math.min(100, Math.round((totalBytes / maxBytes) * 100)) : 0;
@@ -96,7 +96,7 @@ export function DownloadManager({
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-bold text-white">Lectura Offline y Almacenamiento</h2>
+          <h2 className="text-sm font-bold text-white">Descargas (Lectura Offline)</h2>
           <p className="text-xs text-[#8A93A6] tabular-nums">
             {chapters.length} {chapters.length === 1 ? 'capítulo guardado' : 'capítulos guardados'} ·{' '}
             {formatBytesMb(totalBytes)} usados

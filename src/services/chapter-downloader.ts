@@ -51,6 +51,7 @@ export interface DownloadedChapterMetadata {
   baseUrl?: string;
   downloadedAt: number;
   totalPages: number;
+  failedPages?: number;
   sizeBytes: number;
   pages: DownloadedPageEntry[];
 }
@@ -534,7 +535,7 @@ class ChapterDownloaderService {
       throw new Error(networkError);
     }
 
-    const maxMb = settings.offlineMaxMb ?? 1024;
+    const maxMb = settings.offlineMaxMb ?? 500;
     if (maxMb > 0) {
       const usedBytes = await this.getDownloadedSize();
       const limitBytes = maxMb * 1024 * 1024;
@@ -567,6 +568,8 @@ class ChapterDownloaderService {
 
     try {
       let imageUrls = (params.imageUrls ?? []).filter(Boolean);
+      let resolvedHeaders: Record<string, string> | undefined;
+      let resolvedBaseUrl = params.baseUrl;
       if (imageUrls.length === 0) {
         this.setProgress(
           {
@@ -597,6 +600,8 @@ class ChapterDownloaderService {
         if (controller.signal.aborted) {
           throw new DOMException('Aborted', 'AbortError');
         }
+        resolvedHeaders = resolved.headers;
+        resolvedBaseUrl = resolved.baseUrl || resolvedBaseUrl;
         imageUrls = (resolved.pages ?? []).filter(Boolean);
         if (imageUrls.length === 0) {
           throw new Error(
@@ -608,6 +613,7 @@ class ChapterDownloaderService {
       const total = imageUrls.length;
       const pagesMeta: DownloadedPageEntry[] = [];
       let totalBytes = 0;
+      let failedPagesCount = 0;
 
       this.setProgress(
         {
@@ -632,55 +638,76 @@ class ChapterDownloaderService {
         }
 
         const pageUrl = imageUrls[i];
-        let payload: { bytes: Uint8Array; mimeType: string } | null = null;
+        try {
+          let payload: { bytes: Uint8Array; mimeType: string } | null = null;
 
-        if (pageUrl.startsWith('data:')) {
-          const match = pageUrl.match(/^data:([^;]+);base64,(.+)$/);
-          if (match) {
-            payload = {
-              mimeType: match[1] || 'image/jpeg',
-              bytes: base64ToBytes(match[2]),
+          if (pageUrl.startsWith('data:')) {
+            const match = pageUrl.match(/^data:([^;]+);base64,(.+)$/);
+            if (match) {
+              payload = {
+                mimeType: match[1] || 'image/jpeg',
+                bytes: base64ToBytes(match[2]),
+              };
+            }
+          } else {
+            const headers = {
+              ...(resolvedHeaders ?? {}),
+              ...this.buildImageRequestHeaders(
+                pageUrl,
+                params.chapterUrl,
+                resolvedBaseUrl,
+                params.customHeaders,
+              ),
             };
-          }
-        } else {
-          const headers = this.buildImageRequestHeaders(
-            pageUrl,
-            params.chapterUrl,
-            params.baseUrl,
-            params.customHeaders,
-          );
-          payload = await fetchImageBytes(pageUrl, headers, 25000, controller.signal);
-          if (!payload && !controller.signal.aborted) {
-            await new Promise((r) => setTimeout(r, 600));
             payload = await fetchImageBytes(pageUrl, headers, 25000, controller.signal);
+            if (!payload && !controller.signal.aborted) {
+              await new Promise((r) => setTimeout(r, 600));
+              payload = await fetchImageBytes(pageUrl, headers, 25000, controller.signal);
+            }
           }
+
+          if (controller.signal.aborted) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          if (!payload || payload.bytes.length === 0) {
+            failedPagesCount += 1;
+            console.warn(
+              `[ChapterDownloader] Página ${i + 1}/${total} vacía o fallida; continuando con las siguientes:`,
+              pageUrl,
+            );
+          } else {
+            const ext = inferImageExtension(payload.mimeType, pageUrl);
+            const fileName = `${String(i + 1).padStart(3, '0')}.${ext}`;
+            const filePath = `${chapterDir}/${fileName}`;
+            const base64Data = bytesToBase64(payload.bytes);
+
+            await Filesystem.writeFile({
+              path: filePath,
+              data: base64Data,
+              directory: Directory.Data,
+              recursive: true,
+            });
+
+            totalBytes += payload.bytes.byteLength;
+            pagesMeta.push({
+              fileName,
+              mimeType: payload.mimeType || 'image/jpeg',
+              sizeBytes: payload.bytes.byteLength,
+            });
+          }
+        } catch (pageErr) {
+          if (
+            controller.signal.aborted ||
+            (pageErr instanceof DOMException && pageErr.name === 'AbortError')
+          ) {
+            throw pageErr;
+          }
+          failedPagesCount += 1;
+          console.warn(
+            `[ChapterDownloader] Error en página ${i + 1}/${total}; continuando con la siguiente:`,
+            pageErr,
+          );
         }
-
-        if (controller.signal.aborted) {
-          throw new DOMException('Aborted', 'AbortError');
-        }
-        if (!payload || payload.bytes.length === 0) {
-          throw new Error(`No se pudo descargar la página ${i + 1} de ${total}.`);
-        }
-
-        const ext = inferImageExtension(payload.mimeType, pageUrl);
-        const fileName = `${String(i + 1).padStart(3, '0')}.${ext}`;
-        const filePath = `${chapterDir}/${fileName}`;
-        const base64Data = bytesToBase64(payload.bytes);
-
-        await Filesystem.writeFile({
-          path: filePath,
-          data: base64Data,
-          directory: Directory.Data,
-          recursive: true,
-        });
-
-        totalBytes += payload.bytes.byteLength;
-        pagesMeta.push({
-          fileName,
-          mimeType: payload.mimeType || 'image/jpeg',
-          sizeBytes: payload.bytes.byteLength,
-        });
 
         this.setProgress(
           {
@@ -700,6 +727,10 @@ class ChapterDownloaderService {
         );
       }
 
+      if (pagesMeta.length === 0) {
+        throw new Error('No se pudo descargar ninguna página de este capítulo.');
+      }
+
       const metadata: DownloadedChapterMetadata = {
         mangaId: mangaKey,
         chapterId: chapterKey,
@@ -710,9 +741,10 @@ class ChapterDownloaderService {
         sourceId: params.sourceId,
         sourceName: params.sourceName || params.sourceId,
         chapterUrl: params.chapterUrl,
-        baseUrl: params.baseUrl,
+        baseUrl: resolvedBaseUrl,
         downloadedAt: Date.now(),
         totalPages: pagesMeta.length,
+        ...(failedPagesCount > 0 ? { failedPages: failedPagesCount } : {}),
         sizeBytes: totalBytes,
         pages: pagesMeta,
       };
@@ -944,3 +976,24 @@ class ChapterDownloaderService {
 }
 
 export const chapterDownloader = new ChapterDownloaderService();
+
+export async function downloadChapter(
+  sourceId: string,
+  chapterUrl: string,
+  chapterName: string,
+  pages: string[],
+  onProgress?: (progress: DownloadProgress) => void,
+): Promise<DownloadedChapterMetadata> {
+  const numMatch = chapterName.match(/(\d+(?:\.\d+)?)/);
+  const chapterNumber = numMatch ? Number(numMatch[1]) : 1;
+  return chapterDownloader.downloadChapter({
+    sourceId,
+    chapterUrl,
+    chapterId: chapterUrl || chapterName,
+    chapterTitle: chapterName,
+    chapterNumber: Number.isFinite(chapterNumber) ? chapterNumber : 1,
+    mangaTitle: chapterName,
+    imageUrls: pages,
+    onProgress,
+  });
+}

@@ -118,7 +118,7 @@ export function ReleaseCard({
           <span className="truncate text-[11px] text-[#5F6B80]">
             {isUnregistered
               ? 'No registrada en MangaUpdates · Toca para buscar en Fuentes'
-              : `${release.publisher ?? 'Baka-Updates'}${release.genres.length > 0 ? ` · ${release.genres.slice(0, 3).join(', ')}` : ''}`}
+              : `${release.publisher ?? 'Baka-Updates'}${Array.isArray(release.genres) && release.genres.length > 0 ? ` · ${release.genres.slice(0, 3).join(', ')}` : ''}`}
           </span>
           {!isUnregistered && onQuickAdd && (
             <button

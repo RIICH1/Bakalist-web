@@ -94,7 +94,8 @@ export function ReleasesScreen({
   const filtered = useMemo(() => {
     const now = Date.now();
     return allowedReleases.filter((r) => {
-      if (typeFilter !== 'Todos' && r.type.toLowerCase() !== typeFilter.toLowerCase()) {
+      const genres = Array.isArray(r.genres) ? r.genres : [];
+      if (typeFilter !== 'Todos' && (r.type || '').toLowerCase() !== typeFilter.toLowerCase()) {
         return false;
       }
       if (timeFilter === 'TODAY') {
@@ -105,9 +106,9 @@ export function ReleasesScreen({
         if (!myListSeriesIds.has(r.seriesId) && !r.inMyList) return false;
       }
       if (hideCompleted && r.completed) return false;
-      if (demographics.length > 0 && !demographics.some((d) => r.genres.includes(d))) return false;
-      if (excludeGenres.some((g) => r.genres.includes(g))) return false;
-      const hiddenByPref = r.genres.some((g) => settings.genrePrefs[g] === 'HIDDEN');
+      if (demographics.length > 0 && !demographics.some((d) => genres.includes(d))) return false;
+      if (excludeGenres.some((g) => genres.includes(g))) return false;
+      const hiddenByPref = genres.some((g) => settings.genrePrefs?.[g] === 'HIDDEN');
       if (hiddenByPref) return false;
       return true;
     });
@@ -226,7 +227,8 @@ export function ReleasesScreen({
                 </h2>
                 <div className="space-y-2">
                   {group.items.map((release) => {
-                    const isFavorite = release.genres.some((g) => settings.genrePrefs[g] === 'FAVORITE');
+                    const releaseGenres = Array.isArray(release.genres) ? release.genres : [];
+                    const isFavorite = releaseGenres.some((g) => settings.genrePrefs?.[g] === 'FAVORITE');
                     const inList = myListSeriesIds.has(release.seriesId) || Boolean(release.inMyList);
                     return (
                       <ReleaseCard

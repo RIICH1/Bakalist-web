@@ -31,6 +31,15 @@ import {
   sleepMs,
 } from './domainRequestQueue';
 import { requestText, type NativeTextResponse } from './nativeHttp';
+import {
+  findMatchingBridgeSource,
+  getBridgeChapterList,
+  getBridgePageList,
+  isBakalistBridgeAvailable,
+  isBridgeCloudflareError,
+  isBridgeDnsError,
+  searchBridgeSource,
+} from './services/bakalistBridge';
 import { ensureNativeRuntimeSourceLoaded } from './services/extension-discovery';
 import {
   getChaptersFromNativeExtension,
@@ -42,6 +51,13 @@ import {
   searchInNativeExtension,
 } from './services/extension-runtime';
 import { scrapeLocally, shouldPreferLocalWebView } from './services/local-scraper';
+import {
+  AUTO_DISABLED_MESSAGE,
+  getSourcePriorityScore,
+  isSourceAutoDisabled,
+  recordSourceFailure,
+  recordSourceSuccess,
+} from './services/source-reliability';
 import type {
   CatalogSourceItem,
   ChapterInfo,
@@ -2135,6 +2151,7 @@ export async function searchSourceDirect(params: {
   customHeaders?: SourceCustomHeaders;
   signal?: AbortSignal;
   mangaId?: string;
+  timeoutMs?: number;
 }): Promise<{
   sourceId: string;
   sourceName: string;
@@ -2198,9 +2215,16 @@ export async function searchSourceDirect(params: {
   };
 
   const searchStartedAt = Date.now();
+  const effectiveTimeoutMs = Math.max(1000, params.timeoutMs ?? 15000);
+  const timeoutController = new AbortController();
+  const forwardAbort = () => timeoutController.abort();
+  params.signal?.addEventListener('abort', forwardAbort, { once: true });
+  const timeoutTimer = setTimeout(() => timeoutController.abort(), effectiveTimeoutMs);
+  const effectiveSignal = timeoutController.signal;
   let capturedNativeError: string | undefined;
 
-  if (isNativeExtensionRuntimeAvailable()) {
+  const executeSearch = async (): Promise<SearchOut> => {
+    if (isNativeExtensionRuntimeAvailable()) {
     try {
       const loaded = await ensureNativeRuntimeSourceLoaded({
         sourceId: ctx.sourceId,
@@ -2223,7 +2247,7 @@ export async function searchSourceDirect(params: {
         const nativeBase = loaded.source.baseUrl || ctx.baseUrl;
         const testedNative: string[] = [];
         for (const candidateQ of orderedBatch.slice(0, 4)) {
-          if (params.signal?.aborted) {
+          if (effectiveSignal.aborted) {
             throw new DOMException('Aborted', 'AbortError');
           }
           testedNative.push(candidateQ);
@@ -2335,6 +2359,132 @@ export async function searchSourceDirect(params: {
         nativeErr,
       );
     }
+  } else if (isBakalistBridgeAvailable()) {
+    try {
+      const bridgeSource = await findMatchingBridgeSource({
+        sourceId: ctx.sourceId,
+        nativeSourceId: params.nativeSourceId,
+        pkg: params.pkg,
+        sourceName: ctx.name,
+        lang: ctx.lang,
+        baseUrl: ctx.baseUrl,
+      });
+
+      if (bridgeSource) {
+        console.log('[Extension] Search method: NATIVE (BakalistBridge)', {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          packageName: bridgeSource.packageName,
+          bridgeSourceId: bridgeSource.id || bridgeSource.sourceId,
+        });
+        const nativeBase = bridgeSource.baseUrl || ctx.baseUrl;
+        const testedNative: string[] = [];
+        for (const candidateQ of orderedBatch.slice(0, 4)) {
+          if (effectiveSignal.aborted) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          testedNative.push(candidateQ);
+          const pageRes = await searchBridgeSource({
+            sourceId: bridgeSource.id || bridgeSource.sourceId,
+            packageName: bridgeSource.packageName,
+            query: candidateQ,
+            page: 1,
+          });
+          const mappedResults: SourceMangaResult[] = (pageRes.mangas ?? [])
+            .filter((m) => Boolean(m?.title && (m.fullUrl || m.url)))
+            .map((m) => {
+              const resolvedUrl = m.fullUrl || toAbsoluteUrl(m.url, nativeBase);
+              return {
+                id: m.url || resolvedUrl,
+                title: m.title.trim(),
+                url: resolvedUrl,
+                coverUrl: m.thumbnailUrl ? toAbsoluteUrl(m.thumbnailUrl, nativeBase) : null,
+                sourceId: ctx.sourceId,
+                sourceName: ctx.name,
+                lang: bridgeSource.lang || ctx.lang,
+                baseUrl: nativeBase,
+              };
+            });
+
+          if (mappedResults.length > 0) {
+            console.log(
+              `[Extension] Response time: ${Date.now() - searchStartedAt} ms (BakalistBridge) -> ${ctx.name} (${mappedResults.length} results)`,
+            );
+            return {
+              sourceId: ctx.sourceId,
+              sourceName: ctx.name,
+              lang: bridgeSource.lang || ctx.lang,
+              baseUrl: nativeBase,
+              status: 'ok',
+              results: mappedResults.slice(0, 24),
+              matchedQuery: candidateQ,
+              testedQueries: testedNative,
+              runtime: 'native',
+            };
+          }
+        }
+
+        console.log(
+          `[Extension] Response time: ${Date.now() - searchStartedAt} ms (BakalistBridge) -> ${ctx.name} (0 results)`,
+        );
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: bridgeSource.lang || ctx.lang,
+          baseUrl: nativeBase,
+          status: 'empty',
+          results: [],
+          testedQueries: testedNative,
+          runtime: 'native',
+        };
+      } else {
+        console.log('[Extension] Search method: JS SCRAPER (No native APK for source)', {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          pkg: params.pkg,
+        });
+      }
+    } catch (bridgeErr) {
+      if (isAbortError(bridgeErr)) throw bridgeErr;
+      const bridgeMsg =
+        bridgeErr instanceof Error
+          ? bridgeErr.message
+          : String(bridgeErr || `Error ejecutando APK nativo de ${ctx.name}`);
+
+      if (isBridgeCloudflareError(bridgeErr)) {
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+          status: 'cloudflare',
+          results: [],
+          testedQueries: orderedBatch.slice(0, 1),
+          requiresHeaders: true,
+          error: bridgeMsg,
+          runtime: 'native',
+        };
+      }
+      if (isBridgeDnsError(bridgeErr)) {
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+          status: 'dns',
+          results: [],
+          testedQueries: orderedBatch.slice(0, 1),
+          error: bridgeMsg,
+          runtime: 'native',
+        };
+      }
+
+      capturedNativeError = bridgeMsg;
+      console.warn(
+        `[BakalistBridge] ❌ Search failed for ${ctx.name} (${params.pkg || ctx.sourceId}), falling back to JS scraper:`,
+        bridgeMsg,
+      );
+    }
   } else {
     console.log('[Extension] Search method: JS SCRAPER (Web/Non-native host)', {
       sourceId: ctx.sourceId,
@@ -2348,7 +2498,7 @@ export async function searchSourceDirect(params: {
     let cloudflareHits = 0;
 
     for (let i = 0; i < orderedBatch.length; i += 1) {
-      if (params.signal?.aborted) {
+      if (effectiveSignal.aborted) {
         throw new DOMException('Aborted', 'AbortError');
       }
       const candidateQ = orderedBatch[i];
@@ -2359,7 +2509,7 @@ export async function searchSourceDirect(params: {
         ctx,
         candidateQ,
         maxVars,
-        params.signal,
+        effectiveSignal,
         params.mangaId,
         orderedBatch,
       );
@@ -2412,29 +2562,60 @@ export async function searchSourceDirect(params: {
     };
   };
 
-  return withHardTimeout<SearchOut>(runSearchLoop(), 65000, () => {
-    const errMsg = `Tiempo de espera agotado al consultar ${ctx.name}. Puedes reintentar.`;
-    console.warn(`[Extension] Response time: ${Date.now() - searchStartedAt} ms (JS TIMEOUT) -> ${ctx.name}`);
-    logSourceError({
-      sourceId: ctx.sourceId,
-      host: ctx.baseUrl,
-      kind: 'timeout',
-      error: errMsg,
-      mangaId: params.mangaId,
+    return runSearchLoop();
+  };
+
+  try {
+    return await withHardTimeout<SearchOut>(executeSearch(), effectiveTimeoutMs, () => {
+      timeoutController.abort();
+      const errMsg = `Tiempo de espera agotado (${Math.round(effectiveTimeoutMs / 1000)}s) al consultar ${ctx.name}. Puedes reintentar.`;
+      console.warn(
+        `[Extension] Response time: ${Date.now() - searchStartedAt} ms (TIMEOUT ${effectiveTimeoutMs}ms) -> ${ctx.name}`,
+      );
+      logSourceError({
+        sourceId: ctx.sourceId,
+        host: ctx.baseUrl,
+        kind: 'timeout',
+        error: errMsg,
+        mangaId: params.mangaId,
+      });
+      return {
+        sourceId: ctx.sourceId,
+        sourceName: ctx.name,
+        lang: ctx.lang,
+        baseUrl: ctx.baseUrl,
+        status: 'error',
+        results: [],
+        testedQueries: orderedBatch,
+        error: errMsg,
+        runtime: 'js',
+        nativeError: capturedNativeError,
+      };
     });
-    return {
-      sourceId: ctx.sourceId,
-      sourceName: ctx.name,
-      lang: ctx.lang,
-      baseUrl: ctx.baseUrl,
-      status: 'error',
-      results: [],
-      testedQueries: orderedBatch,
-      error: errMsg,
-      runtime: 'js',
-      nativeError: capturedNativeError,
-    };
-  });
+  } catch (err) {
+    if (params.signal?.aborted) {
+      throw err;
+    }
+    if (isAbortError(err)) {
+      const errMsg = `Tiempo de espera agotado (${Math.round(effectiveTimeoutMs / 1000)}s) al consultar ${ctx.name}. Puedes reintentar.`;
+      return {
+        sourceId: ctx.sourceId,
+        sourceName: ctx.name,
+        lang: ctx.lang,
+        baseUrl: ctx.baseUrl,
+        status: 'error',
+        results: [],
+        testedQueries: orderedBatch,
+        error: errMsg,
+        runtime: 'js',
+        nativeError: capturedNativeError,
+      };
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutTimer);
+    params.signal?.removeEventListener('abort', forwardAbort);
+  }
 }
 
 export async function globalSearchSourcesDirect(params: {
@@ -2443,94 +2624,133 @@ export async function globalSearchSourcesDirect(params: {
   sources: CatalogSourceItem[];
   sourceHeaders?: Record<string, SourceCustomHeaders>;
   concurrency?: number;
+  timeoutMs?: number;
   mangaId?: string;
 }): Promise<GlobalSourceSearchResponse> {
+  const startedAll = Date.now();
   const cleanQuery = params.query.trim();
   const titleBatch = buildTitleBatch(cleanQuery, params.alternativeTitles);
   if (titleBatch.length === 0 || !Array.isArray(params.sources) || params.sources.length === 0) {
     return { query: cleanQuery, testedQueries: titleBatch, groups: [], totalResults: 0 };
   }
 
-  const isNativeHost = isNativeExtensionRuntimeAvailable();
   const ordered = [...params.sources].sort((a, b) => {
+    const aDisabled = isSourceAutoDisabled(a.id) ? 1 : 0;
+    const bDisabled = isSourceAutoDisabled(b.id) ? 1 : 0;
+    if (aDisabled !== bDisabled) return aDisabled - bDisabled;
     const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
     if (pinDiff !== 0) return pinDiff;
-    return Number(Boolean(b.hasNativeApk)) - Number(Boolean(a.hasNativeApk));
+    const nativeDiff = Number(Boolean(b.hasNativeApk)) - Number(Boolean(a.hasNativeApk));
+    if (nativeDiff !== 0) return nativeDiff;
+    return getSourcePriorityScore(b.id) - getSourcePriorityScore(a.id);
   });
-  const defaultConc = isNativeHost ? 8 : 4;
-  const maxConc = isNativeHost ? 10 : 4;
-  const poolSize = Math.min(maxConc, Math.max(1, params.concurrency ?? defaultConc), ordered.length);
-  const groups: GlobalSourceSearchGroup[] = new Array(ordered.length);
-  let cursor = 0;
 
-  async function worker() {
-    while (cursor < ordered.length) {
-      const idx = cursor++;
-      const src = ordered[idx];
-      const started = Date.now();
-      const customHeaders = params.sourceHeaders?.[src.id];
+  const activeSources = ordered.filter((src) => !isSourceAutoDisabled(src.id));
+  const disabledSources = ordered.filter((src) => isSourceAutoDisabled(src.id));
+  const chunkSize = Math.min(10, Math.max(1, params.concurrency ?? 8));
+  const timeoutMs = Math.max(1000, params.timeoutMs ?? 15000);
+  const groupsById: Record<string, GlobalSourceSearchGroup> = {};
 
-      const searchOut = await withHardTimeout(
-        searchSourceDirect({
-          sourceId: src.id,
-          pkg: src.pkg,
-          apkPath: src.apkPath,
-          sourceClassName: src.sourceClassName,
-          nativeSourceId: src.nativeSourceId,
-          sourceName: src.name,
-          lang: src.lang,
-          baseUrl: src.baseUrl,
-          query: cleanQuery,
-          alternativeTitles: params.alternativeTitles,
-          customHeaders,
-          mangaId: params.mangaId,
-        }),
-        70000,
-        () => {
-          const errMsg = `Tiempo de espera agotado al consultar ${src.name}. Puedes reintentar.`;
-          logSourceError({
+  for (const disabledSrc of disabledSources) {
+    groupsById[disabledSrc.id] = {
+      sourceId: disabledSrc.id,
+      sourceName: disabledSrc.name,
+      lang: disabledSrc.lang,
+      baseUrl: disabledSrc.baseUrl,
+      iconUrl: disabledSrc.iconUrl ?? null,
+      status: 'error',
+      results: [],
+      testedQueries: titleBatch,
+      error: AUTO_DISABLED_MESSAGE,
+      durationMs: 0,
+      runtime: disabledSrc.hasNativeApk ? 'native' : 'js',
+    };
+  }
+
+  for (let i = 0; i < activeSources.length; i += chunkSize) {
+    const chunk = activeSources.slice(i, i + chunkSize);
+    await Promise.all(
+      chunk.map(async (src) => {
+        const started = Date.now();
+        const customHeaders = params.sourceHeaders?.[src.id];
+
+        const searchOut = await withHardTimeout(
+          searchSourceDirect({
             sourceId: src.id,
-            host: src.baseUrl,
-            kind: 'timeout',
-            error: errMsg,
-            mangaId: params.mangaId,
-          });
-          return {
-            sourceId: src.id,
+            pkg: src.pkg,
+            apkPath: src.apkPath,
+            sourceClassName: src.sourceClassName,
+            nativeSourceId: src.nativeSourceId,
             sourceName: src.name,
             lang: src.lang,
             baseUrl: src.baseUrl,
-            status: 'error' as GlobalSourceSearchStatus,
-            results: [] as SourceMangaResult[],
-            testedQueries: titleBatch,
-            error: errMsg,
-            runtime: 'js' as const,
-          };
-        },
-      );
+            query: cleanQuery,
+            alternativeTitles: params.alternativeTitles,
+            customHeaders,
+            mangaId: params.mangaId,
+            timeoutMs,
+          }),
+          timeoutMs,
+          () => {
+            const errMsg = `Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s) al consultar ${src.name}. Puedes reintentar.`;
+            logSourceError({
+              sourceId: src.id,
+              host: src.baseUrl,
+              kind: 'timeout',
+              error: errMsg,
+              mangaId: params.mangaId,
+            });
+            return {
+              sourceId: src.id,
+              sourceName: src.name,
+              lang: src.lang,
+              baseUrl: src.baseUrl,
+              status: 'error' as GlobalSourceSearchStatus,
+              results: [] as SourceMangaResult[],
+              testedQueries: titleBatch,
+              error: errMsg,
+              runtime: 'js' as const,
+            };
+          },
+        );
 
-      groups[idx] = {
-        sourceId: src.id,
-        sourceName: src.name || searchOut.sourceName,
-        lang: src.lang || searchOut.lang,
-        baseUrl: src.baseUrl || searchOut.baseUrl,
-        iconUrl: src.iconUrl ?? null,
-        status: searchOut.status,
-        results: searchOut.results.map((r) => ({ ...r, sourceId: src.id, sourceName: src.name })),
-        matchedQuery: searchOut.matchedQuery,
-        testedQueries: searchOut.testedQueries,
-        requiresHeaders: searchOut.requiresHeaders,
-        error: searchOut.error,
-        durationMs: Date.now() - started,
-        runtime: searchOut.runtime,
-        nativeError: searchOut.nativeError,
-      };
-    }
+        const durationMs = Date.now() - started;
+        if (
+          searchOut.status === 'error' ||
+          searchOut.status === 'cloudflare' ||
+          searchOut.status === 'dns' ||
+          searchOut.status === 'parse'
+        ) {
+          recordSourceFailure(src.id, searchOut.error, durationMs);
+        } else {
+          recordSourceSuccess(src.id, searchOut.results.length, durationMs);
+        }
+
+        groupsById[src.id] = {
+          sourceId: src.id,
+          sourceName: src.name || searchOut.sourceName,
+          lang: src.lang || searchOut.lang,
+          baseUrl: src.baseUrl || searchOut.baseUrl,
+          iconUrl: src.iconUrl ?? null,
+          status: searchOut.status,
+          results: searchOut.results.map((r) => ({ ...r, sourceId: src.id, sourceName: src.name })),
+          matchedQuery: searchOut.matchedQuery,
+          testedQueries: searchOut.testedQueries,
+          requiresHeaders: searchOut.requiresHeaders,
+          error: searchOut.error,
+          durationMs,
+          runtime: searchOut.runtime,
+          nativeError: searchOut.nativeError,
+        };
+      }),
+    );
   }
 
-  await Promise.all(Array.from({ length: poolSize }, () => worker()));
-  const validGroups = groups.filter(Boolean);
+  const validGroups = ordered.map((src) => groupsById[src.id]).filter(Boolean);
   const totalResults = validGroups.reduce((acc, g) => acc + g.results.length, 0);
+  console.log(
+    `[Extension] Global search "${cleanQuery}" completada en ${Date.now() - startedAll}ms (${activeSources.length} activas, ${disabledSources.length} omitidas, ${totalResults} resultados)`,
+  );
 
   return {
     query: cleanQuery,
@@ -2778,6 +2998,144 @@ export async function fetchSourceChaptersDirect(params: {
       const errMsg = nativeErr instanceof Error ? nativeErr.message : String(nativeErr || '');
       markNativeRuntimeFailed(params.pkg || ctx.sourceId, errMsg, params.pkg, ctx.name);
       console.warn(`[Native] ❌ Chapters failed for ${ctx.name}, falling back to JS scraper:`, errMsg, nativeErr);
+    }
+  } else if (isBakalistBridgeAvailable()) {
+    try {
+      const bridgeSource = await findMatchingBridgeSource({
+        sourceId: ctx.sourceId,
+        nativeSourceId: params.nativeSourceId,
+        pkg: params.pkg,
+        sourceName: ctx.name,
+        lang: ctx.lang,
+        baseUrl: ctx.baseUrl,
+      });
+
+      if (bridgeSource) {
+        const nativeBase = bridgeSource.baseUrl || ctx.baseUrl;
+        const bridgeId = bridgeSource.id || bridgeSource.sourceId;
+        let nativeTargetUrl = params.mangaUrl;
+        let matchedManga: SourceMangaResult | null = null;
+
+        if (!nativeTargetUrl) {
+          const allQueries = buildTitleBatch(params.seriesTitle, params.alternativeTitles);
+          const candidateMangas: SourceMangaResult[] = [];
+          for (const candidateQ of allQueries.slice(0, 3)) {
+            const pageRes = await searchBridgeSource({
+              sourceId: bridgeId,
+              packageName: bridgeSource.packageName,
+              query: candidateQ,
+              page: 1,
+            });
+            for (const m of pageRes.mangas ?? []) {
+              if (!m?.title || (!m.fullUrl && !m.url)) continue;
+              const abs = m.fullUrl || toAbsoluteUrl(m.url, nativeBase);
+              candidateMangas.push({
+                id: m.url || abs,
+                title: m.title.trim(),
+                url: abs,
+                coverUrl: m.thumbnailUrl ? toAbsoluteUrl(m.thumbnailUrl, nativeBase) : null,
+                sourceId: ctx.sourceId,
+                sourceName: ctx.name,
+                lang: bridgeSource.lang || ctx.lang,
+                baseUrl: nativeBase,
+              });
+            }
+            if (candidateMangas.length > 0) break;
+          }
+
+          let best: { item: SourceMangaResult; score: number } | null = null;
+          for (const item of candidateMangas) {
+            let sc = scoreTitleMatch(params.seriesTitle, item.title);
+            for (const q of allQueries) {
+              sc = Math.max(sc, scoreTitleMatch(q, item.title));
+            }
+            if (!best || sc > best.score) {
+              best = { item, score: sc };
+            }
+          }
+          if (best && best.score >= 20) {
+            matchedManga = best.item;
+            nativeTargetUrl = best.item.url;
+          }
+        }
+
+        if (nativeTargetUrl) {
+          const nativeRes = await getBridgeChapterList({
+            sourceId: bridgeId,
+            packageName: bridgeSource.packageName,
+            mangaUrl: nativeTargetUrl,
+            mangaTitle: params.seriesTitle,
+          });
+          const mappedChapters: ChapterInfo[] = (nativeRes.chapters ?? [])
+            .filter((ch) => Boolean(ch?.url || ch?.fullUrl))
+            .map((ch) => {
+              const chUrl = ch.fullUrl || toAbsoluteUrl(ch.url, nativeBase);
+              const num =
+                typeof ch.chapterNumber === 'number' && Number.isFinite(ch.chapterNumber) && ch.chapterNumber >= 0
+                  ? ch.chapterNumber
+                  : parseChapterNumber(ch.name || '');
+              const dateStr =
+                typeof ch.dateUpload === 'number' && ch.dateUpload > 0
+                  ? new Date(ch.dateUpload).toISOString().slice(0, 10)
+                  : 'Disponible';
+              return {
+                id: `${ctx.sourceId}:${ch.url || chUrl}`,
+                number: num,
+                title: ch.name || (num > 0 ? `Capítulo ${num}` : 'Capítulo'),
+                url: chUrl,
+                date: dateStr,
+                group: ch.scanlator || bridgeSource.name || ctx.name,
+                lang: bridgeSource.lang || ctx.lang,
+                sourceId: ctx.sourceId,
+                sourceName: ctx.name,
+                baseUrl: nativeBase,
+              };
+            });
+
+          if (mappedChapters.length > 0) {
+            console.log(
+              `[Extension] Response time: ${Date.now() - chapStart} ms (BakalistBridge chapters) -> ${ctx.name} (${mappedChapters.length})`,
+            );
+            return returnChapters({
+              sourceId: ctx.sourceId,
+              sourceName: ctx.name,
+              baseUrl: nativeBase,
+              matchedManga,
+              chapters: mappedChapters,
+            });
+          }
+        }
+      }
+    } catch (bridgeErr) {
+      if (isBridgeCloudflareError(bridgeErr)) {
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+          matchedManga: null,
+          chapters: [],
+          requiresHeaders: true,
+          error:
+            bridgeErr instanceof Error
+              ? bridgeErr.message
+              : `Fallo al evitar Cloudflare en ${ctx.name}.`,
+        };
+      }
+      if (isBridgeDnsError(bridgeErr)) {
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+          matchedManga: null,
+          chapters: [],
+          error:
+            bridgeErr instanceof Error
+              ? bridgeErr.message
+              : `Host no disponible / DNS en ${ctx.name}.`,
+        };
+      }
+      const errMsg = bridgeErr instanceof Error ? bridgeErr.message : String(bridgeErr || '');
+      console.warn(`[BakalistBridge] ❌ Chapters failed for ${ctx.name}, falling back to JS scraper:`, errMsg);
     }
   }
 
@@ -3501,6 +3859,62 @@ export async function fetchReaderPagesDirect(params: {
       const errMsg = nativeErr instanceof Error ? nativeErr.message : String(nativeErr || '');
       markNativeRuntimeFailed(params.pkg || ctx.sourceId, errMsg, params.pkg, ctx.name);
       console.warn(`[Native] ❌ Pages failed for ${ctx.name}, falling back to JS scraper:`, errMsg, nativeErr);
+    }
+  } else if (isBakalistBridgeAvailable()) {
+    try {
+      const bridgeSource = await findMatchingBridgeSource({
+        sourceId: ctx.sourceId,
+        nativeSourceId: params.nativeSourceId,
+        pkg: params.pkg,
+        sourceName: ctx.name,
+        lang: ctx.lang,
+        baseUrl: ctx.baseUrl,
+      });
+
+      if (bridgeSource) {
+        const pagesRes = await getBridgePageList({
+          sourceId: bridgeSource.id || bridgeSource.sourceId,
+          packageName: bridgeSource.packageName,
+          chapterUrl: params.chapterUrl,
+        });
+        const nativeBase = pagesRes.baseUrl || bridgeSource.baseUrl || ctx.baseUrl;
+        const pageUrls = (pagesRes.pages ?? [])
+          .map((p) => (p.imageUrl || p.pageUrl || p.url || '').trim())
+          .filter(Boolean)
+          .map((u) => (u.startsWith('http') ? u : toAbsoluteUrl(u, nativeBase)));
+
+        if (pageUrls.length > 0) {
+          console.log(
+            `[Extension] Response time: ${Date.now() - pagesStart} ms (BakalistBridge pages) -> ${ctx.name} (${pageUrls.length} pages)`,
+          );
+          return storePages({
+            pages: pageUrls,
+            sourceId: ctx.sourceId,
+            sourceName: ctx.name,
+            baseUrl: nativeBase,
+            headers: pagesRes.headers,
+            runtime: 'native',
+            isFallback: false,
+          });
+        }
+      }
+    } catch (bridgeErr) {
+      if (isBridgeCloudflareError(bridgeErr)) {
+        return {
+          pages: [],
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          baseUrl: ctx.baseUrl,
+          requiresHeaders: true,
+          runtime: 'native',
+          error:
+            bridgeErr instanceof Error
+              ? bridgeErr.message
+              : `Bloqueo Cloudflare al cargar páginas desde ${ctx.name}.`,
+        };
+      }
+      const errMsg = bridgeErr instanceof Error ? bridgeErr.message : String(bridgeErr || '');
+      console.warn(`[BakalistBridge] ❌ Pages failed for ${ctx.name}, falling back to JS scraper:`, errMsg);
     }
   }
 

@@ -181,6 +181,22 @@ export const useAppStore = create<AppStore>()(
         lastSyncedMyListAt: state.lastSyncedMyListAt,
         workspaceByManga: state.workspaceByManga,
       }),
+      onRehydrateStorage: () => (state) => {
+        if (!state) return;
+        const hasValidSeriesId =
+          state.detailSeriesId === null ||
+          (typeof state.detailSeriesId === 'number' &&
+            Number.isFinite(state.detailSeriesId) &&
+            state.detailSeriesId >= 0);
+        const hasBrokenDirectManga =
+          Boolean(state.directSourceManga) &&
+          (!state.directSourceManga?.sourceId ||
+            !state.directSourceManga?.url ||
+            !state.directSourceManga?.title);
+        if (!hasValidSeriesId || hasBrokenDirectManga) {
+          state.clearDetailState();
+        }
+      },
     },
   ),
 );

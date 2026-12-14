@@ -127,56 +127,71 @@ async function enrichMuSeriesMetaBatch(seriesIds: number[], maxCount = 120): Pro
 
   if (targets.length === 0) return;
 
-  for (let i = 0; i < targets.length; i += 15) {
-    const batch = targets.slice(i, i + 15);
-    await Promise.all(
-      batch.map(async (sid) => {
-        try {
-          const s = await requestJson<{
-            image?: unknown;
-            type?: string;
-            genres?: Array<{ genre?: string } | string>;
-            categories?: Array<{ category?: string } | string>;
-            bayesian_rating?: number;
-            completed?: boolean;
-            publishers?: Array<{ publisher_name?: string; type?: string }>;
-            publications?: Array<{ publisher_name?: string }>;
-            original_publisher?: string;
-          }>(`${MU_API_BASE}/series/${sid}`, { timeoutMs: 7500 });
-          const publisher =
-            s.original_publisher ??
-            s.publishers?.find((p) => p.type === 'Original')?.publisher_name ??
-            s.publishers?.[0]?.publisher_name ??
-            null;
-          const resolvedGenres = (s.genres ?? [])
-            .map((g) => (typeof g === 'string' ? g : g.genre))
-            .filter((g): g is string => Boolean(g));
-          const resolvedCategories = (s.categories ?? [])
-            .map((c) => (typeof c === 'string' ? c : c.category))
-            .filter((c): c is string => Boolean(c));
-          const resolvedType = s.type?.trim() || 'Manga';
-          const prev = directMetaCache.get(sid);
-          directMetaCache.set(sid, {
-            coverUrl: extractMuDirectCoverUrl(s.image) ?? extractMuDirectCoverUrl(s) ?? prev?.coverUrl ?? null,
-            type: resolvedType,
-            genres: resolvedGenres,
-            categories: resolvedCategories,
-            rating: typeof s.bayesian_rating === 'number' && s.bayesian_rating > 0 ? s.bayesian_rating : null,
+  const fetchOneMeta = async (sid: number) => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const s = await requestJson<{
+          image?: unknown;
+          type?: string;
+          genres?: Array<{ genre?: string } | string>;
+          categories?: Array<{ category?: string } | string>;
+          bayesian_rating?: number;
+          completed?: boolean;
+          publishers?: Array<{ publisher_name?: string; type?: string }>;
+          publications?: Array<{ publisher_name?: string }>;
+          original_publisher?: string;
+        }>(`${MU_API_BASE}/series/${sid}`, { timeoutMs: 10000 });
+        const publisher =
+          s.original_publisher ??
+          s.publishers?.find((p) => p.type === 'Original')?.publisher_name ??
+          s.publishers?.[0]?.publisher_name ??
+          null;
+        const resolvedGenres = (s.genres ?? [])
+          .map((g) => (typeof g === 'string' ? g : g.genre))
+          .filter((g): g is string => Boolean(g));
+        const resolvedCategories = (s.categories ?? [])
+          .map((c) => (typeof c === 'string' ? c : c.category))
+          .filter((c): c is string => Boolean(c));
+        const resolvedType = s.type?.trim() || 'Manga';
+        const prev = directMetaCache.get(sid);
+        directMetaCache.set(sid, {
+          coverUrl:
+            extractMuDirectCoverUrl(s.image) ??
+            extractMuDirectCoverUrl(s) ??
+            extractMuDirectCoverUrl(prev?.coverUrl) ??
+            null,
+          type: resolvedType,
+          genres: resolvedGenres,
+          categories: resolvedCategories,
+          rating: typeof s.bayesian_rating === 'number' && s.bayesian_rating > 0 ? s.bayesian_rating : null,
+          publisher,
+          origin: getOriginFlag({
+            type: s.type ?? resolvedType,
             publisher,
-            origin: getOriginFlag({
-              type: s.type ?? resolvedType,
-              publisher,
-              publications: (s.publications ?? []).map((p) => p.publisher_name ?? ''),
-              genres: resolvedGenres,
-            }),
-            completed: Boolean(s.completed),
-            cachedAt: Date.now(),
-          });
-        } catch {
-          // Skip individual failure
+            publications: (s.publications ?? []).map((p) => p.publisher_name ?? ''),
+            genres: resolvedGenres,
+          }),
+          completed: Boolean(s.completed),
+          cachedAt: Date.now(),
+        });
+        return;
+      } catch (err) {
+        const status = err instanceof HttpStatusError ? err.status : 0;
+        if (attempt === 0 && (status === 429 || status >= 500 || status === 0)) {
+          await new Promise((resolve) => setTimeout(resolve, status === 429 ? 450 : 180));
+          continue;
         }
-      }),
-    );
+        return;
+      }
+    }
+  };
+
+  for (let i = 0; i < targets.length; i += 6) {
+    const batch = targets.slice(i, i + 6);
+    await Promise.all(batch.map((sid) => fetchOneMeta(sid)));
+    if (i + 6 < targets.length) {
+      await new Promise((resolve) => setTimeout(resolve, 90));
+    }
   }
   persistDirectMeta();
 }

@@ -5,6 +5,26 @@ import type {
   GlobalSourceSearchStatus,
   SourceCustomHeaders,
 } from '../types';
+import {
+  getBakalistBridgeState,
+  isBakalistBridgeAvailable,
+  isSourceMatchedInBridgeState,
+  loadBakalistBridgeExtensions,
+} from './bakalistBridge';
+import { searchCache } from './search-cache';
+import {
+  DEFAULT_SEARCH_CONCURRENCY,
+  DEFAULT_SOURCE_TIMEOUT_MS,
+  isSearchGroupFailureStatus,
+  searchMangaWithFallback,
+} from './search-orchestrator';
+import {
+  AUTO_DISABLED_MESSAGE,
+  isSourceAutoDisabled,
+  reactivateSource,
+  recordSourceFailure,
+  recordSourceSuccess,
+} from './source-reliability';
 
 export type SearchStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
 
@@ -28,6 +48,10 @@ export interface SearchJob {
   loadingIds: Record<string, boolean>;
   totalResults: number;
   resolvingAlts: boolean;
+  fromCache?: boolean;
+  refreshingInBackground?: boolean;
+  skippedDisabledCount?: number;
+  cachedAt?: number;
   error?: string;
   createdAt: number;
   startedAt?: number;
@@ -43,6 +67,7 @@ export type StartBackgroundSearchParams = {
   sources: CatalogSourceItem[];
   sourceHeaders?: Record<string, SourceCustomHeaders>;
   skipAltResolution?: boolean;
+  forceRefresh?: boolean;
   searchFn?: typeof searchInSource;
   resolveTitlesFn?: typeof resolveAlternativeTitles;
 };
@@ -59,7 +84,7 @@ export type RetrySingleSourceParams = {
 
 type Listener = () => void;
 
-const COMPLETED_JOB_TTL_MS = 45 * 60 * 1000;
+const COMPLETED_JOB_TTL_MS = 60 * 60 * 1000;
 const BG_SEARCH_STORAGE_KEY = 'bakalist_bg_search_cache_v1';
 const MAX_PERSISTED_JOBS = 8;
 
@@ -74,6 +99,9 @@ interface PersistedSearchJob {
   progress: SearchProgress;
   groupsById: Record<string, GlobalSourceSearchGroup>;
   totalResults: number;
+  fromCache?: boolean;
+  skippedDisabledCount?: number;
+  cachedAt?: number;
   error?: string;
   createdAt: number;
   startedAt?: number;
@@ -88,13 +116,32 @@ function computeTotalResults(groupsById: Record<string, GlobalSourceSearchGroup>
   return sum;
 }
 
-function isErrorStatus(status: GlobalSourceSearchStatus | undefined): boolean {
-  return (
-    status === 'cloudflare' ||
-    status === 'dns' ||
-    status === 'parse' ||
-    status === 'error'
-  );
+function computeFailedCount(groupsById: Record<string, GlobalSourceSearchGroup>): number {
+  let failed = 0;
+  for (const group of Object.values(groupsById)) {
+    if (isSearchGroupFailureStatus(group.status)) {
+      failed += 1;
+    }
+  }
+  return failed;
+}
+
+function buildDisabledGroup(
+  src: CatalogSourceItem,
+  isNativeLoaded: boolean,
+): GlobalSourceSearchGroup {
+  return {
+    sourceId: src.id,
+    sourceName: src.name,
+    lang: src.lang,
+    baseUrl: src.baseUrl,
+    iconUrl: src.iconUrl ?? null,
+    status: 'error',
+    results: [],
+    error: AUTO_DISABLED_MESSAGE,
+    durationMs: 0,
+    runtime: isNativeLoaded ? 'native' : 'js',
+  };
 }
 
 export class BackgroundSearchService {
@@ -138,9 +185,20 @@ export class BackgroundSearchService {
           status: item.status === 'running' || item.status === 'pending' ? 'cancelled' : item.status,
           loadingIds: {},
           resolvingAlts: false,
+          refreshingInBackground: false,
           abortController: new AbortController(),
         };
         this.jobs.set(job.id, job);
+        if (job.status === 'completed' && job.query && job.scopedSourceIds.length > 0) {
+          searchCache.setCachedSearch({
+            mangaId: job.mangaId,
+            query: job.query,
+            scopedSourceIds: job.scopedSourceIds,
+            alternativeTitles: job.alternativeTitles,
+            groupsById: job.groupsById,
+            cachedAt: item.cachedAt ?? completedAt,
+          });
+        }
       }
       if (this.jobs.size > 0) {
         const all = Array.from(this.jobs.values()).sort((a, b) => b.createdAt - a.createdAt);
@@ -172,6 +230,9 @@ export class BackgroundSearchService {
           progress: { ...j.progress, currentSource: undefined },
           groupsById: j.groupsById,
           totalResults: j.totalResults,
+          fromCache: j.fromCache,
+          skippedDisabledCount: j.skippedDisabledCount,
+          cachedAt: j.cachedAt,
           error: j.error,
           createdAt: j.createdAt,
           startedAt: j.startedAt,
@@ -210,7 +271,7 @@ export class BackgroundSearchService {
     const timer = setTimeout(() => {
       this.cleanupTimers.delete(jobId);
       const job = this.jobs.get(jobId);
-      if (job && job.status !== 'running' && job.status !== 'pending') {
+      if (job && job.status !== 'running' && job.status !== 'pending' && !job.refreshingInBackground) {
         this.jobs.delete(jobId);
         this.notify();
       }
@@ -257,20 +318,76 @@ export class BackgroundSearchService {
     return this.cachedAllJobs;
   };
 
+  private async prepareBridgeAndAlts(
+    job: SearchJob,
+    params: StartBackgroundSearchParams,
+  ): Promise<{ activeAlts: string[]; nativeMatchedIds: Set<string> }> {
+    const controller = job.abortController;
+    const resolveFn = params.resolveTitlesFn ?? resolveAlternativeTitles;
+    let activeAlts = [...job.alternativeTitles];
+    const cleanLower = job.query.toLowerCase();
+
+    if (!params.skipAltResolution && activeAlts.length === 0) {
+      job.resolvingAlts = true;
+      this.notify();
+      try {
+        const resolved = await resolveFn(job.query);
+        if (controller.signal.aborted) {
+          return { activeAlts, nativeMatchedIds: new Set() };
+        }
+        activeAlts = resolved.alternativeTitles
+          .filter((t) => t.trim().toLowerCase() !== cleanLower)
+          .slice(0, 8);
+        job.alternativeTitles = activeAlts;
+      } catch {
+        // Alternative titles lookup is optional
+      } finally {
+        job.resolvingAlts = false;
+        if (!controller.signal.aborted) {
+          this.notify();
+        }
+      }
+    }
+
+    if (isBakalistBridgeAvailable()) {
+      try {
+        const bridgeSummary = await loadBakalistBridgeExtensions(false);
+        console.log(
+          `[SourcesSearch] Bridge nativo listo: ${bridgeSummary.loadedCount} extensiones, ${bridgeSummary.sources.length} fuentes`,
+        );
+      } catch {
+        // Fallback safely to JS scrapers if bridge initialization fails
+      }
+    }
+
+    const bridgeState = getBakalistBridgeState();
+    const nativeMatchedIds = new Set<string>();
+    for (const src of params.sources) {
+      if (isSourceMatchedInBridgeState(bridgeState, src)) {
+        nativeMatchedIds.add(src.id);
+      }
+    }
+
+    return { activeAlts, nativeMatchedIds };
+  }
+
   startSearch(params: StartBackgroundSearchParams): SearchJob {
     const cleanQuery = params.query.trim();
     const targetSources = [...params.sources];
 
-    // Cancel any existing running/pending search for this same manga
+    // Cancel any existing running/pending search (or background refresh) for this same manga
     for (const existing of this.jobs.values()) {
       if (
         existing.mangaId === params.mangaId &&
-        (existing.status === 'running' || existing.status === 'pending')
+        (existing.status === 'running' || existing.status === 'pending' || existing.refreshingInBackground)
       ) {
         existing.abortController.abort();
-        existing.status = 'cancelled';
+        if (existing.status === 'running' || existing.status === 'pending') {
+          existing.status = 'cancelled';
+          existing.completedAt = Date.now();
+        }
+        existing.refreshingInBackground = false;
         existing.loadingIds = {};
-        existing.completedAt = Date.now();
         this.scheduleCleanup(existing.id);
       }
     }
@@ -281,9 +398,82 @@ export class BackgroundSearchService {
       .filter((t) => Boolean(t && t.trim()) && t.trim().toLowerCase() !== cleanQuery.toLowerCase())
       .slice(0, 8);
 
+    const activeSources = targetSources.filter((src) => !isSourceAutoDisabled(src.id));
+    const disabledSources = targetSources.filter((src) => isSourceAutoDisabled(src.id));
+    const bridgeState = getBakalistBridgeState();
+
+    // 1. Check 1h search cache first: show immediately AND refresh silently in background
+    if (!params.forceRefresh && targetSources.length > 0 && cleanQuery) {
+      const cached = searchCache.getCachedSearch(params.mangaId, cleanQuery, targetSources);
+      if (cached) {
+        const scopedGroups: Record<string, GlobalSourceSearchGroup> = {};
+        for (const src of targetSources) {
+          if (isSourceAutoDisabled(src.id)) {
+            scopedGroups[src.id] = buildDisabledGroup(
+              src,
+              isSourceMatchedInBridgeState(bridgeState, src),
+            );
+            continue;
+          }
+          const g = cached.groupsById[src.id];
+          if (g) {
+            scopedGroups[src.id] = g;
+          }
+        }
+        const now = Date.now();
+        console.log(
+          `[SourcesSearch] ⚡ Cache hit (<1h) para "${cleanQuery}" (${Math.round((now - cached.cachedAt) / 1000)}s de antigüedad) — actualizando en segundo plano`,
+        );
+        const cachedJob: SearchJob = {
+          id: jobId,
+          mangaId: params.mangaId,
+          mangaTitle: params.mangaTitle.trim() || cleanQuery,
+          query: cleanQuery,
+          alternativeTitles:
+            cached.alternativeTitles.length > 0 ? cached.alternativeTitles : initialAlts,
+          scopedSourceIds: targetSources.map((s) => s.id),
+          status: 'completed',
+          progress: {
+            total: activeSources.length,
+            completed: activeSources.filter((s) => Boolean(scopedGroups[s.id])).length,
+            failed: computeFailedCount(scopedGroups),
+          },
+          groupsById: scopedGroups,
+          loadingIds: {},
+          totalResults: computeTotalResults(scopedGroups),
+          resolvingAlts: false,
+          fromCache: true,
+          refreshingInBackground: activeSources.length > 0,
+          skippedDisabledCount: disabledSources.length,
+          cachedAt: cached.cachedAt,
+          createdAt: now,
+          startedAt: now,
+          completedAt: now,
+          abortController: controller,
+        };
+        this.jobs.set(jobId, cachedJob);
+        this.notify();
+
+        if (activeSources.length > 0) {
+          void this.refreshCachedJobInBackground(cachedJob, targetSources, params);
+        } else {
+          this.scheduleCleanup(jobId);
+        }
+        return cachedJob;
+      }
+    }
+
     const loadingIds: Record<string, boolean> = {};
-    for (const src of targetSources) {
+    const initialGroups: Record<string, GlobalSourceSearchGroup> = {};
+    for (const src of activeSources) {
       loadingIds[src.id] = true;
+    }
+    for (const disabledSrc of disabledSources) {
+      loadingIds[disabledSrc.id] = false;
+      initialGroups[disabledSrc.id] = buildDisabledGroup(
+        disabledSrc,
+        isSourceMatchedInBridgeState(bridgeState, disabledSrc),
+      );
     }
 
     const job: SearchJob = {
@@ -293,16 +483,19 @@ export class BackgroundSearchService {
       query: cleanQuery,
       alternativeTitles: initialAlts,
       scopedSourceIds: targetSources.map((s) => s.id),
-      status: targetSources.length === 0 || !cleanQuery ? 'completed' : 'running',
+      status: activeSources.length === 0 || !cleanQuery ? 'completed' : 'running',
       progress: {
-        total: targetSources.length,
+        total: activeSources.length,
         completed: 0,
-        failed: 0,
+        failed: disabledSources.length,
       },
-      groupsById: {},
+      groupsById: initialGroups,
       loadingIds,
       totalResults: 0,
       resolvingAlts: false,
+      fromCache: false,
+      refreshingInBackground: false,
+      skippedDisabledCount: disabledSources.length,
       createdAt: Date.now(),
       startedAt: Date.now(),
       abortController: controller,
@@ -311,7 +504,7 @@ export class BackgroundSearchService {
     this.jobs.set(jobId, job);
     this.notify();
 
-    if (targetSources.length > 0 && cleanQuery) {
+    if (activeSources.length > 0 && cleanQuery) {
       void this.executeSearchJob(job, targetSources, params);
     } else {
       job.completedAt = Date.now();
@@ -323,6 +516,79 @@ export class BackgroundSearchService {
     return job;
   }
 
+  private async refreshCachedJobInBackground(
+    job: SearchJob,
+    targetSources: CatalogSourceItem[],
+    params: StartBackgroundSearchParams,
+  ): Promise<void> {
+    const controller = job.abortController;
+    const searchFn = params.searchFn ?? searchInSource;
+
+    try {
+      const { activeAlts, nativeMatchedIds } = await this.prepareBridgeAndAlts(job, {
+        ...params,
+        skipAltResolution: true,
+      });
+      if (controller.signal.aborted) return;
+
+      await searchMangaWithFallback({
+        mangaId: job.mangaId,
+        query: job.query,
+        alternativeTitles: activeAlts,
+        sources: targetSources,
+        sourceHeaders: params.sourceHeaders,
+        concurrency: DEFAULT_SEARCH_CONCURRENCY,
+        timeoutMs: DEFAULT_SOURCE_TIMEOUT_MS,
+        signal: controller.signal,
+        skipDisabled: true,
+        nativeMatchedIds,
+        searchFn,
+        onPartialResult: ({ group }) => {
+          if (controller.signal.aborted) return;
+          const prev = job.groupsById[group.sourceId];
+          const shouldPreservePrevResults =
+            isSearchGroupFailureStatus(group.status) && (prev?.results.length ?? 0) > 0;
+
+          if (!shouldPreservePrevResults) {
+            job.groupsById = {
+              ...job.groupsById,
+              [group.sourceId]: group,
+            };
+          }
+          job.totalResults = computeTotalResults(job.groupsById);
+          job.progress = {
+            ...job.progress,
+            failed: computeFailedCount(job.groupsById),
+          };
+          this.notify();
+        },
+      });
+
+      if (controller.signal.aborted) return;
+
+      const refreshedAt = Date.now();
+      job.refreshingInBackground = false;
+      job.cachedAt = refreshedAt;
+      job.completedAt = refreshedAt;
+      searchCache.setCachedSearch({
+        mangaId: job.mangaId,
+        query: job.query,
+        scopedSourceIds: job.scopedSourceIds,
+        alternativeTitles: job.alternativeTitles,
+        groupsById: job.groupsById,
+        cachedAt: refreshedAt,
+      });
+      this.scheduleCleanup(job.id);
+      this.notify();
+    } catch {
+      if (!controller.signal.aborted) {
+        job.refreshingInBackground = false;
+        this.scheduleCleanup(job.id);
+        this.notify();
+      }
+    }
+  }
+
   private async executeSearchJob(
     job: SearchJob,
     targetSources: CatalogSourceItem[],
@@ -330,143 +596,73 @@ export class BackgroundSearchService {
   ): Promise<void> {
     const controller = job.abortController;
     const searchFn = params.searchFn ?? searchInSource;
-    const resolveFn = params.resolveTitlesFn ?? resolveAlternativeTitles;
 
     try {
-      let activeAlts = [...job.alternativeTitles];
-      const cleanLower = job.query.toLowerCase();
-
-      if (!params.skipAltResolution && activeAlts.length === 0) {
-        job.resolvingAlts = true;
-        this.notify();
-        try {
-          const resolved = await resolveFn(job.query);
-          if (controller.signal.aborted) return;
-          activeAlts = resolved.alternativeTitles
-            .filter((t) => t.trim().toLowerCase() !== cleanLower)
-            .slice(0, 8);
-          job.alternativeTitles = activeAlts;
-        } catch {
-          // Alternative titles lookup is optional
-        } finally {
-          job.resolvingAlts = false;
-          if (!controller.signal.aborted) {
-            this.notify();
-          }
-        }
-      }
-
+      const { activeAlts, nativeMatchedIds } = await this.prepareBridgeAndAlts(job, params);
       if (controller.signal.aborted) return;
 
-      const poolSize = Math.min(5, targetSources.length);
-      let cursor = 0;
-
-      const worker = async () => {
-        while (cursor < targetSources.length && !controller.signal.aborted) {
-          const src = targetSources[cursor++];
+      const orchestratorResult = await searchMangaWithFallback({
+        mangaId: job.mangaId,
+        query: job.query,
+        alternativeTitles: activeAlts,
+        sources: targetSources,
+        sourceHeaders: params.sourceHeaders,
+        concurrency: DEFAULT_SEARCH_CONCURRENCY,
+        timeoutMs: DEFAULT_SOURCE_TIMEOUT_MS,
+        signal: controller.signal,
+        skipDisabled: true,
+        nativeMatchedIds,
+        searchFn,
+        onSourceStart: (src) => {
+          if (controller.signal.aborted) return;
           job.progress = {
             ...job.progress,
             currentSource: src.name,
           };
+        },
+        onPartialResult: ({ group, completed, total, failed }) => {
+          if (controller.signal.aborted) return;
+          job.groupsById = {
+            ...job.groupsById,
+            [group.sourceId]: group,
+          };
+          job.loadingIds = {
+            ...job.loadingIds,
+            [group.sourceId]: false,
+          };
+          job.progress = {
+            ...job.progress,
+            total,
+            completed,
+            failed: failed + (job.skippedDisabledCount ?? 0),
+          };
+          job.totalResults = computeTotalResults(job.groupsById);
           this.notify();
-
-          const started = Date.now();
-          try {
-            const res = await searchFn({
-              sourceId: src.id,
-              sourceName: src.name,
-              lang: src.lang,
-              baseUrl: src.baseUrl,
-              query: job.query,
-              alternativeTitles: activeAlts,
-              customHeaders: params.sourceHeaders?.[src.id],
-              mangaId: job.mangaId,
-              signal: controller.signal,
-            });
-            if (controller.signal.aborted) return;
-
-            const status: GlobalSourceSearchStatus =
-              res.status ??
-              (res.results.length > 0
-                ? 'ok'
-                : res.requiresHeaders
-                  ? 'cloudflare'
-                  : res.error
-                    ? 'error'
-                    : 'empty');
-
-            const group: GlobalSourceSearchGroup = {
-              sourceId: src.id,
-              sourceName: src.name,
-              lang: src.lang,
-              baseUrl: src.baseUrl,
-              iconUrl: src.iconUrl ?? null,
-              status,
-              results: res.results.map((r) => ({ ...r, sourceId: src.id, sourceName: src.name })),
-              matchedQuery: res.matchedQuery,
-              testedQueries: res.testedQueries,
-              requiresHeaders: res.requiresHeaders,
-              error: res.error,
-              durationMs: Date.now() - started,
-            };
-
-            job.groupsById = {
-              ...job.groupsById,
-              [src.id]: group,
-            };
-            job.loadingIds = {
-              ...job.loadingIds,
-              [src.id]: false,
-            };
-            job.progress = {
-              ...job.progress,
-              completed: job.progress.completed + 1,
-              failed: job.progress.failed + (isErrorStatus(status) ? 1 : 0),
-            };
-            job.totalResults = computeTotalResults(job.groupsById);
-            this.notify();
-          } catch (err) {
-            if (controller.signal.aborted) return;
-            const group: GlobalSourceSearchGroup = {
-              sourceId: src.id,
-              sourceName: src.name,
-              lang: src.lang,
-              baseUrl: src.baseUrl,
-              iconUrl: src.iconUrl ?? null,
-              status: 'error',
-              results: [],
-              error: err instanceof Error ? err.message : `Error al consultar ${src.name}`,
-              durationMs: Date.now() - started,
-            };
-            job.groupsById = {
-              ...job.groupsById,
-              [src.id]: group,
-            };
-            job.loadingIds = {
-              ...job.loadingIds,
-              [src.id]: false,
-            };
-            job.progress = {
-              ...job.progress,
-              completed: job.progress.completed + 1,
-              failed: job.progress.failed + 1,
-            };
-            job.totalResults = computeTotalResults(job.groupsById);
-            this.notify();
-          }
-        }
-      };
-
-      await Promise.all(Array.from({ length: poolSize }, () => worker()));
+        },
+      });
 
       if (!controller.signal.aborted) {
+        const finishedAt = Date.now();
         job.status = 'completed';
-        job.completedAt = Date.now();
+        job.completedAt = finishedAt;
+        job.cachedAt = finishedAt;
         job.loadingIds = {};
         job.progress = {
           ...job.progress,
+          total: orchestratorResult.total,
+          completed: orchestratorResult.completed,
+          failed: orchestratorResult.failed + orchestratorResult.skippedDisabledIds.length,
           currentSource: undefined,
         };
+        job.totalResults = computeTotalResults(job.groupsById);
+        searchCache.setCachedSearch({
+          mangaId: job.mangaId,
+          query: job.query,
+          scopedSourceIds: job.scopedSourceIds,
+          alternativeTitles: job.alternativeTitles,
+          groupsById: job.groupsById,
+          cachedAt: finishedAt,
+        });
         this.scheduleCleanup(job.id);
         this.notify();
       }
@@ -500,6 +696,9 @@ export class BackgroundSearchService {
     const clean = params.query.trim();
     if (!clean) return null;
 
+    // Manual retry/reactivation clears the 3-failure auto-disable state
+    reactivateSource(params.source.id);
+
     const searchFn = params.searchFn ?? searchInSource;
     let job = this.getJobByManga(params.mangaId);
     if (!job) {
@@ -528,9 +727,17 @@ export class BackgroundSearchService {
     this.notify();
 
     const started = Date.now();
+    const hasNativeApk = isSourceMatchedInBridgeState(getBakalistBridgeState(), params.source);
+    const retryController = new AbortController();
+    const timeoutTimer = setTimeout(() => retryController.abort(), DEFAULT_SOURCE_TIMEOUT_MS);
+
     try {
       const res = await searchFn({
         sourceId: params.source.id,
+        pkg: params.source.pkg,
+        apkPath: params.source.apkPath,
+        sourceClassName: params.source.sourceClassName,
+        nativeSourceId: params.source.nativeSourceId,
         sourceName: params.source.name,
         lang: params.source.lang,
         baseUrl: params.source.baseUrl,
@@ -538,6 +745,8 @@ export class BackgroundSearchService {
         alternativeTitles: (params.alternativeTitles ?? job.alternativeTitles).slice(0, 4),
         customHeaders: params.customHeaders,
         mangaId: params.mangaId,
+        timeoutMs: DEFAULT_SOURCE_TIMEOUT_MS,
+        signal: retryController.signal,
       });
 
       const status: GlobalSourceSearchStatus =
@@ -549,6 +758,18 @@ export class BackgroundSearchService {
             : res.error
               ? 'error'
               : 'empty');
+
+      const durationMs = Date.now() - started;
+      const resolvedRuntime = res.runtime ?? (hasNativeApk ? 'native' : 'js');
+      console.log(
+        `[SourcesSearch] Retry ${resolvedRuntime === 'native' ? '⚡ Nativo' : '🌐 Web'} | ${params.source.name} -> ${status} (${res.results.length} resultados, ${durationMs}ms)`,
+      );
+
+      if (isSearchGroupFailureStatus(status)) {
+        recordSourceFailure(params.source.id, res.error, durationMs);
+      } else {
+        recordSourceSuccess(params.source.id, res.results.length, durationMs);
+      }
 
       const group: GlobalSourceSearchGroup = {
         sourceId: params.source.id,
@@ -566,28 +787,36 @@ export class BackgroundSearchService {
         testedQueries: res.testedQueries,
         requiresHeaders: res.requiresHeaders,
         error: res.error,
-        durationMs: Date.now() - started,
+        durationMs,
+        runtime: resolvedRuntime,
+        nativeError: res.nativeError,
       };
 
-      const prevWasError = isErrorStatus(job.groupsById[params.source.id]?.status);
-      const nowIsError = isErrorStatus(status);
-      const nextFailed = Math.max(
-        0,
-        job.progress.failed - (prevWasError ? 1 : 0) + (nowIsError ? 1 : 0),
-      );
       const wasCounted = Boolean(job.groupsById[params.source.id]);
-
       job.groupsById = { ...job.groupsById, [params.source.id]: group };
       job.loadingIds = { ...job.loadingIds, [params.source.id]: false };
       job.progress = {
         ...job.progress,
         completed: wasCounted ? job.progress.completed : job.progress.completed + 1,
-        failed: nextFailed,
+        failed: computeFailedCount(job.groupsById),
       };
       job.totalResults = computeTotalResults(job.groupsById);
+      if (job.status === 'completed') {
+        searchCache.setCachedSearch({
+          mangaId: job.mangaId,
+          query: job.query,
+          scopedSourceIds: job.scopedSourceIds,
+          alternativeTitles: job.alternativeTitles,
+          groupsById: job.groupsById,
+        });
+      }
       this.notify();
       return group;
     } catch (err) {
+      const durationMs = Date.now() - started;
+      const errMsg = err instanceof Error ? err.message : 'Error al consultar la fuente';
+      recordSourceFailure(params.source.id, errMsg, durationMs);
+
       const group: GlobalSourceSearchGroup = {
         sourceId: params.source.id,
         sourceName: params.source.name,
@@ -596,14 +825,21 @@ export class BackgroundSearchService {
         iconUrl: params.source.iconUrl ?? null,
         status: 'error',
         results: [],
-        error: err instanceof Error ? err.message : 'Error al consultar la fuente',
-        durationMs: Date.now() - started,
+        error: errMsg,
+        durationMs,
+        runtime: hasNativeApk ? 'native' : 'js',
       };
       job.groupsById = { ...job.groupsById, [params.source.id]: group };
       job.loadingIds = { ...job.loadingIds, [params.source.id]: false };
+      job.progress = {
+        ...job.progress,
+        failed: computeFailedCount(job.groupsById),
+      };
       job.totalResults = computeTotalResults(job.groupsById);
       this.notify();
       return group;
+    } finally {
+      clearTimeout(timeoutTimer);
     }
   }
 
@@ -613,14 +849,19 @@ export class BackgroundSearchService {
     const targets = direct
       ? [direct]
       : Array.from(this.jobs.values()).filter(
-          (j) => j.mangaId === jobIdOrMangaId && (j.status === 'running' || j.status === 'pending'),
+          (j) =>
+            j.mangaId === jobIdOrMangaId &&
+            (j.status === 'running' || j.status === 'pending' || j.refreshingInBackground),
         );
 
     for (const job of targets) {
-      if (job.status === 'running' || job.status === 'pending') {
+      if (job.status === 'running' || job.status === 'pending' || job.refreshingInBackground) {
         job.abortController.abort();
-        job.status = 'cancelled';
-        job.completedAt = Date.now();
+        if (job.status === 'running' || job.status === 'pending') {
+          job.status = 'cancelled';
+          job.completedAt = Date.now();
+        }
+        job.refreshingInBackground = false;
         job.loadingIds = {};
         job.progress = { ...job.progress, currentSource: undefined };
         this.scheduleCleanup(job.id);
@@ -637,7 +878,7 @@ export class BackgroundSearchService {
   dismissJob(jobId: string): void {
     const existing = this.jobs.get(jobId);
     if (!existing) return;
-    if (existing.status === 'running' || existing.status === 'pending') {
+    if (existing.status === 'running' || existing.status === 'pending' || existing.refreshingInBackground) {
       existing.abortController.abort();
     }
     const timer = this.cleanupTimers.get(jobId);
@@ -652,7 +893,7 @@ export class BackgroundSearchService {
   clearFinished(): void {
     let changed = false;
     for (const [id, job] of this.jobs.entries()) {
-      if (job.status !== 'running' && job.status !== 'pending') {
+      if (job.status !== 'running' && job.status !== 'pending' && !job.refreshingInBackground) {
         const timer = this.cleanupTimers.get(id);
         if (timer) {
           clearTimeout(timer);

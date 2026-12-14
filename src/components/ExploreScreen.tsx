@@ -130,9 +130,12 @@ export function ExploreScreen({
         : '';
 
     const out = allowedSeries.filter((s) => {
+      const genres = Array.isArray(s.genres) ? s.genres : [];
+      const categoriesList = Array.isArray(s.categories) ? s.categories : [];
+      const alts = Array.isArray(s.alternativeTitles) ? s.alternativeTitles : [];
       if (pendingLocalQuery) {
         const haystack = normalizeSearchText(
-          [s.title, ...(s.alternativeTitles ?? []), ...s.genres, s.description ?? ''].join(' '),
+          [s.title || '', ...alts, ...genres, s.description ?? ''].join(' '),
         );
         if (!haystack.includes(pendingLocalQuery)) return false;
       }
@@ -140,7 +143,7 @@ export function ExploreScreen({
       if (typeFilter === 'Solo Manhwa' && s.type !== 'Manhwa') return false;
       if (typeFilter === 'Solo Manhua' && s.type !== 'Manhua') return false;
       if (typeFilter === 'Solo OEL / Novel' && s.type !== 'Novel' && s.type !== 'OEL') return false;
-      if (demographic !== 'Todas' && !s.genres.includes(demographic)) return false;
+      if (demographic !== 'Todas' && !genres.includes(demographic)) return false;
       if (minRating !== 'Cualquiera') {
         const min = Number.parseFloat(minRating);
         if ((s.bayesianRating ?? 0) < min) return false;
@@ -160,22 +163,22 @@ export function ExploreScreen({
       if (status === 'Hiatus' && s.status !== 'HIATUS') return false;
       if (license === 'Licenciado' && !s.licensed) return false;
       if (license === 'Sin Licencia' && s.licensed) return false;
-      if (categories.length > 0 && !categories.every((c) => s.categories.includes(c))) return false;
+      if (categories.length > 0 && !categories.every((c) => categoriesList.includes(c))) return false;
       if (lengthFilter !== 'Cualquiera') {
         const ch = Number.parseInt(s.latestChapter ?? '0', 10) || 0;
         if (lengthFilter.startsWith('Corto') && ch >= 50) return false;
         if (lengthFilter.startsWith('Medio') && (ch < 50 || ch > 300)) return false;
         if (lengthFilter.startsWith('Largo') && ch <= 300) return false;
       }
-      if (includeGenres.length > 0 && !includeGenres.every((g) => s.genres.includes(g))) return false;
-      if (excludeGenres.some((g) => s.genres.includes(g))) return false;
-      if (settings.genrePrefs && s.genres.some((g) => settings.genrePrefs[g] === 'HIDDEN')) return false;
+      if (includeGenres.length > 0 && !includeGenres.every((g) => genres.includes(g))) return false;
+      if (excludeGenres.some((g) => genres.includes(g))) return false;
+      if (settings.genrePrefs && genres.some((g) => settings.genrePrefs[g] === 'HIDDEN')) return false;
       return true;
     });
 
     const effectiveOrder = activeRemoteQuery.trim() && order === 'Mejor valorados' ? 'Relevancia' : order;
     if (effectiveOrder === 'A-Z') {
-      out.sort((a, b) => a.title.localeCompare(b.title));
+      out.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
     } else if (effectiveOrder === 'Más recientes') {
       out.sort((a, b) => (Number(b.year ?? 0) || 0) - (Number(a.year ?? 0) || 0));
     } else if (effectiveOrder === 'Más capítulos') {
@@ -423,7 +426,8 @@ export function ExploreScreen({
         ) : (
           <div className="space-y-2">
             {filtered.map((s) => {
-              const isFav = s.genres.some((g) => settings.genrePrefs[g] === 'FAVORITE');
+              const genres = Array.isArray(s.genres) ? s.genres : [];
+              const isFav = genres.some((g) => settings.genrePrefs?.[g] === 'FAVORITE');
               return (
                 <div
                   key={s.seriesId}
@@ -447,7 +451,7 @@ export function ExploreScreen({
                       )}
                     </div>
                     <p className="mt-1 truncate text-xs text-[#8A93A6]">
-                      {s.type} · {s.year ?? '—'} · {s.genres.slice(0, 4).join(', ')}
+                      {s.type} · {s.year ?? '—'} · {genres.slice(0, 4).join(', ')}
                     </p>
                     <p className="mt-1 truncate text-[11px] text-[#5F6B80]">
                       {s.publisher ?? 'MangaUpdates'} · {s.completed ? 'Completado' : 'En curso'}

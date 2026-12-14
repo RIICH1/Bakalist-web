@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen } from 'lucide-react';
+import { resolveApiUrl } from '../api';
 import { fetchNativeImageObjectUrl, isNativeRuntime } from '../nativeHttp';
 import { getOriginFlag, getOriginLabel, type OriginSeriesInput } from '../origin';
 import {
@@ -194,15 +195,19 @@ export function buildMangaDexCoverCandidates(rawUrl: string | null): string[] {
     ) {
       const parsed = new URL(trimmed, 'http://localhost');
       const target = parsed.searchParams.get('url') || '';
-      const alts = buildAlts(target);
-      for (const alt of alts) {
-        const nextParams = new URLSearchParams(parsed.searchParams);
-        nextParams.set('url', alt);
-        const candidate = `${parsed.pathname}?${nextParams.toString()}`;
-        if (!out.includes(candidate)) out.push(candidate);
+      const resolvedTarget = toAbsoluteMuCoverUrl(target) ?? target;
+      const alts = buildAlts(resolvedTarget);
+      if (!isNativeRuntime()) {
+        for (const alt of alts) {
+          const nextParams = new URLSearchParams(parsed.searchParams);
+          nextParams.set('url', alt);
+          const candidate = resolveApiUrl(`${parsed.pathname}?${nextParams.toString()}`);
+          if (!out.includes(candidate)) out.push(candidate);
+        }
+        const rawResolved = resolveApiUrl(trimmed);
+        if (!out.includes(rawResolved)) out.unshift(rawResolved);
       }
-      if (!out.includes(trimmed)) out.unshift(trimmed);
-      // Direct URL fallbacks on Web in case proxy endpoint rejects or times out
+      // Direct URL candidates (primary on native Android, fallback on Web)
       for (const alt of alts) {
         if (/^https?:\/\//i.test(alt) && !out.includes(alt)) {
           out.push(alt);
@@ -236,8 +241,31 @@ export function MangaCover({
   const [nativeObjectUrl, setNativeObjectUrl] = useState<string | null>(null);
   const [resolvingNative, setResolvingNative] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [isVisible, setIsVisible] = useState(() => typeof IntersectionObserver === 'undefined');
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const nativeAttemptedRef = useRef(false);
   const activeUrlRef = useRef(url);
+
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') {
+      setIsVisible(true);
+      return;
+    }
+    const el = containerRef.current;
+    if (!el) return;
+    let observer: IntersectionObserver | null = null;
+    observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setIsVisible(true);
+          observer?.disconnect();
+        }
+      },
+      { rootMargin: '250px' },
+    );
+    observer.observe(el);
+    return () => observer?.disconnect();
+  }, [url]);
 
   useEffect(() => {
     activeUrlRef.current = url;
@@ -249,35 +277,48 @@ export function MangaCover({
       return null;
     });
 
-    // Proactively resolve MangaDex covers via Capacitor native HTTP (with BakaList UA) so WebView never hits CDN 403
-    if (url && isNativeRuntime() && isMangaDexCoverUrl(url)) {
-      nativeAttemptedRef.current = true;
-      setResolvingNative(true);
-      const snapshotUrl = url;
-      void (async () => {
-        for (const cand of candidates) {
-          if (activeUrlRef.current !== snapshotUrl) return;
-          if (!cand.startsWith('http://') && !cand.startsWith('https://')) continue;
-          const objUrl = await fetchNativeImageObjectUrl(cand);
-          if (activeUrlRef.current !== snapshotUrl) {
-            if (objUrl) URL.revokeObjectURL(objUrl);
-            return;
-          }
-          if (objUrl) {
-            setNativeObjectUrl(objUrl);
-            setResolvingNative(false);
-            return;
-          }
-        }
-        if (activeUrlRef.current === snapshotUrl) {
-          setResolvingNative(false);
-          setFailed(true);
-        }
-      })();
-    } else {
+    const shouldResolveNative =
+      Boolean(url) &&
+      isNativeRuntime() &&
+      (isMangaDexCoverUrl(url!) || isMangaUpdatesCoverUrl(url!));
+
+    if (!shouldResolveNative) {
       setResolvingNative(false);
+      return;
     }
-  }, [url, candidates]);
+
+    if (!isVisible) {
+      setResolvingNative(true);
+      return;
+    }
+
+    nativeAttemptedRef.current = true;
+    setResolvingNative(true);
+    const snapshotUrl = url;
+    void (async () => {
+      for (const cand of candidates) {
+        if (activeUrlRef.current !== snapshotUrl) return;
+        if (!cand.startsWith('http://') && !cand.startsWith('https://')) continue;
+        const nativeHdrs: Record<string, string> = isMangaUpdatesCoverUrl(cand)
+          ? { Referer: 'https://www.mangaupdates.com/' }
+          : {};
+        const objUrl = await fetchNativeImageObjectUrl(cand, nativeHdrs);
+        if (activeUrlRef.current !== snapshotUrl) {
+          if (objUrl) URL.revokeObjectURL(objUrl);
+          return;
+        }
+        if (objUrl) {
+          setNativeObjectUrl(objUrl);
+          setResolvingNative(false);
+          return;
+        }
+      }
+      if (activeUrlRef.current === snapshotUrl) {
+        setResolvingNative(false);
+        setFailed(true);
+      }
+    })();
+  }, [url, candidates, isVisible]);
 
   useEffect(() => {
     return () => {
@@ -332,6 +373,7 @@ export function MangaCover({
 
   return (
     <div
+      ref={containerRef}
       className={`relative shrink-0 overflow-hidden rounded-[10px] border border-white/[0.06] bg-[#1A2233] ${className}`}
     >
       {resolvingNative && !nativeObjectUrl ? (

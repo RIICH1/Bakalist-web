@@ -31,6 +31,7 @@ import { getOriginFlag } from './origin';
 import { calculatePlayerDamage } from './rpg';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from './sensitive';
 import type { SearchJob } from './services/background-search';
+import { loadBakalistBridgeExtensions } from './services/bakalistBridge';
 import { enrichSourcesWithNativeApkMetadata } from './services/extension-discovery';
 import { removeSourceFromFavorites } from './services/manga-sources';
 import { isSeriesUnregistered } from './services/releases';
@@ -116,18 +117,21 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!isNativeRuntime() || installedSources.length === 0) return;
+    if (!isNativeRuntime()) return;
     let cancelled = false;
-    enrichSourcesWithNativeApkMetadata(installedSources).then(({ items, changed }) => {
-      if (!cancelled && changed) {
-        setInstalledSources(items);
-        saveInstalledSources(items);
-      }
-    });
+    void loadBakalistBridgeExtensions(false);
+    if (installedSources.length > 0) {
+      enrichSourcesWithNativeApkMetadata(installedSources).then(({ items, changed }) => {
+        if (!cancelled && changed) {
+          setInstalledSources(items);
+          saveInstalledSources(items);
+        }
+      });
+    }
     return () => {
       cancelled = true;
     };
-    // Sync native APK metadata once on startup
+    // Sync native APK metadata and Fase 1 bridge once on startup
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1213,6 +1217,7 @@ export function App() {
           chapterUrl={readerState.chapterUrl}
           baseUrl={readerState.baseUrl}
           customHeaders={settings.sourceHeaders?.[readerState.sourceId]}
+          preferNativeReader={settings.preferNativeReader}
           onClose={() => setReaderState(null)}
           onMarkRead={handleMarkReadFromReader}
         />

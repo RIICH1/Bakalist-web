@@ -39,6 +39,7 @@ export function ChapterDownloadButton({
 }) {
   const {
     downloaded,
+    metadata,
     progress,
     isDownloading,
     download,
@@ -84,13 +85,17 @@ export function ChapterDownloadButton({
         className="flex shrink-0 items-center gap-1.5"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex min-w-[68px] flex-col items-end">
+        <div className="flex min-w-[76px] flex-col items-end">
           <div className="flex items-center gap-1 text-[10px] font-bold tabular-nums text-[#6EA8FF]">
             <RefreshCw className="h-3 w-3 animate-spin" />
-            <span>{progress?.status === 'resolving' ? 'Prep.' : `${pct}%`}</span>
+            <span>
+              {progress?.status === 'resolving'
+                ? 'Prep.'
+                : `${done}/${total} · ${pct}%`}
+            </span>
           </div>
           {total > 0 && (
-            <div className="mt-1 h-1 w-16 overflow-hidden rounded-full bg-[#1A2233]">
+            <div className="mt-1 h-1.5 w-20 overflow-hidden rounded-full bg-[#1A2233]">
               <div
                 className="h-full rounded-full bg-[#2D5BFF] transition-all"
                 style={{ width: `${Math.max(6, pct)}%` }}
@@ -149,6 +154,11 @@ export function ChapterDownloadButton({
       );
     }
 
+    const skippedNote =
+      metadata?.failedPages && metadata.failedPages > 0
+        ? ` (${metadata.failedPages} págs omitidas)`
+        : '';
+
     return (
       <button
         type="button"
@@ -157,7 +167,7 @@ export function ChapterDownloadButton({
           setConfirmDelete(true);
         }}
         aria-label="Capítulo guardado offline (toca para eliminar)"
-        title="Guardado offline (toca para eliminar)"
+        title={`Guardado offline${skippedNote} · Toca para eliminar`}
         className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-[#00D68F] transition hover:bg-[#1A2233]"
       >
         <CheckCircle2 className="h-4 w-4" />

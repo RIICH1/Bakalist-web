@@ -167,7 +167,33 @@ export function SeriesDetailModal({
     enabled: !previewBlocked && !directSourceManga && !skipDetails,
   });
 
-  const detail = syntheticDetail ?? fetchedDetail ?? null;
+  const rawDetail = syntheticDetail ?? fetchedDetail ?? null;
+  const detail = useMemo<SeriesDetail | null>(() => {
+    if (!rawDetail) return null;
+    return {
+      ...rawDetail,
+      title: rawDetail.title || preview?.title || `Serie #${rawDetail.seriesId || seriesId}`,
+      genres: Array.isArray(rawDetail.genres) ? rawDetail.genres : [],
+      tags: Array.isArray(rawDetail.tags) ? rawDetail.tags : [],
+      authors: Array.isArray(rawDetail.authors) ? rawDetail.authors : [],
+      authorsOnly: Array.isArray(rawDetail.authorsOnly) ? rawDetail.authorsOnly : undefined,
+      artistsOnly: Array.isArray(rawDetail.artistsOnly) ? rawDetail.artistsOnly : undefined,
+      publishers: Array.isArray(rawDetail.publishers) ? rawDetail.publishers : [],
+      originalPublishers: Array.isArray(rawDetail.originalPublishers) ? rawDetail.originalPublishers : undefined,
+      englishPublishers: Array.isArray(rawDetail.englishPublishers) ? rawDetail.englishPublishers : undefined,
+      publications: Array.isArray(rawDetail.publications) ? rawDetail.publications : [],
+      alternativeTitles: Array.isArray(rawDetail.alternativeTitles) ? rawDetail.alternativeTitles : [],
+      related: Array.isArray(rawDetail.related) ? rawDetail.related : [],
+      groups: Array.isArray(rawDetail.groups) ? rawDetail.groups : [],
+      comments: Array.isArray(rawDetail.comments) ? rawDetail.comments : [],
+      latestReleases: Array.isArray(rawDetail.latestReleases) ? rawDetail.latestReleases : undefined,
+      categoryDetails: Array.isArray(rawDetail.categoryDetails) ? rawDetail.categoryDetails : undefined,
+      recommendations: Array.isArray(rawDetail.recommendations) ? rawDetail.recommendations : undefined,
+      categoryRecommendations: Array.isArray(rawDetail.categoryRecommendations)
+        ? rawDetail.categoryRecommendations
+        : undefined,
+    };
+  }, [rawDetail, preview?.title, seriesId]);
   const loadingDetail = !previewBlocked && !directSourceManga && !skipDetails && queryLoading && !detail;
   const detailError = queryError
     ? queryError.message || 'No se pudo cargar la ficha desde MangaUpdates.'
@@ -197,7 +223,7 @@ export function SeriesDetailModal({
   const { job: bgSearchJob, isSearching: bgSearchRunning } = useBackgroundSearch(mangaKey);
 
   const visibleRelated = useMemo(
-    () => (detail?.related ?? []).filter((rel) => !blockedSeriesIds?.has(rel.id)),
+    () => (detail?.related ?? []).filter((rel) => rel && !blockedSeriesIds?.has(rel.id)),
     [detail?.related, blockedSeriesIds],
   );
 
@@ -205,7 +231,7 @@ export function SeriesDetailModal({
     const merged = [...(detail?.categoryRecommendations ?? []), ...(detail?.recommendations ?? [])];
     const seen = new Set<number>();
     return merged.filter((r) => {
-      if (!r.id || seen.has(r.id) || blockedSeriesIds?.has(r.id)) return false;
+      if (!r || !r.id || seen.has(r.id) || blockedSeriesIds?.has(r.id)) return false;
       seen.add(r.id);
       return true;
     });

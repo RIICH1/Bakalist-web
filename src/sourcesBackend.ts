@@ -2533,6 +2533,7 @@ export async function searchSourceCatalog(params: {
   query: string;
   alternativeTitles?: string[];
   customHeaders?: SourceCustomHeaders;
+  timeoutMs?: number;
 }): Promise<{
   sourceId: string;
   sourceName: string;
@@ -2638,9 +2639,14 @@ export async function searchSourceCatalog(params: {
     };
   };
 
-  const hardTimeoutMs = resolveFlareSolverrEndpoint() ? 105000 : 75000;
+  const hardTimeoutMs =
+    typeof params.timeoutMs === 'number' && params.timeoutMs >= 1000
+      ? params.timeoutMs
+      : resolveFlareSolverrEndpoint()
+        ? 45000
+        : 15000;
   return withHardTimeout<SearchCatalogOut>(runSearchLoop(), hardTimeoutMs, () => {
-    const errMsg = `Tiempo de espera agotado al consultar ${ctx.name}. Puedes reintentar.`;
+    const errMsg = `Tiempo de espera agotado (${Math.round(hardTimeoutMs / 1000)}s) al consultar ${ctx.name}. Puedes reintentar.`;
     logSourceError({
       sourceId: ctx.sourceId,
       host: ctx.baseUrl,
@@ -2680,6 +2686,7 @@ export async function globalSearchInstalledSources(params: {
   sources: CatalogSourceItem[];
   sourceHeaders?: Record<string, SourceCustomHeaders>;
   concurrency?: number;
+  timeoutMs?: number;
 }): Promise<GlobalSourceSearchResponse> {
   const cleanQuery = params.query.trim();
   const titleBatch = buildTitleBatch(cleanQuery, params.alternativeTitles);
@@ -2688,68 +2695,74 @@ export async function globalSearchInstalledSources(params: {
   }
 
   const ordered = [...params.sources].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
-  const poolSize = Math.min(4, Math.max(1, params.concurrency ?? 4), ordered.length);
-  const groups: GlobalSourceSearchGroup[] = new Array(ordered.length);
-  let cursor = 0;
+  const chunkSize = Math.min(10, Math.max(1, params.concurrency ?? 8));
+  const perSourceTimeoutMs =
+    typeof params.timeoutMs === 'number' && params.timeoutMs >= 1000
+      ? params.timeoutMs
+      : resolveFlareSolverrEndpoint()
+        ? 45000
+        : 15000;
+  const groups: GlobalSourceSearchGroup[] = [];
 
-  async function worker() {
-    while (cursor < ordered.length) {
-      const idx = cursor++;
-      const src = ordered[idx];
-      const started = Date.now();
-      const customHeaders = params.sourceHeaders?.[src.id];
+  for (let i = 0; i < ordered.length; i += chunkSize) {
+    const chunk = ordered.slice(i, i + chunkSize);
+    const chunkGroups = await Promise.all(
+      chunk.map(async (src) => {
+        const started = Date.now();
+        const customHeaders = params.sourceHeaders?.[src.id];
 
-      const globalTimeoutMs = resolveFlareSolverrEndpoint() ? 110000 : 80000;
-      const searchOut = await withHardTimeout(
-        searchSourceCatalog({
-          sourceId: src.id,
-          sourceName: src.name,
-          lang: src.lang,
-          baseUrl: src.baseUrl,
-          query: cleanQuery,
-          alternativeTitles: params.alternativeTitles,
-          customHeaders,
-        }),
-        globalTimeoutMs,
-        () => {
-          const errMsg = `Tiempo de espera agotado al consultar ${src.name}. Puedes reintentar.`;
-          logSourceError({
-            sourceId: src.id,
-            host: src.baseUrl,
-            kind: 'timeout',
-            error: errMsg,
-          });
-          return {
+        const searchOut = await withHardTimeout(
+          searchSourceCatalog({
             sourceId: src.id,
             sourceName: src.name,
             lang: src.lang,
             baseUrl: src.baseUrl,
-            status: 'error' as GlobalSourceSearchStatus,
-            results: [] as SourceMangaResult[],
-            testedQueries: titleBatch,
-            error: errMsg,
-          };
-        },
-      );
+            query: cleanQuery,
+            alternativeTitles: params.alternativeTitles,
+            customHeaders,
+            timeoutMs: perSourceTimeoutMs,
+          }),
+          perSourceTimeoutMs,
+          () => {
+            const errMsg = `Tiempo de espera agotado (${Math.round(perSourceTimeoutMs / 1000)}s) al consultar ${src.name}. Puedes reintentar.`;
+            logSourceError({
+              sourceId: src.id,
+              host: src.baseUrl,
+              kind: 'timeout',
+              error: errMsg,
+            });
+            return {
+              sourceId: src.id,
+              sourceName: src.name,
+              lang: src.lang,
+              baseUrl: src.baseUrl,
+              status: 'error' as GlobalSourceSearchStatus,
+              results: [] as SourceMangaResult[],
+              testedQueries: titleBatch,
+              error: errMsg,
+            };
+          },
+        );
 
-      groups[idx] = {
-        sourceId: src.id,
-        sourceName: src.name || searchOut.sourceName,
-        lang: src.lang || searchOut.lang,
-        baseUrl: src.baseUrl || searchOut.baseUrl,
-        iconUrl: src.iconUrl ?? null,
-        status: searchOut.status,
-        results: searchOut.results.map((r) => ({ ...r, sourceId: src.id, sourceName: src.name })),
-        matchedQuery: searchOut.matchedQuery,
-        testedQueries: searchOut.testedQueries,
-        requiresHeaders: searchOut.requiresHeaders,
-        error: searchOut.error,
-        durationMs: Date.now() - started,
-      };
-    }
+        return {
+          sourceId: src.id,
+          sourceName: src.name || searchOut.sourceName,
+          lang: src.lang || searchOut.lang,
+          baseUrl: src.baseUrl || searchOut.baseUrl,
+          iconUrl: src.iconUrl ?? null,
+          status: searchOut.status,
+          results: searchOut.results.map((r) => ({ ...r, sourceId: src.id, sourceName: src.name })),
+          matchedQuery: searchOut.matchedQuery,
+          testedQueries: searchOut.testedQueries,
+          requiresHeaders: searchOut.requiresHeaders,
+          error: searchOut.error,
+          durationMs: Date.now() - started,
+        } satisfies GlobalSourceSearchGroup;
+      }),
+    );
+    groups.push(...chunkGroups);
   }
 
-  await Promise.all(Array.from({ length: poolSize }, () => worker()));
   const validGroups = groups.filter(Boolean);
   const totalResults = validGroups.reduce((acc, g) => acc + g.results.length, 0);
 
@@ -3704,26 +3717,54 @@ export async function proxyRemoteImage(params: {
   const cleanCookie = sanitizeHeaderValue(custom?.cookie) || cfSession?.cookie;
   if (cleanCookie) headers.Cookie = cleanCookie;
 
-  const candidateUrls = [params.url];
+  const candidateUrls: string[] = [];
+  const pushCandidate = (u: string) => {
+    if (u && !candidateUrls.includes(u)) candidateUrls.push(u);
+  };
+  if (/^http:\/\/[^/]*mangaupdates\.com\//i.test(params.url)) {
+    pushCandidate(params.url.replace(/^http:\/\//i, 'https://'));
+  }
+  pushCandidate(params.url);
+
   if (/^https:\/\/uploads\.mangadex\.org\/covers\/[^/]+\/[^/]+$/i.test(params.url)) {
     if (/\.(?:256|512)\.jpg$/i.test(params.url)) {
       const baseCover = params.url.replace(/\.(?:256|512)\.jpg$/i, '');
       if (params.url.toLowerCase().endsWith('.256.jpg')) {
-        candidateUrls.push(`${baseCover}.512.jpg`, baseCover);
+        pushCandidate(`${baseCover}.512.jpg`);
+        pushCandidate(baseCover);
       } else {
-        candidateUrls.push(`${baseCover}.256.jpg`, baseCover);
+        pushCandidate(`${baseCover}.256.jpg`);
+        pushCandidate(baseCover);
       }
     } else if (/\.(?:jpe?g|png|webp|gif)$/i.test(params.url)) {
-      candidateUrls.push(`${params.url}.512.jpg`, `${params.url}.256.jpg`);
+      pushCandidate(`${params.url}.512.jpg`);
+      pushCandidate(`${params.url}.256.jpg`);
     }
-  } else if (/^https?:\/\/cdn2?\.mangaupdates\.com\//i.test(params.url)) {
+  } else if (/^https?:\/\/(?:cdn2?|www)\.mangaupdates\.com\//i.test(params.url)) {
     try {
-      const parsed = new URL(params.url);
-      const alt = new URL(params.url);
-      alt.hostname = parsed.hostname.toLowerCase() === 'cdn.mangaupdates.com'
-        ? 'cdn2.mangaupdates.com'
-        : 'cdn.mangaupdates.com';
-      candidateUrls.push(alt.toString());
+      const parsed = new URL(params.url.replace(/^http:\/\//i, 'https://'));
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'cdn.mangaupdates.com') {
+        const alt = new URL(parsed.toString());
+        alt.hostname = 'cdn2.mangaupdates.com';
+        pushCandidate(alt.toString());
+      } else if (host === 'cdn2.mangaupdates.com') {
+        const alt = new URL(parsed.toString());
+        alt.hostname = 'cdn.mangaupdates.com';
+        pushCandidate(alt.toString());
+      } else if (host === 'www.mangaupdates.com' && parsed.pathname.startsWith('/image/')) {
+        const cdn1 = new URL(parsed.toString());
+        cdn1.hostname = 'cdn.mangaupdates.com';
+        pushCandidate(cdn1.toString());
+        const cdn2 = new URL(parsed.toString());
+        cdn2.hostname = 'cdn2.mangaupdates.com';
+        pushCandidate(cdn2.toString());
+      }
+      if ((host === 'cdn.mangaupdates.com' || host === 'cdn2.mangaupdates.com') && parsed.pathname.startsWith('/image/')) {
+        const www = new URL(parsed.toString());
+        www.hostname = 'www.mangaupdates.com';
+        pushCandidate(www.toString());
+      }
     } catch {
       // Ignore invalid URL
     }
@@ -3744,7 +3785,8 @@ export async function proxyRemoteImage(params: {
     }
     try {
       const res = await fetchWithTimeout(targetUrl, { headers }, 20000);
-      const ct = res.headers.get('content-type') || '';
+      const ct = (res.headers.get('content-type') || '').trim();
+      const ctLower = ct.toLowerCase();
       if (!res.ok) {
         await res.body?.cancel().catch(() => undefined);
         lastStatus = res.status;
@@ -3752,15 +3794,37 @@ export async function proxyRemoteImage(params: {
         lastError = `El servidor de imágenes devolvió HTTP ${res.status}`;
         continue;
       }
-      if (ct && !ct.toLowerCase().startsWith('image/') && !ct.toLowerCase().includes('octet-stream')) {
-        await res.body?.cancel().catch(() => undefined);
+      const buffer = Buffer.from(await res.arrayBuffer());
+      if (buffer.byteLength === 0) {
+        lastStatus = 502;
+        lastError = 'El servidor devolvió una imagen vacía';
+        continue;
+      }
+      const looksLikeImageBytes =
+        (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) ||
+        (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) ||
+        (buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46) ||
+        (buffer[0] === 0x52 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x46);
+      if (
+        ctLower &&
+        !ctLower.startsWith('image/') &&
+        !ctLower.includes('octet-stream') &&
+        !looksLikeImageBytes
+      ) {
         lastStatus = 403;
         lastRequiresHeaders = true;
         lastError = `La fuente devolvió "${ct}" en lugar de una imagen (bloqueo hotlink o Cloudflare).`;
         continue;
       }
-      const buffer = Buffer.from(await res.arrayBuffer());
-      const contentType = ct || 'image/jpeg';
+      const contentType = ctLower.startsWith('image/')
+        ? ct
+        : buffer[0] === 0x89 && buffer[1] === 0x50
+          ? 'image/png'
+          : buffer[0] === 0x47 && buffer[1] === 0x49
+            ? 'image/gif'
+            : buffer[0] === 0x52 && buffer[1] === 0x49
+              ? 'image/webp'
+              : 'image/jpeg';
       if (cacheKey && buffer.byteLength > 0 && buffer.byteLength < 4 * 1024 * 1024) {
         if (imageProxyCache.size >= IMAGE_CACHE_MAX) {
           const oldestKey = imageProxyCache.keys().next().value;

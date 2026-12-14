@@ -203,8 +203,17 @@ if (fs.existsSync(manifestPath)) {
     manifest = manifest.replace('</application>', `${providerBlock}\n    </application>`);
   }
 
+  if (!manifest.includes('NativeReaderActivity')) {
+    const readerActivityBlock = `
+        <activity
+            android:name=".reader.NativeReaderActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.NoActionBar" />`;
+    manifest = manifest.replace('</application>', `${readerActivityBlock}\n    </application>`);
+  }
+
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('Updated AndroidManifest.xml with permissions, queries, task retention, and FileProvider.');
+  console.log('Updated AndroidManifest.xml with permissions, queries, task retention, NativeReaderActivity, and FileProvider.');
 }
 
 const stylesPath = path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'styles.xml');
@@ -273,63 +282,88 @@ public class ExtensionDetectorPlugin extends Plugin {
         executor.execute(() -> {
             try {
                 PackageManager pm = getContext().getPackageManager();
-                int flags = PackageManager.GET_META_DATA | PackageManager.GET_CONFIGURATIONS;
+                int flags = PackageManager.GET_META_DATA;
                 List<PackageInfo> packages;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    packages = pm.getInstalledPackages(
-                        PackageManager.PackageInfoFlags.of(flags)
-                    );
-                } else {
-                    packages = pm.getInstalledPackages(flags);
+                boolean usedLightweightFallback = false;
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        packages = pm.getInstalledPackages(
+                            PackageManager.PackageInfoFlags.of(flags)
+                        );
+                    } else {
+                        packages = pm.getInstalledPackages(flags);
+                    }
+                } catch (Throwable binderErr) {
+                    usedLightweightFallback = true;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        packages = pm.getInstalledPackages(
+                            PackageManager.PackageInfoFlags.of(0)
+                        );
+                    } else {
+                        packages = pm.getInstalledPackages(0);
+                    }
                 }
 
                 JSArray list = new JSArray();
                 for (PackageInfo pkgInfo : packages) {
-                    if (pkgInfo == null || pkgInfo.packageName == null || pkgInfo.applicationInfo == null) {
-                        continue;
-                    }
-                    String packageName = pkgInfo.packageName;
-                    ApplicationInfo appInfo = pkgInfo.applicationInfo;
-                    Bundle meta = appInfo.metaData;
+                    try {
+                        if (pkgInfo == null || pkgInfo.packageName == null) {
+                            continue;
+                        }
+                        String packageName = pkgInfo.packageName;
+                        String matchedPrefix = findMatchingPrefix(packageName);
 
-                    String matchedPrefix = findMatchingPrefix(packageName);
-                    boolean hasExtensionFeature = false;
-                    if (pkgInfo.reqFeatures != null) {
-                        for (FeatureInfo fi : pkgInfo.reqFeatures) {
-                            if (fi != null && "tachiyomi.extension".equals(fi.name)) {
-                                hasExtensionFeature = true;
-                                break;
+                        if (usedLightweightFallback) {
+                            if (matchedPrefix == null) {
+                                continue;
+                            }
+                            try {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    pkgInfo = pm.getPackageInfo(
+                                        packageName,
+                                        PackageManager.PackageInfoFlags.of(PackageManager.GET_META_DATA)
+                                    );
+                                } else {
+                                    pkgInfo = pm.getPackageInfo(packageName, PackageManager.GET_META_DATA);
+                                }
+                            } catch (Throwable ignored) {
                             }
                         }
-                    }
-                    boolean hasExtensionMeta = meta != null && (
-                        meta.containsKey("tachiyomi.extension.class") ||
-                        meta.containsKey("tachiyomi.extension.factory") ||
-                        meta.containsKey("tachiyomi.extension.nsfw")
-                    );
 
-                    if (matchedPrefix == null && !hasExtensionMeta && !hasExtensionFeature) {
-                        continue;
-                    }
-
-                    JSObject item = new JSObject();
-                    item.put("packageName", packageName);
-
-                    String appName = packageName;
-                    try {
-                        CharSequence label = appInfo.loadLabel(pm);
-                        if (label != null && label.length() > 0) {
-                            appName = label.toString().trim();
+                        if (pkgInfo == null || pkgInfo.applicationInfo == null) {
+                            continue;
                         }
-                    } catch (Throwable ignored) {
-                    }
-                    item.put("appName", appName);
+                        ApplicationInfo appInfo = pkgInfo.applicationInfo;
+                        Bundle meta = appInfo.metaData;
 
-                    item.put("versionName", pkgInfo.versionName != null ? pkgInfo.versionName : "");
-                    long vCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-                        ? pkgInfo.getLongVersionCode()
-                        : pkgInfo.versionCode;
-                    item.put("versionCode", vCode);
+                        boolean hasExtensionMeta = meta != null && (
+                            meta.containsKey("tachiyomi.extension.class") ||
+                            meta.containsKey("tachiyomi.extension.factory") ||
+                            meta.containsKey("tachiyomi.extension.nsfw")
+                        );
+
+                        if (matchedPrefix == null && !hasExtensionMeta) {
+                            continue;
+                        }
+
+                        JSObject item = new JSObject();
+                        item.put("packageName", packageName);
+
+                        String appName = packageName;
+                        try {
+                            CharSequence label = appInfo.loadLabel(pm);
+                            if (label != null && label.length() > 0) {
+                                appName = label.toString().trim();
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        item.put("appName", appName);
+
+                        item.put("versionName", pkgInfo.versionName != null ? pkgInfo.versionName : "");
+                        long vCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                            ? pkgInfo.getLongVersionCode()
+                            : pkgInfo.versionCode;
+                        item.put("versionCode", vCode);
 
                     ParsedPkgParts parsed = parsePackageParts(packageName, matchedPrefix, appName);
                     item.put("sourceLang", parsed.lang);
@@ -370,6 +404,8 @@ public class ExtensionDetectorPlugin extends Plugin {
                     }
 
                     list.put(item);
+                    } catch (Throwable ignored) {
+                    }
                 }
 
                 JSObject result = new JSObject();
@@ -1302,12 +1338,13 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CloudflareSolverPlugin.class);
         registerPlugin(AutoUpdaterPlugin.class);
         registerPlugin(TachiyomiExtensionHostPlugin.class);
+        registerPlugin(BakalistBridgePlugin.class);
         super.onCreate(savedInstanceState);
     }
 }
 `;
   fs.writeFileSync(mainActivityJavaPath, mainActivityJava, 'utf8');
-  console.log('Registered ExtensionDetectorPlugin, CloudflareSolverPlugin, AutoUpdaterPlugin, and TachiyomiExtensionHostPlugin in MainActivity.java.');
+  console.log('Registered ExtensionDetectorPlugin, CloudflareSolverPlugin, AutoUpdaterPlugin, TachiyomiExtensionHostPlugin, and BakalistBridgePlugin in MainActivity.java.');
 } else if (fs.existsSync(mainActivityKtPath)) {
   const mainActivityKt = `package ${expectedAppId}
 
@@ -1320,12 +1357,13 @@ class MainActivity : BridgeActivity() {
         registerPlugin(CloudflareSolverPlugin::class.java)
         registerPlugin(AutoUpdaterPlugin::class.java)
         registerPlugin(TachiyomiExtensionHostPlugin::class.java)
+        registerPlugin(BakalistBridgePlugin::class.java)
         super.onCreate(savedInstanceState)
     }
 }
 `;
   fs.writeFileSync(mainActivityKtPath, mainActivityKt, 'utf8');
-  console.log('Registered ExtensionDetectorPlugin, CloudflareSolverPlugin, AutoUpdaterPlugin, and TachiyomiExtensionHostPlugin in MainActivity.kt.');
+  console.log('Registered ExtensionDetectorPlugin, CloudflareSolverPlugin, AutoUpdaterPlugin, TachiyomiExtensionHostPlugin, and BakalistBridgePlugin in MainActivity.kt.');
 }
 
 // 3. Ensure res/xml/file_paths.xml covers cache, files, external_cache, external_files
@@ -1487,6 +1525,7 @@ for (const gradleName of ['build.gradle', 'build.gradle.kts']) {
   // Ensure Tachiyomi/Mihon host runtime Maven Central dependencies are present
   const runtimeDeps = [
     'com.squareup.okhttp3:okhttp:4.12.0',
+    'com.squareup.okhttp3:okhttp-brotli:4.12.0',
     'org.jsoup:jsoup:1.18.3',
     'io.reactivex:rxjava:1.3.8',
     'uy.kohesive.injekt:injekt-core:1.16.1',
@@ -1495,7 +1534,9 @@ for (const gradleName of ['build.gradle', 'build.gradle.kts']) {
     'org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.7.3',
     'com.google.code.gson:gson:2.11.0',
     'androidx.preference:preference-ktx:1.2.1',
+    'androidx.recyclerview:recyclerview:1.3.2',
     'app.cash.quickjs:quickjs-android:0.9.2',
+    'io.coil-kt:coil:2.5.0',
   ];
   const missingDeps = runtimeDeps.filter((dep) => {
     const [group, artifact] = dep.split(':');
@@ -1532,6 +1573,18 @@ if (fs.existsSync(proguardPath)) {
 `;
     fs.writeFileSync(proguardPath, pg, 'utf8');
     console.log('Added Tachiyomi host runtime keep rules to proguard-rules.pro.');
+  }
+  const bridgeMarker = '# BakaList Native Bridge Keep Rules';
+  if (!pg.includes(bridgeMarker)) {
+    pg += `\n${bridgeMarker}
+-keep class ${expectedAppId}.BakalistBridgePlugin { *; }
+-keep class ${expectedAppId}.extension.** { *; }
+-keep interface ${expectedAppId}.extension.** { *; }
+-keep class ${expectedAppId}.network.** { *; }
+-keep class ${expectedAppId}.reader.** { *; }
+`;
+    fs.writeFileSync(proguardPath, pg, 'utf8');
+    console.log('Added BakalistBridge keep rules to proguard-rules.pro.');
   }
 }
 

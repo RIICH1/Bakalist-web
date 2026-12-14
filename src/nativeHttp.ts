@@ -557,18 +557,45 @@ export async function fetchImageBytes(
   }
 }
 
+let nativeImgInFlight = 0;
+const nativeImgQueue: Array<() => void> = [];
+
+function acquireNativeImgSlot(): Promise<void> {
+  if (nativeImgInFlight < 6) {
+    nativeImgInFlight += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    nativeImgQueue.push(() => {
+      nativeImgInFlight += 1;
+      resolve();
+    });
+  });
+}
+
+function releaseNativeImgSlot(): void {
+  nativeImgInFlight = Math.max(0, nativeImgInFlight - 1);
+  const next = nativeImgQueue.shift();
+  if (next) next();
+}
+
 export async function fetchNativeImageObjectUrl(
   url: string,
   headers: Record<string, string> = {},
   timeoutMs = 20000,
 ): Promise<string | null> {
   if (!isNativeRuntime()) return null;
-  const result = await fetchImageBytes(url, headers, timeoutMs);
-  if (!result) return null;
-  const safeBytes = new Uint8Array(result.bytes.byteLength);
-  safeBytes.set(result.bytes);
-  const blob = new Blob([safeBytes.buffer], { type: result.mimeType });
-  return URL.createObjectURL(blob);
+  await acquireNativeImgSlot();
+  try {
+    const result = await fetchImageBytes(url, headers, timeoutMs);
+    if (!result) return null;
+    const safeBytes = new Uint8Array(result.bytes.byteLength);
+    safeBytes.set(result.bytes);
+    const blob = new Blob([safeBytes.buffer], { type: result.mimeType });
+    return URL.createObjectURL(blob);
+  } finally {
+    releaseNativeImgSlot();
+  }
 }
 
 

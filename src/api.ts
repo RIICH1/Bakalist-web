@@ -65,8 +65,9 @@ export const DEFAULT_SETTINGS: AccountSettings = {
   keiyoushiRepoUrl: DEFAULT_KEIYOUSHI_REPO,
   autoUpdateExtensions: true,
   wifiOnly: true,
-  offlineMaxMb: 1024,
+  offlineMaxMb: 500,
   extensionLang: 'Todos',
+  preferNativeReader: false,
   favoriteSources: {},
   sourceHeaders: {},
 };
@@ -1048,6 +1049,10 @@ export async function resolveAlternativeTitles(query: string): Promise<{
 
 export async function searchInSource(params: {
   sourceId: string;
+  pkg?: string;
+  apkPath?: string;
+  sourceClassName?: string;
+  nativeSourceId?: string;
   sourceName?: string;
   lang?: string;
   baseUrl?: string;
@@ -1055,6 +1060,7 @@ export async function searchInSource(params: {
   alternativeTitles?: string[];
   customHeaders?: SourceCustomHeaders;
   mangaId?: string;
+  timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<{
   sourceId: string;
@@ -1067,19 +1073,23 @@ export async function searchInSource(params: {
   testedQueries?: string[];
   requiresHeaders?: boolean;
   error?: string;
+  runtime?: 'native' | 'js' | 'server';
+  nativeError?: string;
 }> {
-  const { signal, ...payload } = params;
+  const { signal, pkg, apkPath, sourceClassName, nativeSourceId, timeoutMs, ...serverPayload } = params;
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
   }
+  const effectiveTimeoutMs = Math.max(1000, timeoutMs ?? 15000);
   if (isCapacitorNative()) {
     const installedMatch = loadInstalledSources().find((s) => s.id === params.sourceId);
     const directRes = await searchSourceDirect({
-      ...payload,
-      pkg: installedMatch?.pkg,
-      apkPath: installedMatch?.apkPath,
-      sourceClassName: installedMatch?.sourceClassName,
-      nativeSourceId: installedMatch?.nativeSourceId,
+      ...serverPayload,
+      pkg: pkg ?? installedMatch?.pkg,
+      apkPath: apkPath ?? installedMatch?.apkPath,
+      sourceClassName: sourceClassName ?? installedMatch?.sourceClassName,
+      nativeSourceId: nativeSourceId ?? installedMatch?.nativeSourceId,
+      timeoutMs: effectiveTimeoutMs,
       signal,
     });
     if (signal?.aborted) {
@@ -1091,13 +1101,15 @@ export async function searchInSource(params: {
     try {
       const fallbackRes = await apiFetch<typeof directRes>('/api/sources/search', {
         method: 'POST',
-        body: payload,
-        timeoutMs: 45000,
+        body: { ...serverPayload, timeoutMs: effectiveTimeoutMs },
+        timeoutMs: effectiveTimeoutMs + 2000,
         signal,
       });
       if (fallbackRes.results.length > 0) {
         return {
           ...fallbackRes,
+          runtime: fallbackRes.runtime ?? 'server',
+          nativeError: directRes.nativeError ?? fallbackRes.nativeError,
           results: fallbackRes.results.map((r) => ({
             ...r,
             coverUrl: r.coverUrl ? resolveApiUrl(r.coverUrl) : r.coverUrl,
@@ -1120,14 +1132,17 @@ export async function searchInSource(params: {
     testedQueries?: string[];
     requiresHeaders?: boolean;
     error?: string;
+    runtime?: 'native' | 'js' | 'server';
+    nativeError?: string;
   }>('/api/sources/search', {
     method: 'POST',
-    body: payload,
-    timeoutMs: 85000,
+    body: { ...serverPayload, timeoutMs: effectiveTimeoutMs },
+    timeoutMs: effectiveTimeoutMs + 2000,
     signal,
   });
   return {
     ...res,
+    runtime: res.runtime ?? 'js',
     results: (res.results ?? []).map((r) => ({
       ...r,
       coverUrl: r.coverUrl ? resolveApiUrl(r.coverUrl) : r.coverUrl,

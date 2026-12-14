@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   AlertTriangle,
+  Ban,
   BookOpen,
   CheckCircle2,
   FileWarning,
@@ -8,9 +9,11 @@ import {
   KeyRound,
   Pin,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   WifiOff,
 } from 'lucide-react';
+import type { SourceReliabilityRecord } from '../services/source-reliability';
 import type {
   CatalogSourceItem,
   GlobalSourceSearchGroup,
@@ -27,6 +30,8 @@ export function SourceCard({
   submittedQuery,
   linkedMangaUrl,
   isFavorite,
+  isNativeLoaded,
+  reliability,
   isSolvingCf,
   cfProgress,
   canUseNativeCfSolver,
@@ -34,6 +39,7 @@ export function SourceCard({
   onTogglePin,
   onSelectManga,
   onRetry,
+  onReactivate,
   onSolveCloudflare,
   onOpenSourcesManager,
 }: {
@@ -43,6 +49,8 @@ export function SourceCard({
   submittedQuery?: string;
   linkedMangaUrl?: string;
   isFavorite: boolean;
+  isNativeLoaded?: boolean;
+  reliability?: SourceReliabilityRecord;
   isSolvingCf: boolean;
   cfProgress: { elapsed: number; total: number } | null;
   canUseNativeCfSolver: boolean;
@@ -50,13 +58,41 @@ export function SourceCard({
   onTogglePin?: (sourceId: string) => void;
   onSelectManga: (manga: SourceMangaResult) => void;
   onRetry: (source: CatalogSourceItem) => void;
+  onReactivate?: (source: CatalogSourceItem) => void;
   onSolveCloudflare: (source: CatalogSourceItem) => void;
   onOpenSourcesManager?: (tab?: 'installed' | 'catalog') => void;
 }) {
   const results = group?.results ?? [];
   const resultCount = results.length;
+  const isAutoDisabled = Boolean(reliability?.disabled);
 
   function renderDiagnostic() {
+    if (isAutoDisabled && status !== 'searching' && status !== 'found') {
+      return (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F97316]/35 bg-[#F97316]/10 px-3 py-2 text-[11px] text-[#FDBA74]">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <Ban className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <p className="font-bold">Fuente desactivada (3 fallos)</p>
+              {reliability?.lastError && (
+                <p className="mt-0.5 truncate text-[10px] text-[#FDBA74]/80">
+                  Último error: {reliability.lastError}
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => (onReactivate ? onReactivate(source) : onRetry(source))}
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg bg-[#2D5BFF] px-3 text-[11px] font-bold text-white hover:bg-[#254CE0]"
+          >
+            <RotateCcw className="h-3 w-3" />
+            Reactivar
+          </button>
+        </div>
+      );
+    }
+
     if (!group) return null;
 
     if (group.status === 'cloudflare') {
@@ -162,23 +198,23 @@ export function SourceCard({
               <span className="text-[11px] font-medium uppercase text-[#8A93A6]">
                 · {source.lang || 'ALL'}
               </span>
-              {group?.runtime === 'native' ? (
-                <span className="text-[11px] font-semibold text-[#34D399]">
-                  · ✅ Nativo ({group.durationMs}ms)
+              {isAutoDisabled ? (
+                <span className="inline-flex items-center gap-1 rounded bg-[#F97316]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#FDBA74]">
+                  Fuente desactivada (3 fallos)
                 </span>
-              ) : group?.nativeError ? (
-                <span className="text-[11px] font-semibold text-[#FCA5A5]">
-                  · ❌ Nativo falló (JS {group.durationMs}ms)
+              ) : status === 'error' ? (
+                <span className="inline-flex items-center rounded bg-[#EF4444]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#FCA5A5]">
+                  ❌ Error{group?.durationMs ? ` · ${group.durationMs}ms` : ''}
                 </span>
-              ) : group?.runtime === 'js' ? (
-                <span className="text-[11px] font-medium text-[#8A93A6]">
-                  · JS ({group.durationMs}ms)
+              ) : group?.runtime === 'native' || (!group && isNativeLoaded) ? (
+                <span className="inline-flex items-center rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#34D399]">
+                  ⚡ Nativo{group?.durationMs ? ` · ${group.durationMs}ms` : ''}
                 </span>
-              ) : source.hasNativeApk ? (
-                <span className="text-[11px] font-semibold text-[#34D399]">
-                  · APK nativo
+              ) : (
+                <span className="inline-flex items-center rounded bg-[#2D5BFF]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#6EA8FF]">
+                  🌐 Web{group?.durationMs ? ` · ${group.durationMs}ms` : ''}
                 </span>
-              ) : null}
+              )}
               {isFavorite && (
                 <span className="text-[11px] font-semibold text-[#FCA5A5]">
                   · Favorita
@@ -308,7 +344,7 @@ export function SourceCard({
         </div>
       )}
 
-      {status === 'error' && renderDiagnostic()}
+      {(status === 'error' || (isAutoDisabled && status === 'idle')) && renderDiagnostic()}
     </div>
   );
 }

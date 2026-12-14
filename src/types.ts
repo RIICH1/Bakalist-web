@@ -242,6 +242,7 @@ export interface AccountSettings {
   wifiOnly: boolean;
   offlineMaxMb?: number;
   extensionLang: string;
+  preferNativeReader?: boolean;
   favoriteSources?: Record<string, string | null>;
   sourceHeaders?: Record<string, SourceCustomHeaders>;
 }

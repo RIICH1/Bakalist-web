@@ -17,9 +17,27 @@ export function isMangaUpdatesCoverUrl(url: string | null | undefined): boolean 
   return (
     lower.includes('mangaupdates.com') ||
     lower.includes('mangaupdates.com%2f') ||
+    lower.includes('s3.amazonaws.com') ||
     lower.includes('/image/') ||
     lower.includes('/img/')
   );
+}
+
+function upgradeMuHttps(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol === 'http:' &&
+      (host.endsWith('mangaupdates.com') || host.endsWith('s3.amazonaws.com'))
+    ) {
+      parsed.protocol = 'https:';
+      return parsed.toString();
+    }
+  } catch {
+    // Ignore parse errors
+  }
+  return raw;
 }
 
 export function toAbsoluteMuCoverUrl(raw: string | null | undefined): string | null {
@@ -40,7 +58,7 @@ export function toAbsoluteMuCoverUrl(raw: string | null | undefined): string | n
   }
 
   if (/^https?:\/\//i.test(trimmed)) {
-    return trimmed;
+    return upgradeMuHttps(trimmed);
   }
 
   if (trimmed.startsWith('/image/') || trimmed.startsWith('image/')) {
@@ -123,18 +141,38 @@ export function extractCoverUrl(raw: unknown): string | null {
 export function buildMangaUpdatesCoverVariants(rawUrl: string): string[] {
   const trimmed = rawUrl.trim();
   if (!trimmed) return [];
-  const out = [trimmed];
+  const normalized = upgradeMuHttps(trimmed);
+  const out: string[] = [];
+  const pushUnique = (u: string) => {
+    if (u && !out.includes(u)) out.push(u);
+  };
+  pushUnique(normalized);
+  if (normalized !== trimmed) {
+    pushUnique(trimmed);
+  }
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(normalized);
     const host = parsed.hostname.toLowerCase();
     if (host === 'cdn.mangaupdates.com') {
-      const alt = new URL(trimmed);
+      const alt = new URL(normalized);
       alt.hostname = 'cdn2.mangaupdates.com';
-      out.push(alt.toString());
+      pushUnique(alt.toString());
     } else if (host === 'cdn2.mangaupdates.com') {
-      const alt = new URL(trimmed);
+      const alt = new URL(normalized);
       alt.hostname = 'cdn.mangaupdates.com';
-      out.push(alt.toString());
+      pushUnique(alt.toString());
+    } else if (host === 'www.mangaupdates.com' && parsed.pathname.startsWith('/image/')) {
+      const cdn1 = new URL(normalized);
+      cdn1.hostname = 'cdn.mangaupdates.com';
+      pushUnique(cdn1.toString());
+      const cdn2 = new URL(normalized);
+      cdn2.hostname = 'cdn2.mangaupdates.com';
+      pushUnique(cdn2.toString());
+    }
+    if ((host === 'cdn.mangaupdates.com' || host === 'cdn2.mangaupdates.com') && parsed.pathname.startsWith('/image/')) {
+      const www = new URL(normalized);
+      www.hostname = 'www.mangaupdates.com';
+      pushUnique(www.toString());
     }
   } catch {
     // Not a full URL

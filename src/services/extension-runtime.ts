@@ -284,7 +284,14 @@ export function useNativeExtensionRuntimeStates(): Record<string, NativeRuntimeS
   );
 }
 
+/**
+ * Fase 0 stabilization: keep native DelegateLastClassLoader / DexClassLoader
+ * execution dormant until Fase 1 completes the full Keiyoushi KeiSource Kotlin runtime.
+ */
+export const NATIVE_EXTENSION_HOST_ENABLED = false;
+
 export function isNativeExtensionRuntimeAvailable(): boolean {
+  if (!NATIVE_EXTENSION_HOST_ENABLED) return false;
   if (!isNativeRuntime()) return false;
   try {
     return Capacitor.isPluginAvailable('TachiyomiExtensionHost');

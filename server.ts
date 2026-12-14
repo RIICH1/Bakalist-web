@@ -177,6 +177,7 @@ async function startServer() {
       query?: string;
       alternativeTitles?: string[];
       customHeaders?: SourceCustomHeaders;
+      timeoutMs?: number;
     };
     const result = await searchSourceCatalog({
       sourceId: body.sourceId || 'eternalmangas',
@@ -186,6 +187,7 @@ async function startServer() {
       query: body.query || '',
       alternativeTitles: Array.isArray(body.alternativeTitles) ? body.alternativeTitles : undefined,
       customHeaders: body.customHeaders,
+      timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
     });
     res.json(result);
   });
@@ -197,6 +199,7 @@ async function startServer() {
       sources?: CatalogSourceItem[];
       sourceHeaders?: Record<string, SourceCustomHeaders>;
       concurrency?: number;
+      timeoutMs?: number;
     };
     const query = typeof body.query === 'string' ? body.query.trim() : '';
     const sources = Array.isArray(body.sources) ? body.sources.filter((s) => Boolean(s?.id && s?.baseUrl)) : [];
@@ -210,6 +213,7 @@ async function startServer() {
       sources: sources.slice(0, 40),
       sourceHeaders: body.sourceHeaders,
       concurrency: body.concurrency,
+      timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
     });
     res.json(result);
   });
@@ -639,59 +643,75 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
     }
 
     const batchTargets = needMetaIds.slice(0, 120);
-    for (let i = 0; i < batchTargets.length; i += 16) {
-      const slice = batchTargets.slice(i, i + 16);
+    for (let i = 0; i < batchTargets.length; i += 6) {
+      const slice = batchTargets.slice(i, i + 6);
       await Promise.all(
         slice.map(async (sid) => {
-          try {
-            const res = await fetchMuDirect(`/series/${sid}`, undefined, 7000);
-            if (!res.ok) return;
-            const s = (await res.json()) as {
-              image?: unknown;
-              type?: string;
-              genres?: Array<{ genre?: string } | string>;
-              categories?: Array<{ category?: string } | string>;
-              bayesian_rating?: number;
-              completed?: boolean;
-              publishers?: Array<{ publisher_name?: string; type?: string }>;
-              publications?: Array<{ publisher_name?: string }>;
-              original_publisher?: string;
-            };
-            const publisher =
-              s.original_publisher ??
-              s.publishers?.find((p) => p.type === 'Original')?.publisher_name ??
-              s.publishers?.[0]?.publisher_name ??
-              null;
-            const resolvedGenres = (s.genres ?? [])
-              .map((g) => (typeof g === 'string' ? g : g.genre))
-              .filter((g): g is string => Boolean(g));
-            const resolvedCategories = (s.categories ?? [])
-              .map((c) => (typeof c === 'string' ? c : c.category))
-              .filter((c): c is string => Boolean(c));
-            const resolvedType = s.type?.trim() || 'Manga';
-            const meta: CachedSeriesMeta = {
-              coverUrl: resolveCoverUrl(s.image),
-              type: resolvedType,
-              genres: resolvedGenres,
-              categories: resolvedCategories,
-              rating: typeof s.bayesian_rating === 'number' && s.bayesian_rating > 0 ? s.bayesian_rating : null,
-              publisher,
-              origin: getOriginFlag({
-                type: s.type ?? resolvedType,
-                publisher,
-                publications: (s.publications ?? []).map((p) => p.publisher_name ?? ''),
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            try {
+              const res = await fetchMuDirect(`/series/${sid}`, undefined, 9000);
+              if (!res.ok) {
+                if (attempt === 0 && (res.status === 429 || res.status >= 500)) {
+                  await new Promise((r) => setTimeout(r, res.status === 429 ? 400 : 150));
+                  continue;
+                }
+                return;
+              }
+              const s = (await res.json()) as {
+                image?: unknown;
+                type?: string;
+                genres?: Array<{ genre?: string } | string>;
+                categories?: Array<{ category?: string } | string>;
+                bayesian_rating?: number;
+                completed?: boolean;
+                publishers?: Array<{ publisher_name?: string; type?: string }>;
+                publications?: Array<{ publisher_name?: string }>;
+                original_publisher?: string;
+              };
+              const publisher =
+                s.original_publisher ??
+                s.publishers?.find((p) => p.type === 'Original')?.publisher_name ??
+                s.publishers?.[0]?.publisher_name ??
+                null;
+              const resolvedGenres = (s.genres ?? [])
+                .map((g) => (typeof g === 'string' ? g : g.genre))
+                .filter((g): g is string => Boolean(g));
+              const resolvedCategories = (s.categories ?? [])
+                .map((c) => (typeof c === 'string' ? c : c.category))
+                .filter((c): c is string => Boolean(c));
+              const resolvedType = s.type?.trim() || 'Manga';
+              const meta: CachedSeriesMeta = {
+                coverUrl: resolveCoverUrl(s.image) ?? resolveCoverUrl(s),
+                type: resolvedType,
                 genres: resolvedGenres,
-              }),
-              completed: Boolean(s.completed),
-              cachedAt: Date.now(),
-            };
-            if (seriesMetaCache.size > 1200) seriesMetaCache.clear();
-            seriesMetaCache.set(sid, meta);
-          } catch {
-            // Skip failed single series enrichment
+                categories: resolvedCategories,
+                rating: typeof s.bayesian_rating === 'number' && s.bayesian_rating > 0 ? s.bayesian_rating : null,
+                publisher,
+                origin: getOriginFlag({
+                  type: s.type ?? resolvedType,
+                  publisher,
+                  publications: (s.publications ?? []).map((p) => p.publisher_name ?? ''),
+                  genres: resolvedGenres,
+                }),
+                completed: Boolean(s.completed),
+                cachedAt: Date.now(),
+              };
+              if (seriesMetaCache.size > 1200) seriesMetaCache.clear();
+              seriesMetaCache.set(sid, meta);
+              return;
+            } catch {
+              if (attempt === 0) {
+                await new Promise((r) => setTimeout(r, 150));
+                continue;
+              }
+              return;
+            }
           }
         }),
       );
+      if (i + 6 < batchTargets.length) {
+        await new Promise((r) => setTimeout(r, 80));
+      }
     }
 
     // Unregistered releases (seriesId <= 0 or [Add]) stay marked unregistered so they navigate straight to Sources.

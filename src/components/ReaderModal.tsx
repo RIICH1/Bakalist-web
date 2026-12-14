@@ -8,6 +8,7 @@ import {
   HardDrive,
   RefreshCw,
   Rows3,
+  Smartphone,
   X,
 } from 'lucide-react';
 import { fetchReaderPages } from '../api';
@@ -17,6 +18,10 @@ import {
   solveCloudflareOnDevice,
 } from '../cloudflareSolver';
 import { fetchNativeImageObjectUrl, isNativeRuntime } from '../nativeHttp';
+import {
+  isBakalistBridgeAvailable,
+  openBridgeNativeReader,
+} from '../services/bakalistBridge';
 import {
   chapterDownloader,
   type LocalPageAsset,
@@ -34,6 +39,7 @@ export function ReaderModal({
   chapterUrl,
   baseUrl,
   customHeaders,
+  preferNativeReader,
   onClose,
   onMarkRead,
 }: {
@@ -47,6 +53,7 @@ export function ReaderModal({
   chapterUrl?: string;
   baseUrl?: string;
   customHeaders?: SourceCustomHeaders;
+  preferNativeReader?: boolean;
   onClose: () => void;
   onMarkRead: (seriesId: number, chapter: number) => void;
 }) {
@@ -66,7 +73,10 @@ export function ReaderModal({
   const [solvingCf, setSolvingCf] = useState(false);
   const [cfProgress, setCfProgress] = useState<{ elapsed: number; total: number } | null>(null);
   const [slowLoadHint, setSlowLoadHint] = useState(false);
+  const [openingNativeReader, setOpeningNativeReader] = useState(false);
+  const [nativeReaderNotice, setNativeReaderNotice] = useState<string | null>(null);
   const attemptedNativeRef = useRef<Record<number, boolean>>({});
+  const autoOpenedNativeRef = useRef(false);
   const extensionHeadersRef = useRef<Record<string, string>>({});
   const blobUrlsRef = useRef<string[]>([]);
 
@@ -105,7 +115,9 @@ export function ReaderModal({
     setFailedPages({});
     setPageRetries({});
     setNativeImageFallbacks({});
+    setNativeReaderNotice(null);
     attemptedNativeRef.current = {};
+    autoOpenedNativeRef.current = false;
     revokeBlobUrls();
     setCurrentPage(0);
     try {
@@ -161,6 +173,74 @@ export function ReaderModal({
   useEffect(() => {
     loadPages();
   }, [loadPages]);
+
+  const buildNativeHeaders = useCallback((sampleUrl?: string): Record<string, string> => {
+    const cfTarget = sampleUrl || chapterUrl || baseUrl || '';
+    const cfSession = cfTarget ? getCachedCfSession(cfTarget) : null;
+    const baseSession = baseUrl ? getCachedCfSession(baseUrl) : null;
+    const resolvedSession = cfSession || baseSession;
+    const merged: Record<string, string> = {
+      ...extensionHeadersRef.current,
+    };
+    const ref =
+      customHeaders?.referer?.trim() ||
+      merged.Referer ||
+      (baseUrl ? `${baseUrl.replace(/\/+$/, '')}/` : '');
+    if (ref) merged.Referer = ref;
+    const ua =
+      customHeaders?.userAgent?.trim() ||
+      resolvedSession?.userAgent ||
+      merged['User-Agent'];
+    if (ua) merged['User-Agent'] = ua;
+    const ck =
+      customHeaders?.cookie?.trim() ||
+      resolvedSession?.cookie ||
+      merged.Cookie;
+    if (ck) merged.Cookie = ck;
+    return merged;
+  }, [baseUrl, chapterUrl, customHeaders]);
+
+  const hasOnlineHttpPages =
+    !isOfflineMode && pages.some((u) => /^https?:\/\//i.test(u));
+  const canOpenNativeReader =
+    isBakalistBridgeAvailable() && hasOnlineHttpPages;
+
+  const handleOpenNativeReader = useCallback(async () => {
+    if (!hasOnlineHttpPages || openingNativeReader) return;
+    if (!isBakalistBridgeAvailable()) {
+      setNativeReaderNotice('El lector nativo requiere el APK Android; continuando en el lector web.');
+      return;
+    }
+    const httpPages = pages.filter((u) => /^https?:\/\//i.test(u));
+    if (httpPages.length === 0) return;
+    setOpeningNativeReader(true);
+    setNativeReaderNotice(null);
+    try {
+      const opened = await openBridgeNativeReader({
+        title,
+        chapter: `Cap. ${chapter}`,
+        sourceName: resolvedSourceName,
+        pages: httpPages,
+        headers: buildNativeHeaders(httpPages[0]),
+      });
+      if (!opened) {
+        setNativeReaderNotice('No se pudo abrir el lector nativo; continuando en el lector web.');
+      }
+    } catch (err) {
+      console.warn('[ReaderModal] Failed to open native reader, keeping web reader:', err);
+      setNativeReaderNotice('No se pudo abrir el lector nativo; continuando en el lector web.');
+    } finally {
+      setOpeningNativeReader(false);
+    }
+  }, [buildNativeHeaders, chapter, hasOnlineHttpPages, openingNativeReader, pages, resolvedSourceName, title]);
+
+  useEffect(() => {
+    if (!preferNativeReader || loading || !canOpenNativeReader || autoOpenedNativeRef.current) {
+      return;
+    }
+    autoOpenedNativeRef.current = true;
+    void handleOpenNativeReader();
+  }, [canOpenNativeReader, handleOpenNativeReader, loading, preferNativeReader]);
 
   function getPageSrc(rawSrc: string, idx: number): string {
     if (nativeImageFallbacks[idx]) return nativeImageFallbacks[idx];
@@ -282,6 +362,32 @@ export function ReaderModal({
           </button>
         </div>
       </header>
+
+      {!loading && hasOnlineHttpPages && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-[#111827] px-3 py-1.5 text-[11px]">
+          <button
+            type="button"
+            disabled={openingNativeReader}
+            onClick={() => void handleOpenNativeReader()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1A2233] px-2.5 py-1 font-semibold text-[#6EA8FF] hover:bg-[#232D42] disabled:opacity-60"
+          >
+            <Smartphone className="h-3.5 w-3.5" />
+            {openingNativeReader ? 'Abriendo lector nativo...' : 'Abrir en lector nativo'}
+          </button>
+          {nativeReaderNotice && (
+            <div className="flex items-center gap-2 text-[#FFB800]">
+              <span>{nativeReaderNotice}</span>
+              <button
+                type="button"
+                onClick={() => setNativeReaderNotice(null)}
+                className="text-white/70 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {isOfflineMode && (
         <div className="flex items-center justify-between gap-2 border-b border-[#00D68F]/20 bg-[#00D68F]/10 px-3 py-1.5 text-[11px] text-[#00D68F]">
