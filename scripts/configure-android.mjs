@@ -228,6 +228,7 @@ fs.mkdirSync(javaPackageDir, { recursive: true });
 const extensionDetectorJava = `package ${expectedAppId};
 
 import android.content.pm.ApplicationInfo;
+import android.content.pm.FeatureInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
@@ -272,13 +273,14 @@ public class ExtensionDetectorPlugin extends Plugin {
         executor.execute(() -> {
             try {
                 PackageManager pm = getContext().getPackageManager();
+                int flags = PackageManager.GET_META_DATA | PackageManager.GET_CONFIGURATIONS;
                 List<PackageInfo> packages;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     packages = pm.getInstalledPackages(
-                        PackageManager.PackageInfoFlags.of(PackageManager.GET_META_DATA)
+                        PackageManager.PackageInfoFlags.of(flags)
                     );
                 } else {
-                    packages = pm.getInstalledPackages(PackageManager.GET_META_DATA);
+                    packages = pm.getInstalledPackages(flags);
                 }
 
                 JSArray list = new JSArray();
@@ -291,12 +293,22 @@ public class ExtensionDetectorPlugin extends Plugin {
                     Bundle meta = appInfo.metaData;
 
                     String matchedPrefix = findMatchingPrefix(packageName);
+                    boolean hasExtensionFeature = false;
+                    if (pkgInfo.reqFeatures != null) {
+                        for (FeatureInfo fi : pkgInfo.reqFeatures) {
+                            if (fi != null && "tachiyomi.extension".equals(fi.name)) {
+                                hasExtensionFeature = true;
+                                break;
+                            }
+                        }
+                    }
                     boolean hasExtensionMeta = meta != null && (
                         meta.containsKey("tachiyomi.extension.class") ||
+                        meta.containsKey("tachiyomi.extension.factory") ||
                         meta.containsKey("tachiyomi.extension.nsfw")
                     );
 
-                    if (matchedPrefix == null && !hasExtensionMeta) {
+                    if (matchedPrefix == null && !hasExtensionMeta && !hasExtensionFeature) {
                         continue;
                     }
 
@@ -329,6 +341,12 @@ public class ExtensionDetectorPlugin extends Plugin {
                     item.put("apkPath", appInfo.sourceDir != null ? appInfo.sourceDir : "");
 
                     String rawExtClass = meta != null ? meta.getString("tachiyomi.extension.class", "") : "";
+                    String rawFactoryClass = meta != null ? meta.getString("tachiyomi.extension.factory", "") : "";
+                    if ((rawExtClass == null || rawExtClass.trim().isEmpty()) && rawFactoryClass != null) {
+                        rawExtClass = rawFactoryClass;
+                    } else if (rawExtClass != null && !rawExtClass.trim().isEmpty() && rawFactoryClass != null && !rawFactoryClass.trim().isEmpty()) {
+                        rawExtClass = rawExtClass + ";" + rawFactoryClass;
+                    }
                     StringBuilder resolvedClasses = new StringBuilder();
                     JSArray classArray = new JSArray();
                     if (rawExtClass != null && !rawExtClass.trim().isEmpty()) {

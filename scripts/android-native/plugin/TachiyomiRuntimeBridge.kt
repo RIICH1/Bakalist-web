@@ -7,6 +7,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import dalvik.system.DelegateLastClassLoader
 import dalvik.system.DexClassLoader
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -211,12 +212,22 @@ object TachiyomiRuntimeBridge {
             mkdirs()
         }
 
-        val dexClassLoader = DexClassLoader(
-            resolved.apkPath,
-            optimizedDir.absolutePath,
-            resolved.nativeLibDir,
-            context.classLoader,
-        )
+        val dexClassLoader: ClassLoader = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            Log.d(TAG, "Using DelegateLastClassLoader for ${resolved.packageName}")
+            DelegateLastClassLoader(
+                resolved.apkPath,
+                resolved.nativeLibDir,
+                context.classLoader,
+            )
+        } else {
+            Log.d(TAG, "Using DexClassLoader for ${resolved.packageName}")
+            DexClassLoader(
+                resolved.apkPath,
+                optimizedDir.absolutePath,
+                resolved.nativeLibDir,
+                context.classLoader,
+            )
+        }
 
         val loadedEntries = mutableListOf<LoadedSourceEntry>()
         val classErrors = mutableListOf<String>()
@@ -811,7 +822,11 @@ object TachiyomiRuntimeBridge {
         val resolvedPkg = pkgInfo?.packageName ?: appInfo?.packageName ?: pkgTrim
         val resolvedApk = apkTrim.ifEmpty { appInfo?.sourceDir.orEmpty() }
         val nativeLibDir = appInfo?.nativeLibraryDir
-        val rawMetaClass = appInfo?.metaData?.getString("tachiyomi.extension.class")?.trim().orEmpty()
+        val metaClass = appInfo?.metaData?.getString("tachiyomi.extension.class")?.trim().orEmpty()
+        val metaFactory = appInfo?.metaData?.getString("tachiyomi.extension.factory")?.trim().orEmpty()
+        val rawMetaClass = listOf(metaClass, metaFactory)
+            .filter { it.isNotEmpty() }
+            .joinToString(";")
         val reqClassTrim = requestedClassName?.trim().orEmpty()
         // If manifest declares multiple semicolon-separated classes and caller only passed one legacy class, preserve all manifest classes.
         val rawClassInput = if (rawMetaClass.contains(';') && !reqClassTrim.contains(';')) {
