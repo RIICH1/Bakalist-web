@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { safeRemoveItem, safeSetItem } from '../utils/safeStorage';
 
 export const AUTO_DISABLE_FAILURE_THRESHOLD = 3;
 export const AUTO_DISABLED_MESSAGE = 'Fuente desactivada (3 fallos)';
@@ -69,12 +70,7 @@ function hydrateFromStorage(): void {
 }
 
 function persistToStorage(): void {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(SOURCE_RELIABILITY_STORAGE_KEY, JSON.stringify(cachedSnapshot));
-  } catch {
-    // Ignore quota errors
-  }
+  safeSetItem(SOURCE_RELIABILITY_STORAGE_KEY, JSON.stringify(cachedSnapshot));
 }
 
 function notify(): void {
@@ -205,13 +201,7 @@ export function reactivateSource(sourceId: string): void {
 
 export function resetAllSourceReliabilities(): void {
   reliabilityMap.clear();
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem(SOURCE_RELIABILITY_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage error
-  }
+  safeRemoveItem(SOURCE_RELIABILITY_STORAGE_KEY);
   notify();
 }
 

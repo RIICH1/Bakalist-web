@@ -1,4 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
+import { safeSetItem } from '../utils/safeStorage';
 
 export const BAKAUPDATES_STALE_TIME_MS = 12 * 60 * 60 * 1000; // 12 horas
 export const BAKAUPDATES_GC_TIME_MS = 7 * 24 * 60 * 60 * 1000; // 7 días
@@ -128,7 +129,7 @@ export function persistBakaUpdatesCacheNow(targetClient: QueryClient = queryClie
           dataUpdatedAt: q.state.dataUpdatedAt,
         };
       }
-      window.localStorage.setItem(
+      safeSetItem(
         PERSIST_STORAGE_KEY,
         JSON.stringify({ version: 1, entries: compactEntries }),
       );

@@ -1,6 +1,7 @@
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { isNativeRuntime } from './nativeHttp';
 import type { AccountSettings, CatalogSourceItem, MyListItem, RpgState, UserProfile } from './types';
+import { safeSetItem } from './utils/safeStorage';
 
 const BACKUP_FILE_NAME = 'bakalist-backup.json';
 
@@ -220,28 +221,28 @@ export function restoreAppBackupFromJson(rawJson: string): BackupRestoreSummary 
       isAdult: false,
       sourceHeaders: sanitizeSourceHeadersMap(obj.preferences.sourceHeaders),
     };
-    localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(merged));
+    safeSetItem(STORAGE_KEYS.settings, JSON.stringify(merged));
     restoredSettings = true;
   }
 
   const sources = sanitizeSourcesForBackup(obj.sources);
   if (sources.length > 0) {
-    localStorage.setItem(STORAGE_KEYS.installedSources, JSON.stringify(sources));
+    safeSetItem(STORAGE_KEYS.installedSources, JSON.stringify(sources));
   }
 
   const cachedExtensions = sanitizeSourcesForBackup(obj.cachedExtensions);
   if (cachedExtensions.length > 0) {
-    localStorage.setItem(STORAGE_KEYS.cachedExtensions, JSON.stringify(cachedExtensions));
+    safeSetItem(STORAGE_KEYS.cachedExtensions, JSON.stringify(cachedExtensions));
   }
 
   const mangaList = Array.isArray(obj.mangaList) ? obj.mangaList : [];
   if (mangaList.length > 0) {
-    localStorage.setItem(STORAGE_KEYS.myList, JSON.stringify(mangaList));
+    safeSetItem(STORAGE_KEYS.myList, JSON.stringify(mangaList));
   }
 
   let restoredRpg = false;
   if (obj.rpg && typeof obj.rpg === 'object') {
-    localStorage.setItem(STORAGE_KEYS.rpg, JSON.stringify(obj.rpg));
+    safeSetItem(STORAGE_KEYS.rpg, JSON.stringify(obj.rpg));
     restoredRpg = true;
   }
 

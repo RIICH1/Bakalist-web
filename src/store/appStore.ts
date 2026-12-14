@@ -6,6 +6,7 @@ import type {
   SourceMangaResult,
   TopDestination,
 } from '../types';
+import { cleanupDisposableCaches, createSafeStorage } from '../utils/safeStorage';
 
 export interface WorkspaceSelectionSnapshot {
   selectedSourceId: string;
@@ -61,8 +62,48 @@ interface AppStoreActions {
 
 export type AppStore = AppPersistedState & AppStoreActions;
 
-const MAX_WORKSPACE_SNAPSHOTS = 10;
-const MAX_CHAPTERS_PER_SNAPSHOT = 250;
+const MAX_WORKSPACE_SNAPSHOTS = 4;
+const MAX_CHAPTERS_PER_SNAPSHOT = 50;
+const MAX_SCROLL_POSITIONS = 25;
+const MAX_RANKING_TIMESTAMPS = 10;
+
+function compactSnapshot(snapshot: Omit<WorkspaceSelectionSnapshot, 'updatedAt'>): WorkspaceSelectionSnapshot {
+  return {
+    selectedSourceId: snapshot.selectedSourceId,
+    linkedManga: snapshot.linkedManga
+      ? {
+          id: snapshot.linkedManga.id,
+          title: snapshot.linkedManga.title,
+          url: snapshot.linkedManga.url,
+          coverUrl:
+            snapshot.linkedManga.coverUrl &&
+            snapshot.linkedManga.coverUrl.startsWith('data:') &&
+            snapshot.linkedManga.coverUrl.length > 2048
+              ? null
+              : snapshot.linkedManga.coverUrl,
+          sourceId: snapshot.linkedManga.sourceId,
+          sourceName: snapshot.linkedManga.sourceName,
+          lang: snapshot.linkedManga.lang,
+          baseUrl: snapshot.linkedManga.baseUrl,
+        }
+      : null,
+    chapters: snapshot.chapters.slice(0, MAX_CHAPTERS_PER_SNAPSHOT).map((ch) => ({
+      id: ch.id,
+      number: ch.number,
+      title: ch.title,
+      url: ch.url,
+      date: ch.date,
+      group: ch.group,
+      lang: ch.lang,
+      sourceId: ch.sourceId,
+      sourceName: ch.sourceName,
+      baseUrl: ch.baseUrl,
+    })),
+    showSearchResults: snapshot.showSearchResults,
+    query: snapshot.query,
+    updatedAt: Date.now(),
+  };
+}
 
 export const useAppStore = create<AppStore>()(
   persist(
@@ -107,11 +148,12 @@ export const useAppStore = create<AppStore>()(
         set((state) => {
           const cleanY = Math.max(0, Math.round(y));
           if (state.scrollPositions[key] === cleanY) return state;
+          const nextEntries = Object.entries({
+            ...state.scrollPositions,
+            [key]: cleanY,
+          }).slice(-MAX_SCROLL_POSITIONS);
           return {
-            scrollPositions: {
-              ...state.scrollPositions,
-              [key]: cleanY,
-            },
+            scrollPositions: Object.fromEntries(nextEntries),
           };
         }),
 
@@ -121,11 +163,12 @@ export const useAppStore = create<AppStore>()(
           if (feed === 'releases') return { lastLoadedReleasesAt: now };
           if (feed === 'explore') return { lastLoadedExploreAt: now };
           if (feed === 'mylist') return { lastSyncedMyListAt: now };
+          const nextRanking = Object.entries({
+            ...state.lastLoadedRankingAt,
+            [rankingMode || state.rankingMode || 'weekly']: now,
+          }).slice(-MAX_RANKING_TIMESTAMPS);
           return {
-            lastLoadedRankingAt: {
-              ...state.lastLoadedRankingAt,
-              [rankingMode || state.rankingMode || 'weekly']: now,
-            },
+            lastLoadedRankingAt: Object.fromEntries(nextRanking),
           };
         }),
 
@@ -134,11 +177,7 @@ export const useAppStore = create<AppStore>()(
           if (!mangaKey) return state;
           const nextMap: Record<string, WorkspaceSelectionSnapshot> = {
             ...state.workspaceByManga,
-            [mangaKey]: {
-              ...snapshot,
-              chapters: snapshot.chapters.slice(0, MAX_CHAPTERS_PER_SNAPSHOT),
-              updatedAt: Date.now(),
-            },
+            [mangaKey]: compactSnapshot(snapshot),
           };
           const entries = Object.entries(nextMap).sort(
             (a, b) => b[1].updatedAt - a[1].updatedAt,
@@ -163,7 +202,7 @@ export const useAppStore = create<AppStore>()(
     }),
     {
       name: 'bakalist-app-store-v1',
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => createSafeStorage()),
       partialize: (state) => ({
         activeDest: state.activeDest,
         accountSection: state.accountSection,
@@ -183,6 +222,20 @@ export const useAppStore = create<AppStore>()(
       }),
       onRehydrateStorage: () => (state) => {
         if (!state) return;
+        cleanupDisposableCaches('bakalist-app-store-v1');
+        const wsEntries = Object.entries(state.workspaceByManga ?? {});
+        if (wsEntries.length > MAX_WORKSPACE_SNAPSHOTS) {
+          const trimmed: Record<string, WorkspaceSelectionSnapshot> = {};
+          for (const [k, v] of wsEntries
+            .sort((a, b) => (b[1]?.updatedAt ?? 0) - (a[1]?.updatedAt ?? 0))
+            .slice(0, MAX_WORKSPACE_SNAPSHOTS)) {
+            trimmed[k] = {
+              ...v,
+              chapters: (v.chapters ?? []).slice(0, MAX_CHAPTERS_PER_SNAPSHOT),
+            };
+          }
+          state.workspaceByManga = trimmed;
+        }
         const hasValidSeriesId =
           state.detailSeriesId === null ||
           (typeof state.detailSeriesId === 'number' &&

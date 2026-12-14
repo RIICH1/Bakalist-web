@@ -23,6 +23,7 @@ import {
 import { HttpStatusError, isNativeRuntime, requestJson } from './nativeHttp';
 import { getOriginFlag } from './origin';
 import { extractMuAvatarUrl } from './sensitive';
+import { safeSetItem } from './utils/safeStorage';
 import { extractCoverUrl } from './services/bakaupdates-covers';
 import {
   fetchReaderPagesDirect,
@@ -304,8 +305,8 @@ export function getStoredUser(): UserProfile | null {
 }
 
 export function saveSession(token: string, user: UserProfile) {
-  localStorage.setItem(TOKEN_KEY, token);
-  localStorage.setItem(USER_KEY, JSON.stringify(user));
+  safeSetItem(TOKEN_KEY, token);
+  safeSetItem(USER_KEY, JSON.stringify(user));
 }
 
 export function clearSession() {
@@ -353,7 +354,7 @@ export function loadSettings(): AccountSettings {
 }
 
 export function saveSettings(settings: AccountSettings) {
-  localStorage.setItem(
+  safeSetItem(
     SETTINGS_KEY,
     JSON.stringify({
       ...settings,
@@ -377,7 +378,7 @@ export function loadLocalMyList(): MyListItem[] {
 }
 
 export function saveLocalMyList(items: MyListItem[]) {
-  localStorage.setItem(MYLIST_KEY, JSON.stringify(items));
+  safeSetItem(MYLIST_KEY, JSON.stringify(items));
 }
 
 export function loadRpgState(): RpgState {
@@ -398,7 +399,7 @@ export function loadRpgState(): RpgState {
 }
 
 export function saveRpgState(state: RpgState) {
-  localStorage.setItem(RPG_KEY, JSON.stringify(state));
+  safeSetItem(RPG_KEY, JSON.stringify(state));
 }
 
 async function apiFetch<T>(

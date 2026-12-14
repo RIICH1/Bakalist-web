@@ -4,6 +4,7 @@ import { Directory, Filesystem } from '@capacitor/filesystem';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { FileOpener } from '@capacitor-community/file-opener';
 import { isNativeRuntime, requestJson } from './nativeHttp';
+import { safeSetItem } from './utils/safeStorage';
 
 interface AutoUpdaterNativePlugin {
   checkInstallPermission(): Promise<{ granted: boolean; sdkInt?: number }>;
@@ -637,7 +638,7 @@ export async function downloadAndLaunchApkInstaller(params: {
     path: relPath,
   });
 
-  localStorage.setItem(
+  safeSetItem(
     LAST_DOWNLOAD_META_KEY,
     JSON.stringify({ version: targetVersion, downloadedAt: Date.now(), path: relPath }),
   );
