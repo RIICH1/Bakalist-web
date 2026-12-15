@@ -1,9 +1,10 @@
 import React from 'react';
 import { AlertTriangle, Bookmark, Star } from 'lucide-react';
 import { getOriginFlag } from '../origin';
+import { extractCoverUrl } from '../services/bakaupdates-covers';
 import { isSeriesUnregistered, stripAddTag } from '../services/releases';
 import type { ReleaseItem, ViewMode } from '../types';
-import { MangaCover, OriginFlag } from './Common';
+import { OriginFlag, ReleaseCover } from './Common';
 
 export interface ReleaseCardProps {
   release: ReleaseItem;
@@ -26,6 +27,7 @@ export function ReleaseCard({
 }: ReleaseCardProps) {
   const isUnregistered = isSeriesUnregistered(release);
   const displayTitle = stripAddTag(release.seriesTitle) || release.seriesTitle || release.title;
+  const resolvedCoverUrl = release.coverUrl ?? extractCoverUrl(release);
 
   const handleTap = () => {
     onTap(release, isUnregistered);
@@ -42,7 +44,7 @@ export function ReleaseCard({
             : 'border border-transparent'
         }`}
       >
-        <MangaCover url={release.coverUrl} title={displayTitle} className="aspect-[3/4] w-full" />
+        <ReleaseCover url={resolvedCoverUrl} title={displayTitle} className="aspect-[3/4] w-full" />
         <span className="mt-1.5 line-clamp-1 w-full text-center text-xs font-medium text-white">
           {displayTitle}
         </span>
@@ -78,7 +80,7 @@ export function ReleaseCard({
       }}
       className={`flex min-h-[44px] cursor-pointer items-center gap-3 rounded-xl bg-[#1A2233] p-2.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D5BFF] ${borderClass}`}
     >
-      <MangaCover url={release.coverUrl} title={displayTitle} className="h-20 w-14" />
+      <ReleaseCover url={resolvedCoverUrl} title={displayTitle} className="h-20 w-14" />
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">

@@ -161,7 +161,11 @@ export function normalizeCoverUrl(url: string | null | undefined): string | null
     trimmed.startsWith('/api/proxy/cover?') ||
     trimmed.startsWith('/api/image-proxy?')
   ) {
-    const unwrapped = unwrapProxyImageUrl(trimmed);
+    const rawUnwrapped = unwrapProxyImageUrl(trimmed);
+    const unwrapped = rawUnwrapped ? extractCoverUrl(rawUnwrapped) : null;
+    if (rawUnwrapped && !unwrapped) {
+      return null;
+    }
     if (isCapacitorNative()) {
       return unwrapped;
     }
@@ -175,8 +179,8 @@ export function normalizeCoverUrl(url: string | null | undefined): string | null
     return resolveApiUrl(trimmed);
   }
 
-  const extracted = extractCoverUrl(trimmed);
-  const abs = extracted || trimmed;
+  const abs = extractCoverUrl(trimmed);
+  if (!abs) return null;
 
   if (/^https?:\/\//i.test(abs)) {
     if (isCapacitorNative()) {

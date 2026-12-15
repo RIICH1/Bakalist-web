@@ -6,9 +6,27 @@ const PLACEHOLDER_PATTERNS = [
   'placeholder',
 ];
 
+const NON_IMAGE_PAGE_PATTERNS = [
+  /mangaupdates\.com\/series(?:\/|\.html|\?|$)/i,
+  /mangaupdates\.com\/releases(?:\.html|\/|$)/i,
+  /mangaupdates\.com\/groups(?:\.html|\/|$)/i,
+  /mangaupdates\.com\/authors(?:\.html|\/|$)/i,
+  /mangaupdates\.com\/publishers(?:\.html|\/|$)/i,
+  /\.(?:html?|php)(?:[?#].*)?$/i,
+];
+
 function isPlaceholderUrl(url: string): boolean {
   const lower = url.toLowerCase();
   return PLACEHOLDER_PATTERNS.some((p) => lower.includes(p));
+}
+
+function isNonImagePageUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('/api/') || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
+    return false;
+  }
+  return NON_IMAGE_PAGE_PATTERNS.some((re) => re.test(trimmed));
 }
 
 export function isMangaUpdatesCoverUrl(url: string | null | undefined): boolean {
@@ -43,7 +61,7 @@ function upgradeMuHttps(raw: string): string {
 export function toAbsoluteMuCoverUrl(raw: string | null | undefined): string | null {
   if (!raw || typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  if (!trimmed || isPlaceholderUrl(trimmed)) return null;
+  if (!trimmed || isPlaceholderUrl(trimmed) || isNonImagePageUrl(trimmed)) return null;
 
   if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
     return trimmed;
@@ -54,11 +72,13 @@ export function toAbsoluteMuCoverUrl(raw: string | null | undefined): string | n
   }
 
   if (trimmed.startsWith('//')) {
-    return `https:${trimmed}`;
+    const abs = `https:${trimmed}`;
+    return isNonImagePageUrl(abs) ? null : abs;
   }
 
   if (/^https?:\/\//i.test(trimmed)) {
-    return upgradeMuHttps(trimmed);
+    const upgraded = upgradeMuHttps(trimmed);
+    return isNonImagePageUrl(upgraded) ? null : upgraded;
   }
 
   if (trimmed.startsWith('/image/') || trimmed.startsWith('image/')) {
@@ -72,30 +92,32 @@ export function toAbsoluteMuCoverUrl(raw: string | null | undefined): string | n
   return null;
 }
 
-function readCandidateString(val: unknown, depth = 0): string | null {
-  if (!val || depth > 3) return null;
+function isCoverUrlCandidate(trimmed: string): boolean {
+  if (!trimmed || isPlaceholderUrl(trimmed) || isNonImagePageUrl(trimmed)) return false;
+  return (
+    /^https?:\/\//i.test(trimmed) ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/image/') ||
+    trimmed.startsWith('image/') ||
+    trimmed.startsWith('/img/') ||
+    trimmed.startsWith('img/') ||
+    trimmed.startsWith('/api/') ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('blob:')
+  );
+}
+
+function readCandidateString(val: unknown, depth = 0, allowGenericUrlKey = false): string | null {
+  if (!val || depth > 4) return null;
   if (typeof val === 'string') {
     const trimmed = val.trim();
-    if (!trimmed || isPlaceholderUrl(trimmed)) return null;
-    if (
-      /^https?:\/\//i.test(trimmed) ||
-      trimmed.startsWith('//') ||
-      trimmed.startsWith('/image/') ||
-      trimmed.startsWith('image/') ||
-      trimmed.startsWith('/img/') ||
-      trimmed.startsWith('img/') ||
-      trimmed.startsWith('/api/') ||
-      trimmed.startsWith('data:') ||
-      trimmed.startsWith('blob:')
-    ) {
-      return trimmed;
-    }
-    return null;
+    return isCoverUrlCandidate(trimmed) ? trimmed : null;
   }
 
   if (typeof val !== 'object') return null;
   const obj = val as Record<string, unknown>;
 
+  // Priority 1: explicit cover / image fields
   const directKeys = [
     'coverUrl',
     'cover_url',
@@ -109,16 +131,24 @@ function readCandidateString(val: unknown, depth = 0): string | null {
     'thumbnail',
   ];
   for (const key of directKeys) {
-    const candidate = readCandidateString(obj[key], depth + 1);
+    const candidate = readCandidateString(obj[key], depth + 1, true);
     if (candidate) return candidate;
   }
 
-  const nestedKeys = ['url', 'image', 'cover', 'series_image', 'thumbnail'];
-  for (const key of nestedKeys) {
+  // Priority 2: nested image/cover containers (where .url is actually an image URL)
+  const nestedImageContainers = ['image', 'cover', 'series_image', 'thumbnail'];
+  for (const key of nestedImageContainers) {
     if (obj[key] !== undefined && obj[key] !== null) {
-      const candidate = readCandidateString(obj[key], depth + 1);
+      const candidate = readCandidateString(obj[key], depth + 1, true);
       if (candidate) return candidate;
     }
+  }
+
+  // Priority 3: only inspect generic `url` when inside an image/cover object (or explicitly allowed),
+  // avoiding series.url ("https://www.mangaupdates.com/series/...") at top level.
+  if (allowGenericUrlKey && obj.url !== undefined && obj.url !== null) {
+    const candidate = readCandidateString(obj.url, depth + 1, true);
+    if (candidate) return candidate;
   }
 
   return null;
@@ -129,7 +159,7 @@ function readCandidateString(val: unknown, depth = 0): string | null {
  * Returns either an absolute http(s)/data/blob URL or a relative /api/* proxy URL, or null.
  */
 export function extractCoverUrl(raw: unknown): string | null {
-  const candidate = readCandidateString(raw, 0);
+  const candidate = readCandidateString(raw, 0, false);
   if (!candidate) return null;
   return toAbsoluteMuCoverUrl(candidate);
 }
