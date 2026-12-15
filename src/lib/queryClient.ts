@@ -34,6 +34,13 @@ export function isBakaUpdatesQueryKey(queryKey: readonly unknown[]): boolean {
   return Array.isArray(queryKey) && queryKey[0] === 'bakaupdates';
 }
 
+export function isPersistableBakaUpdatesQueryKey(queryKey: readonly unknown[]): boolean {
+  if (!isBakaUpdatesQueryKey(queryKey)) return false;
+  // Never persist daily releases feed across sessions — only persist stable manga/list metadata
+  if (queryKey[1] === 'releases') return false;
+  return true;
+}
+
 function canUseLocalStorage(): boolean {
   try {
     return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
@@ -57,7 +64,7 @@ export function hydrateBakaUpdatesCache(targetClient: QueryClient = queryClient)
       if (
         !entry ||
         !Array.isArray(entry.queryKey) ||
-        !isBakaUpdatesQueryKey(entry.queryKey) ||
+        !isPersistableBakaUpdatesQueryKey(entry.queryKey) ||
         entry.data === undefined ||
         typeof entry.dataUpdatedAt !== 'number' ||
         entry.dataUpdatedAt < cutoff
@@ -92,16 +99,16 @@ export function persistBakaUpdatesCacheNow(targetClient: QueryClient = queryClie
       .getAll()
       .filter(
         (q) =>
-          isBakaUpdatesQueryKey(q.queryKey) &&
+          isPersistableBakaUpdatesQueryKey(q.queryKey) &&
           q.state.status === 'success' &&
           q.state.data !== undefined &&
           q.state.dataUpdatedAt >= cutoff,
       );
 
-    // Prioritize primary feeds (releases, mylist) + most recently updated series details
+    // Prioritize primary feeds (mylist) + most recently updated series details
     queries.sort((a, b) => {
-      const aIsFeed = a.queryKey[1] === 'releases' || a.queryKey[1] === 'mylist' ? 1 : 0;
-      const bIsFeed = b.queryKey[1] === 'releases' || b.queryKey[1] === 'mylist' ? 1 : 0;
+      const aIsFeed = a.queryKey[1] === 'mylist' ? 1 : 0;
+      const bIsFeed = b.queryKey[1] === 'mylist' ? 1 : 0;
       if (aIsFeed !== bIsFeed) return bIsFeed - aIsFeed;
       return b.state.dataUpdatedAt - a.state.dataUpdatedAt;
     });

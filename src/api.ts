@@ -23,8 +23,12 @@ import {
 import { HttpStatusError, isNativeRuntime, requestJson } from './nativeHttp';
 import { getOriginFlag } from './origin';
 import { extractMuAvatarUrl } from './sensitive';
-import { safeSetItem } from './utils/safeStorage';
+import { safeRemoveItem, safeSetItem } from './utils/safeStorage';
 import { extractCoverUrl } from './services/bakaupdates-covers';
+import {
+  getCachedMangaInfo,
+  setCachedMangaInfo,
+} from './services/manga-info-cache';
 import {
   fetchReaderPagesDirect,
   fetchSourceChaptersDirect,
@@ -94,7 +98,6 @@ const RPG_KEY = 'bakalist_rpg';
 const COVER_CACHE_KEY = 'bakalist_cover_cache';
 const INSTALLED_SOURCES_KEY = 'bakalist_installed_sources';
 const EXT_ICON_CACHE_KEY = 'bakalist_ext_icon_cache';
-const RELEASES_CACHE_KEY = 'bakalist_cache_releases_v1';
 const EXPLORE_CACHE_KEY = 'bakalist_cache_explore_v1';
 const RANKING_CACHE_PREFIX = 'bakalist_cache_ranking_';
 const DETAIL_CACHE_PREFIX = 'bakalist_cache_detail_';
@@ -251,12 +254,16 @@ function hydrateListCovers<
     alternativeTitles?: string[];
     genres?: string[];
     origin?: import('./types').MangaOrigin;
+    rating?: number | null;
+    completed?: boolean;
   },
 >(items: T[]): T[] {
   const cache = readCoverCache();
   let dirty = false;
   const hydrated = items.map((item) => {
+    const cachedManga = item.seriesId > 0 ? getCachedMangaInfo(item.seriesId) : null;
     const norm = normalizeCoverUrl(item.coverUrl);
+    const cachedNorm = cachedManga?.coverUrl ? normalizeCoverUrl(cachedManga.coverUrl) : null;
     let nextCover = item.coverUrl;
     if (norm && item.seriesId > 0) {
       if (cache[String(item.seriesId)] !== norm) {
@@ -265,17 +272,58 @@ function hydrateListCovers<
       }
       nextCover = norm;
     } else {
-      const cached = item.seriesId > 0 ? normalizeCoverUrl(cache[String(item.seriesId)]) : null;
-      nextCover = cached ?? norm;
+      const legacyCached = item.seriesId > 0 ? normalizeCoverUrl(cache[String(item.seriesId)]) : null;
+      nextCover = cachedNorm ?? legacyCached ?? norm;
     }
 
-    const nextOrigin = getOriginFlag(item);
-    if (nextCover === item.coverUrl && (!item.origin || nextOrigin === item.origin)) {
+    const nextGenres =
+      Array.isArray(item.genres) && item.genres.length > 0
+        ? item.genres
+        : cachedManga?.genres ?? item.genres;
+    const nextPublisher = item.publisher ?? cachedManga?.publisher ?? null;
+    const nextType = item.type || cachedManga?.type || item.type;
+    const nextRating =
+      item.rating !== undefined ? (item.rating ?? cachedManga?.rating ?? null) : item.rating;
+    const nextOrigin = getOriginFlag({
+      ...item,
+      type: nextType,
+      publisher: nextPublisher,
+      genres: nextGenres,
+    });
+
+    if (item.seriesId > 0) {
+      const resolvedTitle = (item.seriesTitle || item.title || '').trim();
+      if (resolvedTitle) {
+        setCachedMangaInfo(item.seriesId, {
+          coverUrl: nextCover,
+          title: resolvedTitle,
+          genres: nextGenres,
+          type: nextType ?? undefined,
+          publisher: nextPublisher,
+          rating: nextRating ?? undefined,
+          status: item.completed ? 'Completado' : cachedManga?.status,
+          origin: nextOrigin,
+        });
+      }
+    }
+
+    if (
+      nextCover === item.coverUrl &&
+      nextGenres === item.genres &&
+      nextPublisher === item.publisher &&
+      nextType === item.type &&
+      nextRating === item.rating &&
+      (!item.origin || nextOrigin === item.origin)
+    ) {
       return item;
     }
     return {
       ...item,
       coverUrl: nextCover,
+      ...(item.genres !== undefined ? { genres: nextGenres } : {}),
+      ...(item.publisher !== undefined ? { publisher: nextPublisher } : {}),
+      ...(item.type !== undefined ? { type: nextType } : {}),
+      ...(item.rating !== undefined ? { rating: nextRating } : {}),
       ...(item.origin !== undefined ? { origin: nextOrigin } : {}),
     };
   });
@@ -597,14 +645,13 @@ export interface ReleasesResponse {
 }
 
 export async function fetchReleases(page = 1, forceRefresh = false): Promise<ReleasesResponse> {
+  // Purge legacy date-cached releases list if present
+  safeRemoveItem('bakalist_cache_releases_v1');
+
   if (isCapacitorNative()) {
     try {
       const data = await muFetchReleasesDirect(page);
       const hydrated = hydrateListCovers(data.results);
-      if (page === 1 && hydrated.length > 0) {
-        saveOfflinePayload(RELEASES_CACHE_KEY, hydrated);
-        queryClient.setQueryData(['bakaupdates', 'releases'], hydrated);
-      }
       return {
         results: hydrated,
         page: data.page,
@@ -612,9 +659,8 @@ export async function fetchReleases(page = 1, forceRefresh = false): Promise<Rel
         hasMore: data.hasMore,
       };
     } catch (err) {
-      const cached = page === 1 ? loadOfflinePayload<ReleaseItem[]>(RELEASES_CACHE_KEY) : null;
       return {
-        results: cached ? hydrateListCovers(cached) : [],
+        results: [],
         page: 1,
         totalPages: 1,
         hasMore: false,
@@ -630,10 +676,6 @@ export async function fetchReleases(page = 1, forceRefresh = false): Promise<Rel
     const data = await apiFetch<Partial<ReleasesResponse>>(`/api/web/releases?${qs.toString()}`);
     if (Array.isArray(data.results) && !data.isOfflineFallback) {
       const hydrated = hydrateListCovers(data.results);
-      if (page === 1 && hydrated.length > 0) {
-        saveOfflinePayload(RELEASES_CACHE_KEY, hydrated);
-        queryClient.setQueryData(['bakaupdates', 'releases'], hydrated);
-      }
       return {
         results: hydrated,
         page: data.page ?? page,
@@ -644,9 +686,8 @@ export async function fetchReleases(page = 1, forceRefresh = false): Promise<Rel
     }
     throw new Error('MangaUpdates no devolvió lanzamientos recientes.');
   } catch (err) {
-    const cached = page === 1 ? loadOfflinePayload<ReleaseItem[]>(RELEASES_CACHE_KEY) : null;
     return {
-      results: cached ? hydrateListCovers(cached) : [],
+      results: [],
       page: 1,
       totalPages: 1,
       hasMore: false,
@@ -775,11 +816,23 @@ export async function fetchSeriesDetail(seriesId: number, titleHint?: string): P
       const detail = await muFetchSeriesDetailDirect(seriesId, cleanHint);
       const normalized = rememberCover(detail.seriesId, detail.coverUrl);
       const cachedCover = getCachedCover(detail.seriesId);
+      const cachedManga = getCachedMangaInfo(detail.seriesId);
       const finalDetail: SeriesDetail = {
         ...detail,
         origin: getOriginFlag(detail),
-        coverUrl: normalized ?? cachedCover ?? null,
+        coverUrl: normalized ?? cachedCover ?? cachedManga?.coverUrl ?? null,
       };
+      setCachedMangaInfo(finalDetail.seriesId, {
+        coverUrl: finalDetail.coverUrl,
+        title: finalDetail.title,
+        author: finalDetail.authors?.join(', '),
+        genres: finalDetail.genres,
+        status: finalDetail.status ?? undefined,
+        type: finalDetail.type,
+        publisher: finalDetail.publishers?.[0] ?? null,
+        rating: finalDetail.bayesianRating ?? undefined,
+        origin: finalDetail.origin,
+      });
       saveOfflinePayload(`${DETAIL_CACHE_PREFIX}${finalDetail.seriesId}`, finalDetail);
       return finalDetail;
     } catch (err) {
@@ -789,7 +842,11 @@ export async function fetchSeriesDetail(seriesId: number, titleHint?: string): P
           return {
             ...cached,
             origin: getOriginFlag(cached),
-            coverUrl: normalizeCoverUrl(cached.coverUrl) ?? getCachedCover(seriesId) ?? null,
+            coverUrl:
+              normalizeCoverUrl(cached.coverUrl) ??
+              getCachedCover(seriesId) ??
+              getCachedMangaInfo(seriesId)?.coverUrl ??
+              null,
           };
         }
       }
@@ -803,11 +860,23 @@ export async function fetchSeriesDetail(seriesId: number, titleHint?: string): P
     if (data && data.seriesId) {
       const normalized = rememberCover(data.seriesId, data.coverUrl);
       const cached = getCachedCover(data.seriesId);
+      const cachedManga = getCachedMangaInfo(data.seriesId);
       const finalDetail: SeriesDetail = {
         ...data,
         origin: getOriginFlag(data),
-        coverUrl: normalized ?? cached ?? null,
+        coverUrl: normalized ?? cached ?? cachedManga?.coverUrl ?? null,
       };
+      setCachedMangaInfo(finalDetail.seriesId, {
+        coverUrl: finalDetail.coverUrl,
+        title: finalDetail.title,
+        author: finalDetail.authors?.join(', '),
+        genres: finalDetail.genres,
+        status: finalDetail.status ?? undefined,
+        type: finalDetail.type,
+        publisher: finalDetail.publishers?.[0] ?? null,
+        rating: finalDetail.bayesianRating ?? undefined,
+        origin: finalDetail.origin,
+      });
       saveOfflinePayload(`${DETAIL_CACHE_PREFIX}${finalDetail.seriesId}`, finalDetail);
       return finalDetail;
     }
@@ -819,7 +888,11 @@ export async function fetchSeriesDetail(seriesId: number, titleHint?: string): P
         return {
           ...cached,
           origin: getOriginFlag(cached),
-          coverUrl: normalizeCoverUrl(cached.coverUrl) ?? getCachedCover(seriesId) ?? null,
+          coverUrl:
+            normalizeCoverUrl(cached.coverUrl) ??
+            getCachedCover(seriesId) ??
+            getCachedMangaInfo(seriesId)?.coverUrl ??
+            null,
         };
       }
     }

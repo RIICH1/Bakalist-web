@@ -149,12 +149,7 @@ export function App() {
   } = useActiveBackgroundSearches();
   const notifiedBgJobIdsRef = useRef<Set<string>>(new Set());
 
-  const [releases, setReleases] = useState<ReleaseItem[]>(
-    () =>
-      queryClient.getQueryData<ReleaseItem[]>(['bakaupdates', 'releases']) ??
-      loadOfflinePayload<ReleaseItem[]>('bakalist_cache_releases_v1') ??
-      [],
-  );
+  const [releases, setReleases] = useState<ReleaseItem[]>([]);
   const [releasesPage, setReleasesPage] = useState(1);
   const [releasesHasMore, setReleasesHasMore] = useState(true);
   const [releasesOffline, setReleasesOffline] = useState(false);
@@ -219,7 +214,11 @@ export function App() {
     setReleasesError(null);
     try {
       const data = await fetchReleases(1, force);
-      setReleases((prev) => (data.results.length > 0 || prev.length === 0 ? data.results : prev));
+      setReleases((prev) =>
+        data.results.length > 0 || !data.isOfflineFallback || prev.length === 0
+          ? data.results
+          : prev,
+      );
       setReleasesPage(data.page);
       setReleasesHasMore(data.hasMore);
       setReleasesOffline(Boolean(data.isOfflineFallback));
@@ -423,9 +422,8 @@ export function App() {
       }
     });
 
-    if (releases.length === 0 || now - storeState.lastLoadedReleasesAt > FEED_TTL_MS) {
-      void refreshReleases();
-    }
+    // Releases always refresh on startup — never reuse yesterday's release list
+    void refreshReleases(true);
     if (
       exploreSeries.length === 0 ||
       Boolean(exploreQuery.trim()) ||

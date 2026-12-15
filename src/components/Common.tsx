@@ -8,6 +8,7 @@ import {
   toAbsoluteMuCoverUrl,
 } from '../services/bakaupdates-covers';
 import { getCoverFromMangaDex } from '../services/cover-fallback';
+import { getCachedMangaInfo, updateCachedMangaCover } from '../services/manga-info-cache';
 import type { MangaOrigin, ViewMode } from '../types';
 
 export function OriginFlag({
@@ -269,12 +270,20 @@ export function CoverPlaceholder({
 export function MangaCover({
   url,
   title,
+  seriesId,
   className = 'h-24 w-16',
 }: {
   url: string | null;
   title: string;
+  seriesId?: number | string;
   className?: string;
 }) {
+  const cachedMangaCover = useMemo(() => {
+    if (url || !seriesId) return null;
+    return getCachedMangaInfo(seriesId)?.coverUrl ?? null;
+  }, [url, seriesId]);
+
+  const initialUrl = url ?? cachedMangaCover;
   const [fallbackUrl, setFallbackUrl] = useState<string | null>(null);
   const [resolvingFallback, setResolvingFallback] = useState(false);
   const [candidateIdx, setCandidateIdx] = useState(0);
@@ -289,7 +298,7 @@ export function MangaCover({
   const mountedRef = useRef(true);
   const activeKeyRef = useRef('');
 
-  const effectiveUrl = fallbackUrl ?? url;
+  const effectiveUrl = fallbackUrl ?? initialUrl;
   const candidates = useMemo(() => buildMangaDexCoverCandidates(effectiveUrl), [effectiveUrl]);
 
   useEffect(() => {
@@ -321,7 +330,7 @@ export function MangaCover({
 
   // Reset cascading state whenever source `url` or `title` prop changes
   useEffect(() => {
-    activeKeyRef.current = `${url ?? ''}::${title}`;
+    activeKeyRef.current = `${initialUrl ?? ''}::${title}`;
     mdLookedUpRef.current = false;
     nativeAttemptedRef.current = false;
     setFallbackUrl(null);
@@ -333,15 +342,15 @@ export function MangaCover({
       if (prev) URL.revokeObjectURL(prev);
       return null;
     });
-  }, [url, title]);
+  }, [initialUrl, title]);
 
   const triggerMangaDexFallback = useCallback(() => {
-    if (mdLookedUpRef.current || (url && isMangaDexCoverUrl(url))) {
+    if (mdLookedUpRef.current || (initialUrl && isMangaDexCoverUrl(initialUrl))) {
       setFailed(true);
       return;
     }
     mdLookedUpRef.current = true;
-    const snapshotKey = `${url ?? ''}::${title}`;
+    const snapshotKey = `${initialUrl ?? ''}::${title}`;
     setResolvingFallback(true);
 
     void getCoverFromMangaDex(title)
@@ -349,6 +358,7 @@ export function MangaCover({
         if (!mountedRef.current || activeKeyRef.current !== snapshotKey) return;
         setResolvingFallback(false);
         if (mdUrl) {
+          updateCachedMangaCover(seriesId, title, mdUrl);
           nativeAttemptedRef.current = false;
           setCandidateIdx(0);
           setFailed(false);
@@ -362,7 +372,7 @@ export function MangaCover({
         setResolvingFallback(false);
         setFailed(true);
       });
-  }, [url, title]);
+  }, [initialUrl, seriesId, title]);
 
   // Level 3 automatic trigger when MangaUpdates returned null cover
   useEffect(() => {
@@ -374,7 +384,7 @@ export function MangaCover({
 
   // Native HTTP image loader (Android Capacitor) + automatic MangaDex fallback
   useEffect(() => {
-    const snapshotKey = `${url ?? ''}::${title}`;
+    const snapshotKey = `${initialUrl ?? ''}::${title}`;
     nativeAttemptedRef.current = false;
     setCandidateIdx(0);
     setNativeObjectUrl((prev) => {
@@ -417,6 +427,7 @@ export function MangaCover({
           return;
         }
         if (objUrl) {
+          updateCachedMangaCover(seriesId, title, cand);
           setNativeObjectUrl(objUrl);
           setResolvingNative(false);
           return;
@@ -427,7 +438,7 @@ export function MangaCover({
         triggerMangaDexFallback();
       }
     })();
-  }, [effectiveUrl, candidates, isVisible, url, title, triggerMangaDexFallback]);
+  }, [effectiveUrl, candidates, isVisible, initialUrl, seriesId, title, triggerMangaDexFallback]);
 
   useEffect(() => {
     return () => {
@@ -455,7 +466,7 @@ export function MangaCover({
     if (isNativeRuntime() && !nativeAttemptedRef.current && candidates.length > 0) {
       nativeAttemptedRef.current = true;
       setResolvingNative(true);
-      const snapshotKey = `${url ?? ''}::${title}`;
+      const snapshotKey = `${initialUrl ?? ''}::${title}`;
       void (async () => {
         for (const cand of candidates) {
           if (!mountedRef.current || activeKeyRef.current !== snapshotKey) return;
@@ -469,6 +480,7 @@ export function MangaCover({
             return;
           }
           if (objUrl) {
+            updateCachedMangaCover(seriesId, title, cand);
             setNativeObjectUrl(objUrl);
             setResolvingNative(false);
             return;

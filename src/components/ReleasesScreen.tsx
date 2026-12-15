@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { AlertTriangle, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
 import type { AccountSettings, ReleaseItem, UserProfile, ViewMode } from '../types';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
@@ -15,13 +15,25 @@ const TIME_FILTERS: Array<{ id: 'RECENT' | 'TODAY' | 'WEEK' | 'MY_LIST'; label: 
 const DEMOGRAPHICS = ['Shounen', 'Seinen', 'Shoujo', 'Josei'];
 const EXCLUDE_GENRES = ['Harem', 'Adult', 'Ecchi', 'Smut', 'Hentai', 'Yaoi', 'Yuri', 'Tragedy'];
 
-function formatDayLabel(iso: string): string {
+export function formatTodayLabel(referenceDate: Date = new Date()): string {
+  const formatted = referenceDate
+    .toLocaleDateString('es-ES', {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+    })
+    .replace(/\./g, '');
+  return `Hoy · ${formatted}`;
+}
+
+function formatDayLabel(iso: string, now: Date = new Date()): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return 'Recientes';
-  const now = new Date();
   const todayStr = now.toDateString();
   const yest = new Date(now.getTime() - 86400_000).toDateString();
-  const formatted = d.toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' });
+  const formatted = d
+    .toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' })
+    .replace(/\./g, '');
   if (d.toDateString() === todayStr) return `Hoy · ${formatted}`;
   if (d.toDateString() === yest) return `Ayer · ${formatted}`;
   return formatted;
@@ -72,6 +84,38 @@ export function ReleasesScreen({
   const [demographics, setDemographics] = useState<string[]>([]);
   const [excludeGenres, setExcludeGenres] = useState<string[]>([]);
   const [hideCompleted, setHideCompleted] = useState(false);
+  const [pullDistance, setPullDistance] = useState(0);
+  const touchStartYRef = useRef<number | null>(null);
+
+  const nowDate = new Date();
+  const todayLabel = formatTodayLabel(nowDate);
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (typeof window !== 'undefined' && window.scrollY <= 2 && !loading) {
+      touchStartYRef.current = e.touches[0]?.clientY ?? null;
+    } else {
+      touchStartYRef.current = null;
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (touchStartYRef.current === null || loading) return;
+    const currentY = e.touches[0]?.clientY ?? touchStartYRef.current;
+    const delta = currentY - touchStartYRef.current;
+    if (delta > 0 && (typeof window === 'undefined' || window.scrollY <= 2)) {
+      setPullDistance(Math.min(84, delta * 0.5));
+    } else {
+      setPullDistance(0);
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (pullDistance >= 54 && !loading) {
+      onRefresh();
+    }
+    touchStartYRef.current = null;
+    setPullDistance(0);
+  };
 
   const sensitivePolicy = useMemo(
     () => resolveEffectiveSensitivePolicy(user, settings),
@@ -92,16 +136,22 @@ export function ReleasesScreen({
   );
 
   const filtered = useMemo(() => {
-    const now = Date.now();
+    const currentNow = new Date();
+    const nowMs = currentNow.getTime();
+    const todayStr = currentNow.toDateString();
     return allowedReleases.filter((r) => {
       const genres = Array.isArray(r.genres) ? r.genres : [];
       if (typeFilter !== 'Todos' && (r.type || '').toLowerCase() !== typeFilter.toLowerCase()) {
         return false;
       }
+      const publishedDate = new Date(r.publishedAt);
+      const publishedMs = publishedDate.getTime();
       if (timeFilter === 'TODAY') {
-        if (now - new Date(r.publishedAt).getTime() > 24 * 3600_000) return false;
+        if (publishedDate.toDateString() !== todayStr && nowMs - publishedMs > 24 * 3600_000) {
+          return false;
+        }
       } else if (timeFilter === 'WEEK') {
-        if (now - new Date(r.publishedAt).getTime() > 7 * 24 * 3600_000) return false;
+        if (nowMs - publishedMs > 7 * 24 * 3600_000) return false;
       } else if (timeFilter === 'MY_LIST') {
         if (!myListSeriesIds.has(r.seriesId) && !r.inMyList) return false;
       }
@@ -115,9 +165,10 @@ export function ReleasesScreen({
   }, [allowedReleases, typeFilter, timeFilter, hideCompleted, demographics, excludeGenres, settings.genrePrefs, myListSeriesIds]);
 
   const groups = useMemo(() => {
+    const currentNow = new Date();
     const map = new Map<string, ReleaseItem[]>();
     for (const item of filtered) {
-      const label = formatDayLabel(item.publishedAt);
+      const label = formatDayLabel(item.publishedAt, currentNow);
       const list = map.get(label) ?? [];
       list.push(item);
       map.set(label, list);
@@ -126,7 +177,23 @@ export function ReleasesScreen({
   }, [filtered]);
 
   return (
-    <div className="mx-auto max-w-4xl pb-24">
+    <div
+      className="mx-auto max-w-4xl pb-24"
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+    >
+      {pullDistance > 8 && (
+        <div
+          className={`flex items-center justify-center overflow-hidden text-xs font-medium text-[#6EA8FF] transition-all ${
+            pullDistance >= 54 ? 'h-12' : 'h-8'
+          }`}
+        >
+          <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${pullDistance >= 54 ? 'animate-spin' : ''}`} />
+          {pullDistance >= 54 ? 'Suelta para actualizar' : 'Desliza para actualizar'}
+        </div>
+      )}
+
       <AppHeader
         title="New Releases"
         subtitle="Últimos capítulos registrados en Baka-Updates con portada de serie"
@@ -166,10 +233,14 @@ export function ReleasesScreen({
       </div>
 
       <div className="flex items-center justify-between px-4 pt-2 text-[11px] text-[#8A93A6]">
-        <span>{filtered.length} lanzamientos mostrados ({allowedReleases.length} disponibles)</span>
+        <span>
+          <strong className="font-semibold text-[#6EA8FF]">{todayLabel}</strong>
+          {' · '}
+          {filtered.length} lanzamientos mostrados ({allowedReleases.length} disponibles)
+        </span>
         {isOfflineFallback && (
           <span className="rounded bg-[#FFB800]/15 px-2 py-0.5 text-[10px] font-semibold text-[#FFB800]">
-            {allowedReleases.length > 0 ? 'Caché local' : 'Sin conexión'}
+            Sin conexión
           </span>
         )}
       </div>

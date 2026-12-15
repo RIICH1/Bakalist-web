@@ -2,6 +2,7 @@ import type { StateStorage } from 'zustand/middleware';
 
 const DISPOSABLE_CACHE_KEYS = [
   'bakalist-cache-old',
+  'bakalist_cache_releases_v1',
   'bakalist_search_cache_v1',
   'bakalist_bg_search_cache_v1',
   'bakalist_cover_cache_v1',
