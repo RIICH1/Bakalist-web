@@ -72,27 +72,24 @@ export function SearchDiagnostics({ logs: propLogs, onClear }: SearchDiagnostics
     }
   }
 
+  if (logs.length === 0) {
+    return null;
+  }
+
   return (
     <div className="rounded-xl border border-white/[0.08] bg-[#1A2233] text-xs">
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={() => setIsOpen((v) => !v)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            setIsOpen((v) => !v);
-          }
-        }}
-        className="flex min-h-[40px] cursor-pointer flex-wrap items-center justify-between gap-2 px-3 py-2 select-none"
-      >
-        <div className="flex items-center gap-2">
+      <div className="flex min-h-[40px] flex-wrap items-center justify-between gap-2 px-3 py-2 select-none">
+        <button
+          type="button"
+          onClick={() => setIsOpen((v) => !v)}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
           {isOpen ? (
-            <ChevronDown className="h-3.5 w-3.5 text-[#8A93A6]" />
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8A93A6]" />
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 text-[#8A93A6]" />
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#8A93A6]" />
           )}
-          <Terminal className="h-3.5 w-3.5 text-[#6EA8FF]" />
+          <Terminal className="h-3.5 w-3.5 shrink-0 text-[#6EA8FF]" />
           <span className="font-semibold text-[#E2E8F0]">
             Diagnóstico ({logs.length} {logs.length === 1 ? 'evento' : 'eventos'})
           </span>
@@ -106,32 +103,29 @@ export function SearchDiagnostics({ logs: propLogs, onClear }: SearchDiagnostics
               {warnCount} avisos
             </span>
           )}
-        </div>
+        </button>
 
-        <div className="flex items-center gap-1.5">
-          {logs.length > 0 && (
-            <>
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#0B0F1A] px-2 py-1 text-[10px] font-semibold text-[#6EA8FF] hover:text-white"
-              >
-                {copied ? <Check className="h-3 w-3 text-[#00D68F]" /> : <Copy className="h-3 w-3" />}
-                {copied ? 'Copiado' : 'Copiar'}
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleClear();
-                }}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#0B0F1A] px-2 py-1 text-[10px] font-semibold text-[#8A93A6] hover:text-white"
-              >
-                <Trash2 className="h-3 w-3" />
-                Limpiar
-              </button>
-            </>
-          )}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1 rounded-lg bg-[#0B0F1A] px-2 py-1 text-[10px] font-semibold text-[#6EA8FF] hover:text-white"
+          >
+            {copied ? <Check className="h-3 w-3 text-[#00D68F]" /> : <Copy className="h-3 w-3" />}
+            {copied ? 'Copiado' : 'Copiar'}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setIsOpen(false);
+              handleClear();
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#0B0F1A] px-2 py-1 text-[10px] font-semibold text-[#8A93A6] transition-colors hover:border-[#EF4444]/40 hover:text-[#FCA5A5]"
+          >
+            <Trash2 className="h-3 w-3" />
+            Limpiar
+          </button>
         </div>
       </div>
 
@@ -140,34 +134,28 @@ export function SearchDiagnostics({ logs: propLogs, onClear }: SearchDiagnostics
           ref={listRef}
           className="max-h-64 overflow-y-auto border-t border-white/[0.06] bg-[#0B0F1A] p-2.5 font-mono text-[11px] leading-relaxed"
         >
-          {logs.length === 0 ? (
-            <p className="py-3 text-center text-[#5F6B80]">
-              Sin eventos todavía. Inicia una búsqueda para registrar el progreso y errores en tiempo real.
-            </p>
-          ) : (
-            <div className="space-y-1">
-              {logs.map((log) => {
-                const time = new Date(log.timestamp).toLocaleTimeString('es-ES', {
-                  hour12: false,
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  second: '2-digit',
-                });
-                const colorClass =
-                  log.level === 'error'
-                    ? 'text-[#FCA5A5]'
-                    : log.level === 'warn'
-                      ? 'text-[#FFB800]'
-                      : 'text-[#B8C0D2]';
-                return (
-                  <div key={log.id} className={`break-words ${colorClass}`}>
-                    <span className="text-[#5F6B80]">[{time}]</span>{' '}
-                    <span>{log.message}</span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          <div className="space-y-1">
+            {logs.map((log) => {
+              const time = new Date(log.timestamp).toLocaleTimeString('es-ES', {
+                hour12: false,
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+              });
+              const colorClass =
+                log.level === 'error'
+                  ? 'text-[#FCA5A5]'
+                  : log.level === 'warn'
+                    ? 'text-[#FFB800]'
+                    : 'text-[#B8C0D2]';
+              return (
+                <div key={log.id} className={`break-words ${colorClass}`}>
+                  <span className="text-[#5F6B80]">[{time}]</span>{' '}
+                  <span>{log.message}</span>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>
