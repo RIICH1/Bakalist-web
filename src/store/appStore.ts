@@ -1,12 +1,41 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type {
+  ChapterFilterPrefs,
   ChapterInfo,
+  PersistedChapterState,
   SeriesPreview,
   SourceMangaResult,
   TopDestination,
 } from '../types';
 import { cleanupDisposableCaches, createSafeStorage } from '../utils/safeStorage';
+
+export const DEFAULT_CHAPTER_FILTER_PREFS: ChapterFilterPrefs = {
+  hideRead: false,
+  hideDownloaded: false,
+  hideReadAndDownloaded: false,
+  onlyBookmarked: false,
+  scanlatorFilter: null,
+  sortBy: 'number',
+  sortDir: 'desc',
+  showChapterNumberOnly: false,
+  showUploadDate: true,
+  showScanlator: true,
+};
+
+export function getChapterStateKey(input: {
+  url?: string;
+  id?: string;
+  sourceId?: string;
+  number?: number;
+  title?: string;
+}): string {
+  const cleanUrl = (input.url || '').trim();
+  if (cleanUrl) return cleanUrl;
+  const cleanId = (input.id || '').trim();
+  if (cleanId) return cleanId;
+  return `${input.sourceId || 'src'}:${input.number ?? 0}:${(input.title || '').trim()}`;
+}
 
 export interface WorkspaceSelectionSnapshot {
   selectedSourceId: string;
@@ -33,6 +62,9 @@ interface AppPersistedState {
   lastLoadedRankingAt: Record<string, number>;
   lastSyncedMyListAt: number;
   workspaceByManga: Record<string, WorkspaceSelectionSnapshot>;
+  chapterPrefs: ChapterFilterPrefs;
+  scanlatorFilterByManga: Record<string, string | null>;
+  chapterStatesByManga: Record<string, Record<string, PersistedChapterState>>;
 }
 
 interface AppStoreActions {
@@ -57,6 +89,14 @@ interface AppStoreActions {
     mangaKey: string,
     snapshot: Omit<WorkspaceSelectionSnapshot, 'updatedAt'>,
   ) => void;
+  setChapterPrefs: (patch: Partial<ChapterFilterPrefs>) => void;
+  resetChapterPrefs: (mangaKey?: string) => void;
+  setMangaScanlatorFilter: (mangaKey: string, scanlator: string | null) => void;
+  setChapterState: (
+    mangaKey: string,
+    chapterKey: string,
+    patch: Partial<Omit<PersistedChapterState, 'updatedAt'>>,
+  ) => void;
   resetNavigationState: () => void;
 }
 
@@ -66,6 +106,8 @@ const MAX_WORKSPACE_SNAPSHOTS = 4;
 const MAX_CHAPTERS_PER_SNAPSHOT = 50;
 const MAX_SCROLL_POSITIONS = 25;
 const MAX_RANKING_TIMESTAMPS = 10;
+const MAX_CHAPTER_STATE_MANGAS = 120;
+const MAX_CHAPTER_STATES_PER_MANGA = 800;
 
 function compactSnapshot(snapshot: Omit<WorkspaceSelectionSnapshot, 'updatedAt'>): WorkspaceSelectionSnapshot {
   return {
@@ -123,6 +165,9 @@ export const useAppStore = create<AppStore>()(
       lastLoadedRankingAt: {},
       lastSyncedMyListAt: 0,
       workspaceByManga: {},
+      chapterPrefs: DEFAULT_CHAPTER_FILTER_PREFS,
+      scanlatorFilterByManga: {},
+      chapterStatesByManga: {},
 
       setActiveDest: (activeDest) => set({ activeDest }),
       setAccountSection: (accountSection) => set({ accountSection }),
@@ -189,6 +234,93 @@ export const useAppStore = create<AppStore>()(
           return { workspaceByManga: trimmed };
         }),
 
+      setChapterPrefs: (patch) =>
+        set((state) => ({
+          chapterPrefs: {
+            ...DEFAULT_CHAPTER_FILTER_PREFS,
+            ...(state.chapterPrefs ?? {}),
+            ...patch,
+          },
+        })),
+
+      resetChapterPrefs: (mangaKey) =>
+        set((state) => {
+          const nextScanlators = { ...(state.scanlatorFilterByManga ?? {}) };
+          if (mangaKey) {
+            delete nextScanlators[mangaKey];
+          }
+          return {
+            chapterPrefs: DEFAULT_CHAPTER_FILTER_PREFS,
+            scanlatorFilterByManga: mangaKey ? nextScanlators : {},
+          };
+        }),
+
+      setMangaScanlatorFilter: (mangaKey, scanlator) =>
+        set((state) => {
+          if (!mangaKey) return state;
+          const next = { ...(state.scanlatorFilterByManga ?? {}) };
+          if (scanlator && scanlator.trim()) {
+            next[mangaKey] = scanlator.trim();
+          } else {
+            delete next[mangaKey];
+          }
+          return { scanlatorFilterByManga: next };
+        }),
+
+      setChapterState: (mangaKey, chapterKey, patch) =>
+        set((state) => {
+          if (!mangaKey || !chapterKey) return state;
+          const prevByManga = state.chapterStatesByManga ?? {};
+          const prevMangaChapters = prevByManga[mangaKey] ?? {};
+          const prevEntry = prevMangaChapters[chapterKey];
+          const nextEntry: PersistedChapterState = {
+            ...(prevEntry ?? {}),
+            ...patch,
+            updatedAt: Date.now(),
+          };
+          const sameRead = Boolean(prevEntry?.read) === Boolean(nextEntry.read);
+          const sameDl = Boolean(prevEntry?.downloaded) === Boolean(nextEntry.downloaded);
+          const sameBm = Boolean(prevEntry?.bookmark) === Boolean(nextEntry.bookmark);
+          if (prevEntry && sameRead && sameDl && sameBm) {
+            return state;
+          }
+
+          let nextMangaChapters: Record<string, PersistedChapterState> = {
+            ...prevMangaChapters,
+            [chapterKey]: nextEntry,
+          };
+          const chEntries = Object.entries(nextMangaChapters);
+          if (chEntries.length > MAX_CHAPTER_STATES_PER_MANGA) {
+            nextMangaChapters = Object.fromEntries(
+              chEntries
+                .sort((a, b) => (b[1]?.updatedAt ?? 0) - (a[1]?.updatedAt ?? 0))
+                .slice(0, MAX_CHAPTER_STATES_PER_MANGA),
+            );
+          }
+
+          const nextByManga: Record<string, Record<string, PersistedChapterState>> = {
+            ...prevByManga,
+            [mangaKey]: nextMangaChapters,
+          };
+          const mangaKeys = Object.keys(nextByManga);
+          if (mangaKeys.length > MAX_CHAPTER_STATE_MANGAS) {
+            const ordered = mangaKeys
+              .map((k) => {
+                const values = Object.values(nextByManga[k] ?? {});
+                const latest = values.reduce((max, item) => Math.max(max, item?.updatedAt ?? 0), 0);
+                return { k, latest };
+              })
+              .sort((a, b) => b.latest - a.latest)
+              .slice(0, MAX_CHAPTER_STATE_MANGAS);
+            const trimmed: Record<string, Record<string, PersistedChapterState>> = {};
+            for (const item of ordered) {
+              trimmed[item.k] = nextByManga[item.k];
+            }
+            return { chapterStatesByManga: trimmed };
+          }
+          return { chapterStatesByManga: nextByManga };
+        }),
+
       resetNavigationState: () =>
         set({
           activeDest: 'releases',
@@ -219,10 +351,27 @@ export const useAppStore = create<AppStore>()(
         lastLoadedRankingAt: state.lastLoadedRankingAt,
         lastSyncedMyListAt: state.lastSyncedMyListAt,
         workspaceByManga: state.workspaceByManga,
+        chapterPrefs: state.chapterPrefs,
+        scanlatorFilterByManga: state.scanlatorFilterByManga,
+        chapterStatesByManga: state.chapterStatesByManga,
       }),
       onRehydrateStorage: () => (state) => {
         if (!state) return;
         cleanupDisposableCaches('bakalist-app-store-v1');
+        if (!state.chapterPrefs) {
+          state.chapterPrefs = DEFAULT_CHAPTER_FILTER_PREFS;
+        } else {
+          state.chapterPrefs = {
+            ...DEFAULT_CHAPTER_FILTER_PREFS,
+            ...state.chapterPrefs,
+          };
+        }
+        if (!state.scanlatorFilterByManga) {
+          state.scanlatorFilterByManga = {};
+        }
+        if (!state.chapterStatesByManga) {
+          state.chapterStatesByManga = {};
+        }
         const wsEntries = Object.entries(state.workspaceByManga ?? {});
         if (wsEntries.length > MAX_WORKSPACE_SNAPSHOTS) {
           const trimmed: Record<string, WorkspaceSelectionSnapshot> = {};

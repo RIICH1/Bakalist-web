@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   BookOpen,
+  Check,
   Download,
   ExternalLink,
   Globe,
@@ -12,7 +13,9 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   Square,
+  Star,
   X,
 } from 'lucide-react';
 import {
@@ -42,14 +45,21 @@ import {
   reactivateSource,
   useSourceReliability,
 } from '../services/source-reliability';
-import { useAppStore } from '../store/appStore';
+import {
+  DEFAULT_CHAPTER_FILTER_PREFS,
+  getChapterStateKey,
+  useAppStore,
+} from '../store/appStore';
 import type {
   AccountSettings,
   CatalogSourceItem,
+  Chapter,
   ChapterInfo,
+  PersistedChapterState,
   SourceMangaResult,
 } from '../types';
 import { ExtensionIcon, MangaCover } from './Common';
+import { ChapterControlSheet, type ScanlatorOption } from './ChapterControlSheet';
 import { ChapterDownloadButton } from './ChapterDownloadButton';
 import { SearchDiagnostics } from './SearchDiagnostics';
 import { SourceCard, type SourceCardStatus } from './SourceCard';
@@ -60,6 +70,68 @@ import {
 
 export type WorkspaceLangFilter = 'ALL' | 'es' | 'en' | 'ja';
 type SourceResultFilterTab = 'ALL' | 'WITH_RESULTS' | 'ERRORS' | 'PINNED';
+
+const EMPTY_CHAPTER_STATES: Record<string, PersistedChapterState> = {};
+
+function normalizeChapterCompareKey(ch: {
+  url?: string;
+  id?: string;
+  sourceId?: string;
+  number?: number;
+  title?: string;
+}): string {
+  const cleanUrl = (ch.url || '').trim();
+  if (cleanUrl) return cleanUrl;
+  const cleanId = (ch.id || '').trim();
+  if (cleanId) return cleanId;
+  return `${ch.sourceId || 'src'}:${ch.number ?? 0}:${(ch.title || '').trim()}`;
+}
+
+function parseChapterDateUpload(dateUpload?: number, dateStr?: string): number {
+  if (typeof dateUpload === 'number' && Number.isFinite(dateUpload) && dateUpload > 0) {
+    return dateUpload;
+  }
+  const raw = (dateStr || '').trim();
+  if (!raw || raw.toLowerCase() === 'disponible') return 0;
+
+  const parsed = Date.parse(raw);
+  if (Number.isFinite(parsed)) return parsed;
+
+  // Handle DD/MM/YYYY or DD-MM-YYYY
+  const dmy = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(raw);
+  if (dmy) {
+    const ts = Date.UTC(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
+    if (Number.isFinite(ts)) return ts;
+  }
+
+  // Handle basic relative strings ("hoy", "ayer", "hace X horas/días/semanas")
+  const lower = raw.toLowerCase();
+  const now = Date.now();
+  if (lower.includes('hoy') || lower.includes('today') || lower.includes('just now')) return now;
+  if (lower.includes('ayer') || lower.includes('yesterday')) return now - 86_400_000;
+  const rel = /(\d+)\s*(min|hora|hour|día|dia|day|semana|week|mes|month|año|year)/i.exec(lower);
+  if (rel) {
+    const qty = Number(rel[1]) || 1;
+    const unit = rel[2];
+    if (unit.startsWith('min')) return now - qty * 60_000;
+    if (unit.startsWith('hora') || unit.startsWith('hour')) return now - qty * 3_600_000;
+    if (unit.startsWith('d')) return now - qty * 86_400_000;
+    if (unit.startsWith('sem') || unit.startsWith('week')) return now - qty * 7 * 86_400_000;
+    if (unit.startsWith('mes') || unit.startsWith('month')) return now - qty * 30 * 86_400_000;
+    if (unit.startsWith('a') || unit.startsWith('year')) return now - qty * 365 * 86_400_000;
+  }
+
+  return 0;
+}
+
+function formatChapterDisplayName(chapter: Chapter, showNumberOnly: boolean): string {
+  if (!showNumberOnly) return chapter.name;
+  if (chapter.chapterNumber > 0 || /(?:^|\D)0(?:\D|$)/.test(chapter.name)) {
+    return String(chapter.chapterNumber);
+  }
+  const match = /\d+(?:\.\d+)?/.exec(chapter.name);
+  return match ? match[0] : chapter.name;
+}
 
 function normalizeLangCode(raw?: string): string {
   const v = (raw || '').toLowerCase().trim();
@@ -97,6 +169,9 @@ export function SourcesWorkspace({
   onOpenSourcesManager,
   onOpenReader,
   onChaptersCountChange,
+  onSyncReadProgress,
+  onNotify,
+  openChapterControlSignal = 0,
 }: {
   seriesId?: number;
   initialQuery?: string;
@@ -120,6 +195,9 @@ export function SourcesWorkspace({
     baseUrl?: string;
   }) => void;
   onChaptersCountChange?: (count: number) => void;
+  onSyncReadProgress?: (seriesId: number, chapter: number) => void;
+  onNotify?: (message: string) => void;
+  openChapterControlSignal?: number;
 }) {
   const availableSources = useMemo<CatalogSourceItem[]>(() => {
     if (
@@ -218,10 +296,54 @@ export function SourcesWorkspace({
     initialAlternativeTitles.length > 0 ? initialQuery.trim().toLowerCase() : '',
   );
   const initialChapterBootedRef = useRef(false);
+  const chaptersRef = useRef<ChapterInfo[]>(chapters);
+  chaptersRef.current = chapters;
+  const selectedSourceIdRef = useRef<string>(selectedSourceId);
+  selectedSourceIdRef.current = selectedSourceId;
+
   const bridgeState = useBakalistBridgeState();
   const reliabilityMap = useSourceReliability();
   const diagnosticLogs = useSearchDiagnosticLogs();
   const [downloadSyncTick, setDownloadSyncTick] = useState(0);
+  const [chapterControlOpen, setChapterControlOpen] = useState(false);
+  const [localToast, setLocalToast] = useState<string | null>(null);
+  const lastControlSignalRef = useRef(openChapterControlSignal);
+
+  const chapterPrefs = useAppStore((s) => s.chapterPrefs) ?? DEFAULT_CHAPTER_FILTER_PREFS;
+  const selectedScanlator = useAppStore(
+    (s) => s.scanlatorFilterByManga?.[mangaKey] ?? null,
+  );
+  const mangaChapterStates = useAppStore(
+    (s) => s.chapterStatesByManga?.[mangaKey] ?? EMPTY_CHAPTER_STATES,
+  );
+  const setChapterPrefs = useAppStore((s) => s.setChapterPrefs);
+  const resetChapterPrefs = useAppStore((s) => s.resetChapterPrefs);
+  const setMangaScanlatorFilter = useAppStore((s) => s.setMangaScanlatorFilter);
+  const setChapterState = useAppStore((s) => s.setChapterState);
+
+  const notifyMessage = useCallback(
+    (message: string) => {
+      if (onNotify) {
+        onNotify(message);
+        return;
+      }
+      setLocalToast(message);
+    },
+    [onNotify],
+  );
+
+  useEffect(() => {
+    if (!localToast) return;
+    const timer = setTimeout(() => setLocalToast(null), 2800);
+    return () => clearTimeout(timer);
+  }, [localToast]);
+
+  useEffect(() => {
+    if (openChapterControlSignal > lastControlSignalRef.current) {
+      lastControlSignalRef.current = openChapterControlSignal;
+      setChapterControlOpen(true);
+    }
+  }, [openChapterControlSignal]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -270,9 +392,46 @@ export function SourcesWorkspace({
     }
   }, [bgJob?.alternativeTitles, initialAlternativeTitles, initialQuery, alternativeTitles.length]);
 
+  // Reconcile offline downloaded chapters with persisted bakalist-app-store-v1 state
   useEffect(() => {
-    onChaptersCountChange?.(chapters.length);
-  }, [chapters.length, onChaptersCountChange]);
+    if (chapters.length === 0) return;
+    const mangaTitle = linkedManga?.title || initialQuery || query || 'Lectura';
+    chapters.forEach((ch, idx) => {
+      const chapterNum = ch.number || idx + 1;
+      const stateKey = getChapterStateKey({
+        url: ch.url,
+        id: ch.id,
+        sourceId: ch.sourceId,
+        number: chapterNum,
+        title: ch.title,
+      });
+      const offlineNow = chapterDownloader.isChapterDownloadedSync({
+        mangaId: mangaKey,
+        seriesId,
+        mangaTitle,
+        sourceId: ch.sourceId,
+        chapterNumber: chapterNum,
+        chapterId: ch.id,
+        chapterUrl: ch.url,
+      });
+      const persistedDownloaded = Boolean(mangaChapterStates[stateKey]?.downloaded);
+      if (offlineNow && !persistedDownloaded) {
+        setChapterState(mangaKey, stateKey, { downloaded: true });
+      } else if (downloadSyncTick > 0 && !offlineNow && persistedDownloaded) {
+        setChapterState(mangaKey, stateKey, { downloaded: false });
+      }
+    });
+  }, [
+    chapters,
+    downloadSyncTick,
+    initialQuery,
+    linkedManga?.title,
+    mangaChapterStates,
+    mangaKey,
+    query,
+    seriesId,
+    setChapterState,
+  ]);
 
   useEffect(() => {
     if (!selectedSourceId && !linkedManga && chapters.length === 0) return;
@@ -344,6 +503,9 @@ export function SourcesWorkspace({
       const searchTitle = (overrideManga?.title || initialQuery || query).trim();
       if (!searchTitle) return;
 
+      const prevChapters =
+        forceRefresh && selectedSourceIdRef.current === srcId ? chaptersRef.current : [];
+
       setSelectedSourceId(srcId);
       if (overrideManga) {
         setLinkedManga(overrideManga);
@@ -365,7 +527,64 @@ export function SourcesWorkspace({
           mangaId: mangaKey,
         });
         if (!mountedRef.current) return;
-        setChapters(res.chapters);
+
+        // Deduplicate fetched chapters by URL/ID so Recargar never creates duplicates
+        const prevUrlSet = new Set(prevChapters.map(normalizeChapterCompareKey));
+        const seenFresh = new Set<string>();
+        const dedupedFresh: ChapterInfo[] = [];
+        let newCount = 0;
+
+        for (const ch of res.chapters) {
+          const compareKey = normalizeChapterCompareKey(ch);
+          if (seenFresh.has(compareKey)) continue;
+          seenFresh.add(compareKey);
+          if (forceRefresh && !prevUrlSet.has(compareKey)) {
+            newCount += 1;
+          }
+          dedupedFresh.push(ch);
+        }
+
+        if (forceRefresh && dedupedFresh.length === 0 && res.error && prevChapters.length > 0) {
+          // Keep existing chapters intact if reload errored
+          setChaptersError(res.error);
+          setRequiresHeaders(Boolean(res.requiresHeaders));
+          return;
+        }
+
+        if (forceRefresh && dedupedFresh.length > 0) {
+          // Preserve existing chapters that may not have been included if partial, without duplicating
+          const merged = [...dedupedFresh];
+          for (const existing of prevChapters) {
+            const compareKey = normalizeChapterCompareKey(existing);
+            if (!seenFresh.has(compareKey)) {
+              seenFresh.add(compareKey);
+              merged.push(existing);
+            }
+          }
+          setChapters(merged);
+          // New chapters default to read: false in persisted state (do not overwrite existing read/download state)
+          for (const ch of dedupedFresh) {
+            const compareKey = normalizeChapterCompareKey(ch);
+            if (!prevUrlSet.has(compareKey)) {
+              const stateKey = getChapterStateKey(ch);
+              const existingState = useAppStore.getState().chapterStatesByManga?.[mangaKey]?.[stateKey];
+              if (!existingState) {
+                setChapterState(mangaKey, stateKey, { read: false });
+              }
+            }
+          }
+          notifyMessage(
+            newCount > 0
+              ? `${newCount} ${newCount === 1 ? 'capítulo nuevo' : 'capítulos nuevos'}`
+              : 'Sin capítulos nuevos',
+          );
+        } else {
+          setChapters(dedupedFresh);
+          if (forceRefresh) {
+            notifyMessage('Sin capítulos nuevos');
+          }
+        }
+
         if (res.matchedManga) setLinkedManga(res.matchedManga);
         setChaptersError(res.error);
         setRequiresHeaders(Boolean(res.requiresHeaders));
@@ -375,7 +594,17 @@ export function SourcesWorkspace({
         }
       }
     },
-    [availableSources, initialQuery, query, seriesId, alternativeTitles, settings.sourceHeaders, mangaKey],
+    [
+      availableSources,
+      initialQuery,
+      query,
+      seriesId,
+      alternativeTitles,
+      settings.sourceHeaders,
+      mangaKey,
+      setChapterState,
+      notifyMessage,
+    ],
   );
 
   async function handleSolveCloudflare(
@@ -568,7 +797,7 @@ export function SourcesWorkspace({
     });
   }, [scopedSources, resultFilterTab, groupsById, reliabilityMap]);
 
-  // Real client-side chapter language filtering (instant, no reload)
+  // Real client-side chapter enrichment, language/Mihon filtering, and sorting
   const chapterLangCounts = useMemo(() => {
     const counts = { ALL: chapters.length, es: 0, en: 0, ja: 0 };
     for (const ch of chapters) {
@@ -580,9 +809,133 @@ export function SourcesWorkspace({
     return counts;
   }, [chapters]);
 
+  const enrichedChapters = useMemo(() => {
+    const mangaTitle = linkedManga?.title || initialQuery || query || 'Lectura';
+    return chapters.map((ch, idx) => {
+      const chapterNum = typeof ch.number === 'number' && Number.isFinite(ch.number) ? ch.number : idx + 1;
+      const stateKey = getChapterStateKey({
+        url: ch.url,
+        id: ch.id,
+        sourceId: ch.sourceId,
+        number: chapterNum,
+        title: ch.title,
+      });
+      const persisted = mangaChapterStates[stateKey];
+      const isOfflineDownloaded =
+        downloadSyncTick >= 0 &&
+        chapterDownloader.isChapterDownloadedSync({
+          mangaId: mangaKey,
+          seriesId,
+          mangaTitle,
+          sourceId: ch.sourceId,
+          chapterNumber: chapterNum,
+          chapterId: ch.id,
+          chapterUrl: ch.url,
+        });
+      const scanlator = (ch.scanlator || ch.group || ch.sourceName || '').trim() || undefined;
+      const model: Chapter = {
+        url: (ch.url || ch.id || stateKey).trim(),
+        name: ch.title,
+        chapterNumber: chapterNum,
+        dateUpload: parseChapterDateUpload(ch.dateUpload, ch.date),
+        read: Boolean(persisted?.read),
+        downloaded: Boolean(isOfflineDownloaded || persisted?.downloaded),
+        bookmark: Boolean(persisted?.bookmark),
+        scanlator,
+      };
+      return {
+        raw: ch,
+        model,
+        stateKey,
+        originalIndex: idx,
+      };
+    });
+  }, [
+    chapters,
+    downloadSyncTick,
+    initialQuery,
+    linkedManga?.title,
+    mangaChapterStates,
+    mangaKey,
+    query,
+    seriesId,
+  ]);
+
+  const availableScanlators = useMemo<ScanlatorOption[]>(() => {
+    const counts = new Map<string, number>();
+    for (const item of enrichedChapters) {
+      if (!matchesChapterLang(item.raw.lang, langFilter)) continue;
+      const sc = item.model.scanlator;
+      if (!sc) continue;
+      counts.set(sc, (counts.get(sc) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
+  }, [enrichedChapters, langFilter]);
+
+  const effectiveScanlatorFilter = useMemo(() => {
+    if (!selectedScanlator) return null;
+    return availableScanlators.some((s) => s.name === selectedScanlator)
+      ? selectedScanlator
+      : null;
+  }, [availableScanlators, selectedScanlator]);
+
   const filteredChapters = useMemo(() => {
-    return chapters.filter((ch) => matchesChapterLang(ch.lang, langFilter));
-  }, [chapters, langFilter]);
+    const hideRead = chapterPrefs.hideRead || chapterPrefs.hideReadAndDownloaded;
+    const hideDownloaded = chapterPrefs.hideDownloaded || chapterPrefs.hideReadAndDownloaded;
+
+    const filtered = enrichedChapters.filter((item) => {
+      if (!matchesChapterLang(item.raw.lang, langFilter)) return false;
+      if (hideRead && item.model.read) return false;
+      if (hideDownloaded && item.model.downloaded) return false;
+      if (chapterPrefs.onlyBookmarked && !item.model.bookmark) return false;
+      if (effectiveScanlatorFilter && (item.model.scanlator || '') !== effectiveScanlatorFilter) {
+        return false;
+      }
+      return true;
+    });
+
+    const dir = chapterPrefs.sortDir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      if (chapterPrefs.sortBy === 'date') {
+        const diff = a.model.dateUpload - b.model.dateUpload;
+        if (diff !== 0) return diff * dir;
+        return (a.model.chapterNumber - b.model.chapterNumber) * dir;
+      }
+      if (chapterPrefs.sortBy === 'alpha') {
+        const cmp = a.model.name.localeCompare(b.model.name, 'es', {
+          numeric: true,
+          sensitivity: 'base',
+        });
+        if (cmp !== 0) return cmp * dir;
+        return (a.originalIndex - b.originalIndex) * dir;
+      }
+      if (chapterPrefs.sortBy === 'source') {
+        const scA = a.model.scanlator || '';
+        const scB = b.model.scanlator || '';
+        const cmp = scA.localeCompare(scB, 'es', { sensitivity: 'base' });
+        if (cmp !== 0) return cmp * dir;
+        return b.model.chapterNumber - a.model.chapterNumber;
+      }
+      // Default: 'number'
+      const numDiff = a.model.chapterNumber - b.model.chapterNumber;
+      if (numDiff !== 0) return numDiff * dir;
+      return (a.originalIndex - b.originalIndex) * -dir;
+    });
+  }, [chapterPrefs, effectiveScanlatorFilter, enrichedChapters, langFilter]);
+
+  useEffect(() => {
+    onChaptersCountChange?.(chapters.length > 0 ? filteredChapters.length : 0);
+  }, [chapters.length, filteredChapters.length, onChaptersCountChange]);
+
+  const hasActiveMihonFilters = Boolean(
+    chapterPrefs.hideRead ||
+      chapterPrefs.hideDownloaded ||
+      chapterPrefs.hideReadAndDownloaded ||
+      chapterPrefs.onlyBookmarked ||
+      effectiveScanlatorFilter,
+  );
 
   const selectedSourceMeta = useMemo(
     () => availableSources.find((s) => s.id === selectedSourceId) ?? null,
@@ -1026,12 +1379,14 @@ export function SourcesWorkspace({
               <p className="mt-0.5 truncate text-sm font-bold text-white">
                 {linkedManga?.title || initialQuery || query}
               </p>
-              <p className="text-[11px] text-[#8A93A6]">
-                {chapters.length} capítulos totales · Mostrando {filteredChapters.length} ({formatLangLabel(langFilter)})
+              <p className="text-[11px] tabular-nums text-[#8A93A6]">
+                {filteredChapters.length} {filteredChapters.length === 1 ? 'capítulo' : 'capítulos'}
+                {chapters.length !== filteredChapters.length ? ` · ${chapters.length} totales` : ''} ·{' '}
+                {formatLangLabel(langFilter)}
               </p>
             </div>
 
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
               {selectedSourceId && (
                 <button
                   type="button"
@@ -1041,7 +1396,7 @@ export function SourcesWorkspace({
                       ? 'Quitar favorita de este manga'
                       : 'Usar como fuente favorita para este manga'
                   }
-                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                  className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
                     favoriteSourceId === selectedSourceId
                       ? 'bg-[#EF4444]/20 text-[#FCA5A5]'
                       : 'bg-[#0B0F1A] text-[#8A93A6] hover:text-white'
@@ -1059,7 +1414,7 @@ export function SourcesWorkspace({
                 <button
                   type="button"
                   onClick={() => setShowSearchResults(true)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#0B0F1A] px-2.5 py-1.5 text-[11px] font-semibold text-[#B8C0D2] hover:text-white"
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-[#0B0F1A] px-2.5 py-1.5 text-[11px] font-semibold text-[#B8C0D2] hover:text-white"
                 >
                   <ArrowLeft className="h-3 w-3" />
                   Fuentes
@@ -1067,9 +1422,23 @@ export function SourcesWorkspace({
               )}
               <button
                 type="button"
+                onClick={() => setChapterControlOpen(true)}
+                aria-label="Filtrar, ordenar y apariencia de capítulos"
+                title="Filtrar, ordenar y apariencia"
+                className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                  hasActiveMihonFilters
+                    ? 'border-[#2D5BFF] bg-[#2D5BFF]/20 text-[#6EA8FF]'
+                    : 'border-white/10 bg-[#0B0F1A] text-[#B8C0D2] hover:text-white'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>Filtrar</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => loadChapters(selectedSourceId, linkedManga ?? undefined, true)}
                 disabled={chaptersLoading || !selectedSourceId}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#2D5BFF] px-2.5 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-[#2D5BFF] px-2.5 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
               >
                 <RefreshCw className={`h-3 w-3 ${chaptersLoading ? 'animate-spin' : ''}`} />
                 Recargar
@@ -1131,45 +1500,70 @@ export function SourcesWorkspace({
               No se encontraron capítulos en {selectedSourceMeta?.name ?? 'esta fuente'}. Usa el buscador arriba para consultar todas tus fuentes instaladas.
             </div>
           ) : filteredChapters.length === 0 ? (
-            <div className="space-y-2 rounded-xl border border-white/[0.06] bg-[#0B0F1A] p-5 text-center text-xs text-[#8A93A6]">
+            <div className="space-y-2.5 rounded-xl border border-white/[0.06] bg-[#0B0F1A] p-5 text-center text-xs text-[#8A93A6]">
+              <p className="text-sm font-bold tabular-nums text-white">0 capítulos</p>
               <p>
-                No hay capítulos en <strong>{formatLangLabel(langFilter)}</strong> en esta fuente (hay{' '}
-                {chapters.length} en otros idiomas).
+                {hasActiveMihonFilters
+                  ? `Los ${chapters.length} capítulos están ocultos por tus filtros activos.`
+                  : `No hay capítulos en ${formatLangLabel(langFilter)} en esta fuente (${chapters.length} en otros idiomas).`}
               </p>
-              <button
-                type="button"
-                onClick={() => setLangFilter('ALL')}
-                className="rounded-lg bg-[#2D5BFF] px-3 py-1.5 text-[11px] font-bold text-white"
-              >
-                Ver todos los idiomas ({chapters.length})
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {hasActiveMihonFilters && (
+                  <button
+                    type="button"
+                    onClick={() => resetChapterPrefs(mangaKey)}
+                    className="min-h-[38px] rounded-lg bg-[#2D5BFF] px-3.5 py-1.5 text-[11px] font-bold text-white"
+                  >
+                    Mostrar todos ({chapters.length})
+                  </button>
+                )}
+                {langFilter !== 'ALL' && (
+                  <button
+                    type="button"
+                    onClick={() => setLangFilter('ALL')}
+                    className="min-h-[38px] rounded-lg border border-white/10 bg-[#1A2233] px-3.5 py-1.5 text-[11px] font-bold text-white"
+                  >
+                    Todos los idiomas ({chapters.length})
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="space-y-1.5">
-              {filteredChapters.map((ch, idx) => {
+              {filteredChapters.map((item, idx) => {
+                const ch = item.raw;
+                const model = item.model;
                 const mangaTitle = linkedManga?.title || initialQuery || query || 'Lectura';
-                const chapterNum = ch.number || idx + 1;
-                const isOfflineDownloaded =
-                  downloadSyncTick >= 0 &&
-                  chapterDownloader.isChapterDownloadedSync({
-                    mangaId: mangaKey,
-                    seriesId,
-                    mangaTitle,
-                    sourceId: ch.sourceId,
-                    chapterNumber: chapterNum,
-                    chapterId: ch.id,
-                    chapterUrl: ch.url,
-                  });
+                const chapterNum = model.chapterNumber;
+                const displayTitle = formatChapterDisplayName(
+                  model,
+                  chapterPrefs.showChapterNumberOnly,
+                );
+                const metaParts: string[] = [];
+                if (chapterPrefs.showScanlator && model.scanlator) {
+                  metaParts.push(model.scanlator);
+                }
+                if (chapterPrefs.showUploadDate && ch.date) {
+                  metaParts.push(ch.date);
+                }
+                if (model.read) {
+                  metaParts.push('Leído');
+                }
+
                 return (
                   <div
-                    key={`${ch.id || ch.number}-${ch.lang || ''}-${idx}`}
-                    className={`flex w-full items-center gap-1 rounded-xl border bg-[#0B0F1A] pr-1.5 transition hover:border-[#2D5BFF] ${
-                      isOfflineDownloaded ? 'border-[#00D68F]/25' : 'border-white/[0.06]'
-                    }`}
+                    key={`${ch.id || ch.url || ch.number}-${ch.lang || ''}-${idx}`}
+                    className={`flex w-full items-center gap-0.5 rounded-xl border bg-[#0B0F1A] pr-1 transition hover:border-[#2D5BFF] ${
+                      model.downloaded ? 'border-[#00D68F]/25' : 'border-white/[0.06]'
+                    } ${model.read ? 'opacity-65' : ''}`}
                   >
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        setChapterState(mangaKey, item.stateKey, { read: true });
+                        if (seriesId > 0) {
+                          onSyncReadProgress?.(seriesId, chapterNum);
+                        }
                         onOpenReader({
                           seriesId,
                           mangaKey,
@@ -1180,30 +1574,70 @@ export function SourcesWorkspace({
                           sourceName: ch.sourceName,
                           chapterUrl: ch.url,
                           baseUrl: ch.baseUrl,
-                        })
-                      }
-                      className="flex min-h-[48px] min-w-0 flex-1 items-center justify-between px-3.5 py-2.5 text-left"
+                        });
+                      }}
+                      className="flex min-h-[52px] min-w-0 flex-1 items-center justify-between gap-2 px-3 py-2 text-left"
                     >
-                      <div className="min-w-0 flex-1 pr-2">
+                      <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           {ch.lang && (
-                            <span className="shrink-0 rounded bg-[#1A2233] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#6EA8FF]">
+                            <span className="shrink-0 text-[10px] font-bold uppercase text-[#6EA8FF]">
                               {ch.lang}
                             </span>
                           )}
-                          {isOfflineDownloaded && (
-                            <span className="shrink-0 rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#00D68F]">
-                              Offline
-                            </span>
-                          )}
-                          <p className="truncate text-xs font-bold text-white sm:text-sm">{ch.title}</p>
+                          <p
+                            className={`truncate text-xs font-bold sm:text-sm ${
+                              model.read ? 'text-[#8A93A6]' : 'text-white'
+                            }`}
+                          >
+                            {displayTitle}
+                          </p>
                         </div>
-                        <p className="mt-0.5 truncate text-[11px] text-[#8A93A6]">
-                          {ch.group} · {ch.date}
-                        </p>
+                        {metaParts.length > 0 && (
+                          <p className="mt-0.5 truncate text-[11px] text-[#8A93A6]">
+                            {metaParts.join(' · ')}
+                          </p>
+                        )}
                       </div>
-                      <BookOpen className="h-4 w-4 shrink-0 text-[#6EA8FF]" />
+                      <BookOpen
+                        className={`h-4 w-4 shrink-0 ${
+                          model.read ? 'text-[#64748B]' : 'text-[#6EA8FF]'
+                        }`}
+                      />
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setChapterState(mangaKey, item.stateKey, { bookmark: !model.bookmark });
+                      }}
+                      aria-label={model.bookmark ? 'Quitar de favoritos' : 'Marcar capítulo favorito'}
+                      title={model.bookmark ? 'Quitar favorito' : 'Marcar como favorito'}
+                      className="inline-flex min-h-[44px] min-w-[40px] shrink-0 items-center justify-center rounded-lg text-[#8A93A6] transition hover:bg-[#1A2233] hover:text-[#FFB800]"
+                    >
+                      <Star
+                        className={`h-4 w-4 ${
+                          model.bookmark ? 'fill-[#FFB800] text-[#FFB800]' : ''
+                        }`}
+                      />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setChapterState(mangaKey, item.stateKey, { read: !model.read });
+                      }}
+                      aria-label={model.read ? 'Marcar como no leído' : 'Marcar como leído'}
+                      title={model.read ? 'Marcar como no leído' : 'Marcar como leído'}
+                      className={`inline-flex min-h-[44px] min-w-[40px] shrink-0 items-center justify-center rounded-lg transition hover:bg-[#1A2233] ${
+                        model.read ? 'text-[#00D68F]' : 'text-[#8A93A6] hover:text-white'
+                      }`}
+                    >
+                      <Check className="h-4 w-4" />
+                    </button>
+
                     <ChapterDownloadButton
                       mangaId={mangaKey}
                       seriesId={seriesId}
@@ -1222,6 +1656,25 @@ export function SourcesWorkspace({
               })}
             </div>
           )}
+        </div>
+      )}
+
+      <ChapterControlSheet
+        open={chapterControlOpen}
+        prefs={chapterPrefs}
+        selectedScanlator={effectiveScanlatorFilter}
+        scanlators={availableScanlators}
+        visibleCount={filteredChapters.length}
+        totalCount={chapters.length}
+        onUpdatePrefs={setChapterPrefs}
+        onSelectScanlator={(sc) => setMangaScanlatorFilter(mangaKey, sc)}
+        onReset={() => resetChapterPrefs(mangaKey)}
+        onClose={() => setChapterControlOpen(false)}
+      />
+
+      {localToast && (
+        <div className="fixed right-4 bottom-20 left-4 z-[70] mx-auto max-w-sm rounded-xl border border-[#2D5BFF]/40 bg-[#1A2233] px-4 py-2.5 text-center text-xs font-semibold text-white shadow-xl">
+          {localToast}
         </div>
       )}
     </div>

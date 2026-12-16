@@ -9,6 +9,7 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Tag,
@@ -22,6 +23,7 @@ import { getOriginFlag } from '../origin';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
 import { getMangaKey } from '../services/manga-sources';
 import { stripAddTag } from '../services/releases';
+import { DEFAULT_CHAPTER_FILTER_PREFS, useAppStore } from '../store/appStore';
 import type {
   AccountSettings,
   CatalogSourceItem,
@@ -78,6 +80,8 @@ export function SeriesDetailModal({
   onIncrementChapter,
   onOpenReader,
   onSelectRelated,
+  onSyncReadProgress,
+  onNotify,
 }: {
   seriesId: number;
   preview?: SeriesPreview | null;
@@ -107,6 +111,8 @@ export function SeriesDetailModal({
     baseUrl?: string;
   }) => void;
   onSelectRelated: (id: number) => void;
+  onSyncReadProgress?: (seriesId: number, chapter: number) => void;
+  onNotify?: (message: string) => void;
 }) {
   const [selectedTab, setSelectedTab] = useState<'info' | 'sources'>(
     skipDetails ? 'sources' : (initialTab ?? (directSourceManga ? 'sources' : 'info')),
@@ -114,6 +120,8 @@ export function SeriesDetailModal({
   const tab = skipDetails ? 'sources' : selectedTab;
   const setTab = setSelectedTab;
   const [sourcesChapterCount, setSourcesChapterCount] = useState<number | null>(null);
+  const [chapterControlSignal, setChapterControlSignal] = useState(0);
+  const chapterPrefs = useAppStore((s) => s.chapterPrefs) ?? DEFAULT_CHAPTER_FILTER_PREFS;
 
   const sensitivePolicy = useMemo(
     () => resolveEffectiveSensitivePolicy(user, settings),
@@ -255,6 +263,27 @@ export function SeriesDetailModal({
                 : effectiveTitle}
           </h2>
         </div>
+        {!isRestricted && !isPendingVerification && (
+          <button
+            type="button"
+            onClick={() => {
+              setTab('sources');
+              setChapterControlSignal((n) => n + 1);
+            }}
+            aria-label="Opciones de capítulos (filtrar, ordenar, apariencia)"
+            title="Opciones de capítulos (filtrar, ordenar, apariencia)"
+            className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg p-1.5 transition hover:bg-[#1A2233] ${
+              chapterPrefs.hideRead ||
+              chapterPrefs.hideDownloaded ||
+              chapterPrefs.hideReadAndDownloaded ||
+              chapterPrefs.onlyBookmarked
+                ? 'text-[#6EA8FF]'
+                : 'text-[#8A93A6] hover:text-white'
+            }`}
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+          </button>
+        )}
         {!isRestricted && !directSourceManga && !skipDetails && !isPendingVerification && (
           <button
             type="button"
@@ -827,6 +856,9 @@ export function SeriesDetailModal({
               onOpenSourcesManager={onOpenSourcesManager}
               onOpenReader={onOpenReader}
               onChaptersCountChange={setSourcesChapterCount}
+              onSyncReadProgress={onSyncReadProgress}
+              onNotify={onNotify}
+              openChapterControlSignal={chapterControlSignal}
             />
           </div>
         )}

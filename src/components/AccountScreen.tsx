@@ -70,6 +70,7 @@ export function AccountScreen({
   onTogglePin,
   onOpenReader,
   onBackupRestored,
+  onNotify,
 }: {
   user: UserProfile;
   settings: AccountSettings;
@@ -97,6 +98,7 @@ export function AccountScreen({
     baseUrl?: string;
   }) => void;
   onBackupRestored?: () => void;
+  onNotify?: (message: string) => void;
 }) {
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
@@ -395,6 +397,7 @@ export function AccountScreen({
             onTogglePin={onTogglePin}
             onOpenSourcesManager={onOpenSourcesManager}
             onOpenReader={onOpenReader}
+            onNotify={onNotify}
           />
         </div>
       </div>

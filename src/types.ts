@@ -352,11 +352,47 @@ export interface ChapterInfo {
   title: string;
   url?: string;
   date: string;
+  dateUpload?: number;
   group: string;
+  scanlator?: string;
   lang?: string;
   sourceId: string;
   sourceName?: string;
   baseUrl?: string;
+}
+
+export interface Chapter {
+  url: string;
+  name: string;
+  chapterNumber: number;
+  dateUpload: number;
+  read: boolean;
+  downloaded: boolean;
+  bookmark: boolean;
+  scanlator?: string;
+}
+
+export type ChapterSortBy = 'number' | 'date' | 'alpha' | 'source';
+export type ChapterSortDirection = 'asc' | 'desc';
+
+export interface ChapterFilterPrefs {
+  hideRead: boolean;
+  hideDownloaded: boolean;
+  hideReadAndDownloaded: boolean;
+  onlyBookmarked: boolean;
+  scanlatorFilter: string | null;
+  sortBy: ChapterSortBy;
+  sortDir: ChapterSortDirection;
+  showChapterNumberOnly: boolean;
+  showUploadDate: boolean;
+  showScanlator: boolean;
+}
+
+export interface PersistedChapterState {
+  read?: boolean;
+  downloaded?: boolean;
+  bookmark?: boolean;
+  updatedAt: number;
 }
 
 export interface ReaderPagesResult {

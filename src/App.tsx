@@ -692,6 +692,20 @@ export function App() {
     showToast(`Capítulo ${chapter} marcado como leído (+25 XP)`);
   }
 
+  function handleSyncReadProgressOnOpen(seriesId: number, chapter: number) {
+    if (!seriesId || chapter <= 0) return;
+    const existing = myList.find((m) => m.seriesId === seriesId);
+    if (!existing || existing.readChapters >= chapter) return;
+    const updated = myList.map((m) =>
+      m.seriesId === seriesId
+        ? { ...m, readChapters: Math.max(m.readChapters, chapter), updatedAt: Date.now() }
+        : m,
+    );
+    setMyList(updated);
+    saveLocalMyList(updated);
+    updateEntryRemote(seriesId, existing.listId, Math.max(existing.readChapters, chapter), existing.statusInMyList);
+  }
+
   function handleStartCombat(item: MyListItem) {
     const next: RpgState = {
       ...rpg,
@@ -1123,6 +1137,7 @@ export function App() {
           onTogglePin={handleTogglePinSource}
           onOpenReader={(payload) => setReaderState(payload)}
           onBackupRestored={handleBackupRestored}
+          onNotify={showToast}
         />
       </div>
 
@@ -1171,6 +1186,8 @@ export function App() {
           onAddToList={handleAddFromDetail}
           onIncrementChapter={handleIncrementChapter}
           onOpenReader={(payload) => setReaderState(payload)}
+          onSyncReadProgress={handleSyncReadProgressOnOpen}
+          onNotify={showToast}
           onSelectRelated={(id) => {
             setDetailState({
               clickedReleasePreview: null,

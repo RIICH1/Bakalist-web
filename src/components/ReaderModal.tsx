@@ -26,6 +26,7 @@ import {
   chapterDownloader,
   type LocalPageAsset,
 } from '../services/chapter-downloader';
+import { getChapterStateKey, useAppStore } from '../store/appStore';
 import type { SourceCustomHeaders } from '../types';
 
 export function ReaderModal({
@@ -341,6 +342,16 @@ export function ReaderModal({
           <button
             type="button"
             onClick={() => {
+              if (mangaKey) {
+                const stateKey = getChapterStateKey({
+                  url: chapterUrl,
+                  id: chapterId,
+                  sourceId,
+                  number: chapter,
+                  title,
+                });
+                useAppStore.getState().setChapterState(mangaKey, stateKey, { read: true });
+              }
               onMarkRead(seriesId, chapter);
               setMarked(true);
             }}
