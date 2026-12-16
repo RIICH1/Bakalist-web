@@ -93,6 +93,13 @@ if (fs.existsSync(rootGradlePath)) {
     );
   }
 
+  if (/com\.android\.tools\.build:gradle:[^\n]+/.test(rootGradle)) {
+    rootGradle = rootGradle.replace(
+      /(['"])com\.android\.tools\.build:gradle:[^'"]+\1/,
+      "'com.android.tools.build:gradle:8.9.1'",
+    );
+  }
+
   if (!rootGradle.includes('kotlin-gradle-plugin') && !rootGradle.includes('org.jetbrains.kotlin.android')) {
     if (/com\.android\.tools\.build:gradle:[^\n]+/.test(rootGradle)) {
       rootGradle = rootGradle.replace(
@@ -136,13 +143,18 @@ if (fs.existsSync(rootGradlePath)) {
   }
 
   fs.writeFileSync(rootGradlePath, rootGradle, 'utf8');
-  console.log('Configured root android/build.gradle with Kotlin 2.4.10, serialization plugin, and JitPack.');
+  console.log('Configured root android/build.gradle with AGP 8.9.1, Kotlin 2.4.10, serialization plugin, and JitPack.');
 }
 
-// 1b. Update android/variables.gradle (minSdkVersion >= 26, androidxWebkitVersion = 1.18.0)
+// 1b. Update android/variables.gradle (compileSdkVersion = 36 for okhttp-android 5.4.0, minSdkVersion >= 26, androidxWebkitVersion = 1.18.0)
 const variablesGradlePath = path.join(androidDir, 'variables.gradle');
 if (fs.existsSync(variablesGradlePath)) {
   let varsGradle = fs.readFileSync(variablesGradlePath, 'utf8');
+  if (/compileSdkVersion\s*=\s*\d+/.test(varsGradle)) {
+    varsGradle = varsGradle.replace(/compileSdkVersion\s*=\s*\d+/, 'compileSdkVersion = 36');
+  } else {
+    varsGradle = varsGradle.replace(/ext\s*\{/, 'ext {\n    compileSdkVersion = 36');
+  }
   if (/minSdkVersion\s*=\s*\d+/.test(varsGradle)) {
     varsGradle = varsGradle.replace(/minSdkVersion\s*=\s*\d+/, 'minSdkVersion = 26');
   } else {
@@ -154,7 +166,7 @@ if (fs.existsSync(variablesGradlePath)) {
     varsGradle = varsGradle.replace(/ext\s*\{/, "ext {\n    androidxWebkitVersion = '1.18.0'");
   }
   fs.writeFileSync(variablesGradlePath, varsGradle, 'utf8');
-  console.log('Configured android/variables.gradle (minSdkVersion=26, androidxWebkitVersion=1.18.0).');
+  console.log('Configured android/variables.gradle (compileSdkVersion=36, minSdkVersion=26, androidxWebkitVersion=1.18.0).');
 }
 
 // 1b-2. Ensure Gradle daemon has enough heap memory for Kotlin 2.4 + vendored modules + R8
@@ -1570,6 +1582,14 @@ for (const gradleName of ['build.gradle', 'build.gradle.kts']) {
             }`,
       );
     }
+  }
+
+  // Enforce compileSdk 36 (via rootProject.ext.compileSdkVersion) if hardcoded to an older numeric value
+  if (/compileSdk(?:Version)?\s*=?\s*\d+/.test(gradle)) {
+    const compileSdkLine = isKts
+      ? 'compileSdk = 36'
+      : 'compileSdk rootProject.ext.compileSdkVersion';
+    gradle = gradle.replace(/compileSdk(?:Version)?\s*=?\s*\d+/g, compileSdkLine);
   }
 
   // Enforce constant namespace & applicationId
