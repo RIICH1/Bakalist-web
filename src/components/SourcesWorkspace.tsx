@@ -51,7 +51,12 @@ import type {
 } from '../types';
 import { ExtensionIcon, MangaCover } from './Common';
 import { ChapterDownloadButton } from './ChapterDownloadButton';
+import { SearchDiagnostics } from './SearchDiagnostics';
 import { SourceCard, type SourceCardStatus } from './SourceCard';
+import {
+  clearSearchDiagnosticLogs,
+  useSearchDiagnosticLogs,
+} from '../services/search-diagnostics';
 
 export type WorkspaceLangFilter = 'ALL' | 'es' | 'en' | 'ja';
 type SourceResultFilterTab = 'ALL' | 'WITH_RESULTS' | 'ERRORS' | 'PINNED';
@@ -215,6 +220,7 @@ export function SourcesWorkspace({
   const initialChapterBootedRef = useRef(false);
   const bridgeState = useBakalistBridgeState();
   const reliabilityMap = useSourceReliability();
+  const diagnosticLogs = useSearchDiagnosticLogs();
   const [downloadSyncTick, setDownloadSyncTick] = useState(0);
 
   useEffect(() => {
@@ -350,7 +356,7 @@ export function SourcesWorkspace({
         const res = await fetchSourceChapters({
           seriesId,
           seriesTitle: searchTitle,
-          alternativeTitles: alternativeTitles.slice(0, 4),
+          alternativeTitles: alternativeTitles.slice(0, 8),
           sourceId: srcId,
           baseUrl: srcMeta.baseUrl || overrideManga?.baseUrl,
           mangaUrl: overrideManga?.url,
@@ -471,7 +477,7 @@ export function SourcesWorkspace({
         mangaTitle: initialQuery.trim() || clean,
         source: src,
         query: clean,
-        alternativeTitles: alternativeTitles.slice(0, 4),
+        alternativeTitles: alternativeTitles.slice(0, 8),
         customHeaders: settings.sourceHeaders?.[src.id],
       });
     } finally {
@@ -746,77 +752,84 @@ export function SourcesWorkspace({
           </div>
         </div>
 
-        {/* Alternative titles chips (up to 4) */}
+        {/* Alternative titles chips (up to 8) */}
         {(resolvingAlts || alternativeTitles.length > 0 || Boolean(query.trim())) && (
-          <div className="space-y-1.5 rounded-xl border border-white/[0.06] bg-[#0B0F1A]/70 p-2.5">
+          <div className="space-y-2 rounded-xl border border-white/[0.06] bg-[#0B0F1A]/70 p-2.5">
             <div className="flex flex-wrap items-center justify-between gap-1">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8A93A6]">
                 {resolvingAlts
                   ? 'Resolviendo variantes de título en MangaUpdates...'
-                  : 'Títulos alternativos (toca uno para buscar o edita hasta 4):'}
+                  : `Títulos alternativos (${alternativeTitles.length}/8 · se prueban en cada fuente):`}
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {alternativeTitles.map((alt) => (
-                <div
-                  key={alt}
-                  className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#1A2233] px-2 py-1 text-[11px]"
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQuery(alt);
-                      runSearch(undefined, alt, [
-                        query.trim(),
-                        ...alternativeTitles.filter((x) => x !== alt),
-                      ].filter(Boolean).slice(0, 4));
-                    }}
-                    className="max-w-[200px] truncate font-medium text-[#B8C0D2] hover:text-white"
-                    title={`Buscar usando "${alt}"`}
+            {alternativeTitles.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {alternativeTitles.map((alt) => (
+                  <div
+                    key={alt}
+                    className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#1A2233] px-2 py-1 text-[11px]"
                   >
-                    {alt}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAlternativeTitles((prev) => prev.filter((item) => item !== alt))
-                    }
-                    className="text-[#8A93A6] hover:text-white"
-                    title="Quitar variante"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
-
-              {alternativeTitles.length < 8 && (
-                <div className="inline-flex items-center gap-1">
-                  <input
-                    type="text"
-                    value={customAltInput}
-                    onChange={(e) => setCustomAltInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddCustomAlt();
-                      }
-                    }}
-                    placeholder="+ añadir romaji / EN / ES"
-                    className="w-36 rounded-lg border border-white/10 bg-[#0B0F1A] px-2 py-1 text-[10px] text-white placeholder:text-[#5F6B80] focus:border-[#2D5BFF] focus:outline-none"
-                  />
-                  {customAltInput.trim() && (
                     <button
                       type="button"
-                      onClick={handleAddCustomAlt}
-                      className="rounded-lg bg-[#2D5BFF]/30 p-1 text-[#6EA8FF] hover:text-white"
-                      title="Añadir variante"
+                      onClick={() => {
+                        setQuery(alt);
+                        runSearch(
+                          undefined,
+                          alt,
+                          [
+                            query.trim(),
+                            ...alternativeTitles.filter((x) => x !== alt),
+                          ]
+                            .filter(Boolean)
+                            .slice(0, 8),
+                        );
+                      }}
+                      className="max-w-[200px] truncate font-medium text-[#B8C0D2] hover:text-white"
+                      title={`Buscar usando "${alt}"`}
                     >
-                      <Plus className="h-3 w-3" />
+                      {alt}
                     </button>
-                  )}
-                </div>
-              )}
-            </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAlternativeTitles((prev) => prev.filter((item) => item !== alt))
+                      }
+                      className="text-[#8A93A6] hover:text-white"
+                      title="Quitar variante"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {alternativeTitles.length < 8 && (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={customAltInput}
+                  onChange={(e) => setCustomAltInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCustomAlt();
+                    }
+                  }}
+                  placeholder="Añadir título (romaji, inglés, español...)"
+                  className="min-h-[34px] min-w-0 flex-1 rounded-lg border border-white/10 bg-[#0B0F1A] px-2.5 py-1 text-[11px] text-white placeholder:text-[#5F6B80] focus:border-[#2D5BFF] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomAlt}
+                  disabled={!customAltInput.trim()}
+                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg bg-[#2D5BFF]/25 px-2.5 py-1 text-[11px] font-semibold text-[#6EA8FF] transition hover:bg-[#2D5BFF] hover:text-white disabled:opacity-40"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Añadir
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -824,13 +837,20 @@ export function SourcesWorkspace({
       {/* Compact top progress / status bar */}
       {hasSearchActivity ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#2D5BFF]/25 bg-[#1A2233] px-3 py-2 text-xs">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
             {searching ? (
               <>
-                <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-[#6EA8FF]" />
-                <span className="truncate font-semibold tabular-nums text-white">
-                  Consultadas {completedCount}/{searchTotalCount} fuentes · {totalFoundResults} resultados
-                </span>
+                <RefreshCw className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-[#6EA8FF]" />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-semibold tabular-nums text-white">
+                    Fuentes: {completedCount}/{searchTotalCount} · {totalFoundResults} resultados
+                  </p>
+                  {bgJob?.progress.currentAttempt && (
+                    <p className="truncate text-[11px] text-[#8A93A6]">
+                      Probando "{bgJob.progress.currentAttempt.title}" en {bgJob.progress.currentAttempt.sourceName}
+                    </p>
+                  )}
+                </div>
               </>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
@@ -886,6 +906,9 @@ export function SourcesWorkspace({
           )}
         </div>
       )}
+
+      {/* Real-time diagnostics console (visible on mobile without adb logcat) */}
+      <SearchDiagnostics logs={diagnosticLogs} onClear={clearSearchDiagnosticLogs} />
 
       {/* COMPACT SOURCES LIST (IDLE + LIVE SEARCH RESULTS) */}
       {showSearchResults && (

@@ -2695,13 +2695,13 @@ export async function globalSearchInstalledSources(params: {
   }
 
   const ordered = [...params.sources].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
-  const chunkSize = Math.min(20, Math.max(1, params.concurrency ?? 20));
+  const chunkSize = Math.min(6, Math.max(1, params.concurrency ?? 6));
   const perSourceTimeoutMs =
     typeof params.timeoutMs === 'number' && params.timeoutMs >= 1000
       ? params.timeoutMs
       : resolveFlareSolverrEndpoint()
         ? 45000
-        : 15000;
+        : 25000;
   const groups: GlobalSourceSearchGroup[] = [];
 
   for (let i = 0; i < ordered.length; i += chunkSize) {

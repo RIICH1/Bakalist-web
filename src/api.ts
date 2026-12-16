@@ -1142,6 +1142,7 @@ export async function searchInSource(params: {
   mangaId?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
+  onTitleAttempt?: (title: string) => void;
 }): Promise<{
   sourceId: string;
   sourceName: string;
@@ -1155,11 +1156,11 @@ export async function searchInSource(params: {
   error?: string;
   runtime?: 'native' | 'js' | 'server';
 }> {
-  const { signal, pkg, apkPath, sourceClassName, nativeSourceId, timeoutMs, ...serverPayload } = params;
+  const { signal, pkg, apkPath, sourceClassName, nativeSourceId, timeoutMs, onTitleAttempt, ...serverPayload } = params;
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
   }
-  const effectiveTimeoutMs = Math.max(1000, timeoutMs ?? 15000);
+  const effectiveTimeoutMs = Math.max(1000, timeoutMs ?? 25_000);
   if (isCapacitorNative()) {
     const installedMatch = loadInstalledSources().find((s) => s.id === params.sourceId);
     const directRes = await searchSourceDirect({
@@ -1170,6 +1171,7 @@ export async function searchInSource(params: {
       nativeSourceId: nativeSourceId ?? installedMatch?.nativeSourceId,
       timeoutMs: effectiveTimeoutMs,
       signal,
+      onTitleAttempt,
     });
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');

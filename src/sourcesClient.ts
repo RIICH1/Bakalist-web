@@ -2140,6 +2140,9 @@ async function withHardTimeout<T>(promise: Promise<T>, ms: number, onTimeout: ()
   }
 }
 
+export const NATIVE_SEARCH_TIMEOUT_MS = 20_000;
+export const JS_SEARCH_TIMEOUT_MS = 25_000;
+
 export async function searchSourceDirect(params: {
   sourceId: string;
   pkg?: string;
@@ -2155,6 +2158,7 @@ export async function searchSourceDirect(params: {
   signal?: AbortSignal;
   mangaId?: string;
   timeoutMs?: number;
+  onTitleAttempt?: (title: string) => void;
 }): Promise<{
   sourceId: string;
   sourceName: string;
@@ -2216,7 +2220,7 @@ export async function searchSourceDirect(params: {
   };
 
   const searchStartedAt = Date.now();
-  const effectiveTimeoutMs = Math.max(1000, params.timeoutMs ?? 15000);
+  const effectiveTimeoutMs = Math.max(1000, params.timeoutMs ?? JS_SEARCH_TIMEOUT_MS);
   const deadlineAt = searchStartedAt + effectiveTimeoutMs;
   const timeoutController = new AbortController();
   const forwardAbort = () => timeoutController.abort();
@@ -2247,10 +2251,15 @@ export async function searchSourceDirect(params: {
         });
         const nativeBase = loaded.source.baseUrl || ctx.baseUrl;
         const testedNative: string[] = [];
-        for (const candidateQ of orderedBatch.slice(0, 2)) {
+        const nativeDeadlineAt = searchStartedAt + Math.min(NATIVE_SEARCH_TIMEOUT_MS, effectiveTimeoutMs);
+        for (const candidateQ of orderedBatch.slice(0, 6)) {
           if (effectiveSignal.aborted) {
             throw new DOMException('Aborted', 'AbortError');
           }
+          if (testedNative.length > 0 && Date.now() + 2500 >= nativeDeadlineAt) {
+            break;
+          }
+          params.onTitleAttempt?.(candidateQ);
           testedNative.push(candidateQ);
           const pageRes = await searchInNativeExtension(
             loaded.source.sourceId,
@@ -2340,7 +2349,8 @@ export async function searchSourceDirect(params: {
       });
 
       if (bridgeSource) {
-        const nativeBudgetMs = Math.min(8500, Math.max(4000, Math.floor(effectiveTimeoutMs * 0.58)));
+        const nativeBudgetMs = Math.min(NATIVE_SEARCH_TIMEOUT_MS, Math.max(8000, effectiveTimeoutMs));
+        const nativeDeadlineAt = Date.now() + nativeBudgetMs;
         const nativeTimeoutSentinel = Symbol('native_timeout');
         console.log('[Extension] Search method: NATIVE (BakalistBridge)', {
           sourceId: ctx.sourceId,
@@ -2353,11 +2363,16 @@ export async function searchSourceDirect(params: {
         const testedNative: string[] = [];
 
         const runNativeAttempt = async (): Promise<SearchOut | typeof nativeTimeoutSentinel> => {
-          const perNativeCallMs = Math.min(7500, nativeBudgetMs);
-          for (const candidateQ of orderedBatch.slice(0, 2)) {
+          for (const candidateQ of orderedBatch.slice(0, 6)) {
             if (effectiveSignal.aborted) {
               throw new DOMException('Aborted', 'AbortError');
             }
+            const remainingNativeMs = nativeDeadlineAt - Date.now();
+            if (testedNative.length > 0 && remainingNativeMs < 2500) {
+              break;
+            }
+            const perNativeCallMs = Math.min(12_000, Math.max(4_000, remainingNativeMs));
+            params.onTitleAttempt?.(candidateQ);
             testedNative.push(candidateQ);
             const pageRes = await searchBridgeSource({
               sourceId: bridgeSource.id || bridgeSource.sourceId,
@@ -2466,6 +2481,7 @@ export async function searchSourceDirect(params: {
         break;
       }
       const candidateQ = orderedBatch[i];
+      params.onTitleAttempt?.(candidateQ);
       testedQueries.push(candidateQ);
       const maxVars =
         i === 0 ? (ctx.adapterId === 'mangasin' ? 2 : 4) : ctx.adapterId === 'zonatmo' ? 2 : 1;
@@ -2476,7 +2492,7 @@ export async function searchSourceDirect(params: {
         effectiveSignal,
         params.mangaId,
         orderedBatch,
-        Math.min(7000, Math.max(2500, remainingMs)),
+        Math.min(12_000, Math.max(3_000, remainingMs)),
       );
       if (outcome.status === 'ok' && outcome.results.length > 0) {
         console.log(
@@ -2608,8 +2624,8 @@ export async function globalSearchSourcesDirect(params: {
 
   const activeSources = ordered.filter((src) => !isSourceAutoDisabled(src.id));
   const disabledSources = ordered.filter((src) => isSourceAutoDisabled(src.id));
-  const chunkSize = Math.min(20, Math.max(1, params.concurrency ?? 20));
-  const timeoutMs = Math.max(1000, params.timeoutMs ?? 15000);
+  const chunkSize = Math.min(6, Math.max(1, params.concurrency ?? 6));
+  const timeoutMs = Math.max(1000, params.timeoutMs ?? JS_SEARCH_TIMEOUT_MS);
   const groupsById: Record<string, GlobalSourceSearchGroup> = {};
 
   for (const disabledSrc of disabledSources) {

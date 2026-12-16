@@ -20,7 +20,7 @@ import java.util.concurrent.Executors
 class BakalistBridgePlugin : Plugin() {
 
     private var extensionManager: ExtensionManager? = null
-    private val executor: ExecutorService = Executors.newCachedThreadPool()
+    private val executor: ExecutorService = Executors.newFixedThreadPool(8)
 
     override fun load() {
         super.load()
@@ -161,7 +161,7 @@ class BakalistBridgePlugin : Plugin() {
         val packageName = call.getString("packageName", "")?.trim().orEmpty()
         val query = call.getString("query", "")?.trim().orEmpty()
         val page = call.getInt("page", 1) ?: 1
-        val timeoutMs = call.getInt("timeoutMs", 10_000)?.toLong() ?: 10_000L
+        val timeoutMs = call.getInt("timeoutMs", 20_000)?.toLong() ?: 20_000L
 
         if (sourceId.isEmpty() && packageName.isEmpty()) {
             call.reject("Missing sourceId or packageName")

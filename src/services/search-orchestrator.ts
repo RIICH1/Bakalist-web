@@ -13,9 +13,9 @@ import {
   recordSourceSuccess,
 } from './source-reliability';
 
-export const DEFAULT_SEARCH_CONCURRENCY = 20;
-export const MAX_SEARCH_CONCURRENCY = 20;
-export const DEFAULT_SOURCE_TIMEOUT_MS = 15_000;
+export const DEFAULT_SEARCH_CONCURRENCY = 6;
+export const MAX_SEARCH_CONCURRENCY = 6;
+export const DEFAULT_SOURCE_TIMEOUT_MS = 25_000;
 
 export type SourceSearchExecutor = typeof searchInSource;
 
@@ -39,6 +39,7 @@ export interface SearchMangaWithFallbackParams {
   nativeMatchedIds?: Set<string>;
   searchFn?: SourceSearchExecutor;
   onSourceStart?: (source: CatalogSourceItem) => void;
+  onAttempt?: (attempt: { sourceId: string; sourceName: string; title: string }) => void;
   onPartialResult?: (event: PartialSourceSearchEvent) => void;
 }
 
@@ -118,7 +119,7 @@ export function chunkArray<T>(items: T[], chunkSize: number): T[][] {
 }
 
 /**
- * Queries multiple manga sources in parallel chunks of 8–10 with a 15s hard timeout
+ * Queries multiple manga sources conservatively in parallel (up to 6 workers) with a 25s timeout
  * per source, reliability-based ordering, automatic skipping of broken sources (>=3 failures),
  * and real-time partial result streaming.
  */
@@ -229,6 +230,9 @@ export async function searchMangaWithFallback(
           mangaId: params.mangaId,
           timeoutMs,
           signal: perSourceController.signal,
+          onTitleAttempt: (title) => {
+            params.onAttempt?.({ sourceId: src.id, sourceName: src.name, title });
+          },
         });
 
         const { value: res, timedOut } = await runWithSourceTimeout(

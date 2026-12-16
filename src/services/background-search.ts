@@ -25,6 +25,7 @@ import {
   recordSourceFailure,
   recordSourceSuccess,
 } from './source-reliability';
+import { addSearchDiagnosticLog } from './search-diagnostics';
 
 export type SearchStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
 
@@ -33,6 +34,10 @@ export interface SearchProgress {
   completed: number;
   failed: number;
   currentSource?: string;
+  currentAttempt?: {
+    sourceName: string;
+    title: string;
+  };
 }
 
 export interface SearchJob {
@@ -278,12 +283,15 @@ export class BackgroundSearchService {
     if (isBakalistBridgeAvailable()) {
       try {
         const bridgeSummary = await loadBakalistBridgeExtensions(false);
-        console.log(
-          `[SourcesSearch] Bridge nativo listo: ${bridgeSummary.loadedCount} extensiones, ${bridgeSummary.sources.length} fuentes`,
-        );
-      } catch {
-        // Fallback safely to JS scrapers if bridge initialization fails
+        const msg = `Bridge nativo listo: ${bridgeSummary.loadedCount} extensiones, ${bridgeSummary.sources.length} fuentes`;
+        console.log(`[SourcesSearch] ${msg}`);
+        addSearchDiagnosticLog('info', msg);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Error inicializando bridge nativo';
+        addSearchDiagnosticLog('warn', `Bridge nativo no disponible (${msg}), usando JS scraper`);
       }
+    } else {
+      addSearchDiagnosticLog('info', 'Bridge nativo no detectado en este host; usando JS scraper');
     }
 
     const bridgeState = getBakalistBridgeState();
@@ -527,6 +535,17 @@ export class BackgroundSearchService {
       const { activeAlts, nativeMatchedIds } = await this.prepareBridgeAndAlts(job, params);
       if (controller.signal.aborted) return;
 
+      const activeCount = targetSources.filter((s) => !isSourceAutoDisabled(s.id)).length;
+      const totalTitleCount = activeAlts.length + 1;
+      addSearchDiagnosticLog(
+        'info',
+        `Iniciando búsqueda: "${job.query}" | Títulos alternativos (${activeAlts.length}): ${activeAlts.length > 0 ? activeAlts.join(' | ') : '(ninguno)'}`,
+      );
+      addSearchDiagnosticLog(
+        'info',
+        `Fuentes totales: ${activeCount} activas (${job.skippedDisabledCount ?? 0} desactivadas) | Requests potenciales máx: ${activeCount * totalTitleCount} (concurrencia=${DEFAULT_SEARCH_CONCURRENCY}, timeouts=20s nativo / 25s JS)`,
+      );
+
       const orchestratorResult = await searchMangaWithFallback({
         mangaId: job.mangaId,
         query: job.query,
@@ -546,6 +565,18 @@ export class BackgroundSearchService {
             currentSource: src.name,
           };
         },
+        onAttempt: (attempt) => {
+          if (controller.signal.aborted) return;
+          job.progress = {
+            ...job.progress,
+            currentSource: attempt.sourceName,
+            currentAttempt: {
+              sourceName: attempt.sourceName,
+              title: attempt.title,
+            },
+          };
+          this.notify();
+        },
         onPartialResult: ({ group, completed, total, failed }) => {
           if (controller.signal.aborted) return;
           job.groupsById = {
@@ -563,6 +594,25 @@ export class BackgroundSearchService {
             failed: failed + (job.skippedDisabledCount ?? 0),
           };
           job.totalResults = computeTotalResults(job.groupsById);
+
+          if (group.results.length > 0) {
+            addSearchDiagnosticLog(
+              'info',
+              `${group.sourceName} [${group.runtime ?? 'js'}]: ${group.results.length} resultados con "${group.matchedQuery ?? job.query}" (${group.durationMs}ms)`,
+            );
+          } else if (isSearchGroupFailureStatus(group.status)) {
+            addSearchDiagnosticLog(
+              group.status === 'error' ? 'error' : 'warn',
+              `${group.sourceName} [${group.runtime ?? 'js'}]: ${group.status} — ${group.error || 'sin detalle'} (${group.durationMs}ms)`,
+            );
+          }
+          if (completed > 0 && completed % 15 === 0 && completed < total) {
+            addSearchDiagnosticLog(
+              'info',
+              `Progreso: ${completed}/${total} fuentes procesadas (${failed} fallidas)`,
+            );
+          }
+
           this.notify();
         },
       });
@@ -579,8 +629,13 @@ export class BackgroundSearchService {
           completed: orchestratorResult.completed,
           failed: orchestratorResult.failed + orchestratorResult.skippedDisabledIds.length,
           currentSource: undefined,
+          currentAttempt: undefined,
         };
         job.totalResults = computeTotalResults(job.groupsById);
+        addSearchDiagnosticLog(
+          'info',
+          `Búsqueda completada "${job.query}": ${orchestratorResult.totalResults} resultados en ${orchestratorResult.completed}/${orchestratorResult.total} fuentes (${Math.round(orchestratorResult.durationMs / 1000)}s, ${orchestratorResult.failed} errores)`,
+        );
         searchCache.setCachedSearch({
           mangaId: job.mangaId,
           query: job.query,
@@ -600,18 +655,23 @@ export class BackgroundSearchService {
         job.progress = {
           ...job.progress,
           currentSource: undefined,
+          currentAttempt: undefined,
         };
         this.scheduleCleanup(job.id);
         this.notify();
         return;
       }
+      const errMsg = err instanceof Error ? err.message : 'Error en la búsqueda';
+      const stack = err instanceof Error && err.stack ? ` | ${err.stack.split('\n').slice(0, 3).join(' <- ')}` : '';
+      addSearchDiagnosticLog('error', `CRASH en búsqueda "${job.query}": ${errMsg}${stack}`);
       job.status = 'failed';
-      job.error = err instanceof Error ? err.message : 'Error en la búsqueda';
+      job.error = errMsg;
       job.completedAt = Date.now();
       job.loadingIds = {};
       job.progress = {
         ...job.progress,
         currentSource: undefined,
+        currentAttempt: undefined,
       };
       this.scheduleCleanup(job.id);
       this.notify();
@@ -634,7 +694,7 @@ export class BackgroundSearchService {
         mangaId: params.mangaId,
         mangaTitle: params.mangaTitle?.trim() || clean,
         query: clean,
-        alternativeTitles: (params.alternativeTitles ?? []).slice(0, 4),
+        alternativeTitles: (params.alternativeTitles ?? []).slice(0, 8),
         scopedSourceIds: [params.source.id],
         status: 'completed',
         progress: { total: 1, completed: 0, failed: 0 },
@@ -655,6 +715,7 @@ export class BackgroundSearchService {
     const started = Date.now();
     const retryController = new AbortController();
     const timeoutTimer = setTimeout(() => retryController.abort(), DEFAULT_SOURCE_TIMEOUT_MS);
+    addSearchDiagnosticLog('info', `Reintentando "${clean}" en ${params.source.name}`);
 
     try {
       const res = await searchFn({
@@ -667,11 +728,19 @@ export class BackgroundSearchService {
         lang: params.source.lang,
         baseUrl: params.source.baseUrl,
         query: clean,
-        alternativeTitles: (params.alternativeTitles ?? job.alternativeTitles).slice(0, 4),
+        alternativeTitles: (params.alternativeTitles ?? job.alternativeTitles).slice(0, 8),
         customHeaders: params.customHeaders,
         mangaId: params.mangaId,
         timeoutMs: DEFAULT_SOURCE_TIMEOUT_MS,
         signal: retryController.signal,
+        onTitleAttempt: (title) => {
+          job.progress = {
+            ...job.progress,
+            currentSource: params.source.name,
+            currentAttempt: { sourceName: params.source.name, title },
+          };
+          this.notify();
+        },
       });
 
       const status: GlobalSourceSearchStatus =
@@ -692,8 +761,16 @@ export class BackgroundSearchService {
 
       if (isSearchGroupFailureStatus(status)) {
         recordSourceFailure(params.source.id, res.error, durationMs);
+        addSearchDiagnosticLog(
+          'warn',
+          `Reintento ${params.source.name} [${resolvedRuntime}]: ${status} — ${res.error || 'sin detalle'} (${durationMs}ms)`,
+        );
       } else {
         recordSourceSuccess(params.source.id, res.results.length, durationMs);
+        addSearchDiagnosticLog(
+          'info',
+          `Reintento ${params.source.name} [${resolvedRuntime}]: ${res.results.length} resultados (${durationMs}ms)`,
+        );
       }
 
       const group: GlobalSourceSearchGroup = {
@@ -740,6 +817,7 @@ export class BackgroundSearchService {
       const durationMs = Date.now() - started;
       const errMsg = err instanceof Error ? err.message : 'Error al consultar la fuente';
       recordSourceFailure(params.source.id, errMsg, durationMs);
+      addSearchDiagnosticLog('error', `CRASH en reintento ${params.source.name}: ${errMsg}`);
 
       const group: GlobalSourceSearchGroup = {
         sourceId: params.source.id,
@@ -787,8 +865,9 @@ export class BackgroundSearchService {
         }
         job.refreshingInBackground = false;
         job.loadingIds = {};
-        job.progress = { ...job.progress, currentSource: undefined };
+        job.progress = { ...job.progress, currentSource: undefined, currentAttempt: undefined };
         this.scheduleCleanup(job.id);
+        addSearchDiagnosticLog('warn', `Búsqueda cancelada para "${job.query}"`);
         cancelled = true;
       }
     }
