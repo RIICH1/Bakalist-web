@@ -26,6 +26,7 @@ kotlin {
         jvmTarget.set(JvmTarget.JVM_21)
         freeCompilerArgs.addAll(
             '-Xcontext-parameters',
+            '-Xreturn-value-checker=check',
             '-opt-in=kotlinx.coroutines.ExperimentalCoroutinesApi',
             '-opt-in=kotlinx.serialization.ExperimentalSerializationApi',
             '-opt-in=kotlin.time.ExperimentalTime',
