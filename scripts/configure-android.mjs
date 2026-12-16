@@ -1628,6 +1628,22 @@ for (const gradleName of ['build.gradle', 'build.gradle.kts']) {
     gradle = gradle.replace(/(defaultConfig\s*\{)/, `$1\n        ${mdxLine}`);
   }
 
+  // Exclude duplicate OSGi/license META-INF entries (e.g. okhttp variants + jspecify) without stripping META-INF/services
+  if (!gradle.includes('packaging {') && !gradle.includes('packagingOptions {')) {
+    const packagingBlock = `    packaging {
+        resources {
+            excludes.add("/META-INF/versions/*/OSGI-INF/MANIFEST.MF")
+            excludes.add("/META-INF/versions/**")
+            excludes.add("/META-INF/{AL2.0,LGPL2.1}")
+            excludes.add("/META-INF/LICENSE*")
+            excludes.add("/META-INF/NOTICE*")
+            excludes.add("/META-INF/DEPENDENCIES")
+            excludes.add("/META-INF/INDEX.LIST")
+        }
+    }`;
+    gradle = gradle.replace(/(buildTypes\s*\{)/, `${packagingBlock}\n    $1`);
+  }
+
   // Ensure real Mihon/Keiyoushi project modules + UI reader deps are present without duplicate jars
   const legacyArtifactPatterns = [
     /^[ \t]*implementation[ \t(]+['"]uy\.kohesive\.injekt:injekt-core:[^'"]+['"][ \t)]*\r?\n?/gm,
