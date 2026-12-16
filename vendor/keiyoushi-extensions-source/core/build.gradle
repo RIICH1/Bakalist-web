@@ -17,7 +17,6 @@ android {
 
     sourceSets {
         main {
-            kotlin.exclude('org/chromium/support_lib_boundary/**')
             res.setSrcDirs([])
         }
     }
