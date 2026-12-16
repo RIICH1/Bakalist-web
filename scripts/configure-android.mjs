@@ -76,7 +76,7 @@ if (Number.isFinite(explicitBuildArg) && explicitBuildArg > 0) {
   );
 }
 
-// 1. Ensure root android/build.gradle defines kotlin_version, kotlin-gradle-plugin, and primary-first repositories
+// 1. Ensure root android/build.gradle defines kotlin_version 2.4.10, kotlin-gradle-plugin, kotlin-serialization, and JitPack
 const rootGradlePath = path.join(androidDir, 'build.gradle');
 if (fs.existsSync(rootGradlePath)) {
   let rootGradle = fs.readFileSync(rootGradlePath, 'utf8');
@@ -84,12 +84,12 @@ if (fs.existsSync(rootGradlePath)) {
   if (!rootGradle.includes('kotlin_version')) {
     rootGradle = rootGradle.replace(
       /buildscript\s*\{/,
-      "buildscript {\n    ext.kotlin_version = project.hasProperty('kotlin_version') ? rootProject.ext.kotlin_version : '2.0.21'",
+      "buildscript {\n    ext.kotlin_version = project.hasProperty('kotlin_version') ? rootProject.ext.kotlin_version : '2.4.10'",
     );
   } else {
     rootGradle = rootGradle.replace(
-      /(ext\.kotlin_version\s*=[^\n]*?)'1\.\d+\.\d+'/,
-      "$1'2.0.21'",
+      /(ext\.kotlin_version\s*=[^\n]*?)'[12]\.\d+\.\d+'/,
+      "$1'2.4.10'",
     );
   }
 
@@ -107,17 +107,73 @@ if (fs.existsSync(rootGradlePath)) {
     }
   }
 
-  if (!rootGradle.includes('https://repo1.maven.org/maven2/')) {
+  if (!rootGradle.includes('kotlin-serialization')) {
+    if (/kotlin-gradle-plugin/.test(rootGradle)) {
+      rootGradle = rootGradle.replace(
+        /(classpath\s+["']org\.jetbrains\.kotlin:kotlin-gradle-plugin:[^"']+["'][^\n]*)/,
+        '$1\n        classpath "org.jetbrains.kotlin:kotlin-serialization:$kotlin_version"',
+      );
+    } else if (/buildscript\s*\{[\s\S]*?dependencies\s*\{/.test(rootGradle)) {
+      rootGradle = rootGradle.replace(
+        /(buildscript\s*\{[\s\S]*?dependencies\s*\{)/,
+        '$1\n        classpath "org.jetbrains.kotlin:kotlin-serialization:$kotlin_version"',
+      );
+    }
+  }
+
+  if (!rootGradle.includes('https://jitpack.io')) {
     rootGradle = rootGradle.replace(
       /(repositories\s*\{[^{}]*?mavenCentral\(\))/g,
+      "$1\n        maven { url 'https://jitpack.io' }",
+    );
+  }
+
+  if (!rootGradle.includes('https://repo1.maven.org/maven2/')) {
+    rootGradle = rootGradle.replace(
+      /(repositories\s*\{[^{}]*?maven\s*\{\s*url\s*'https:\/\/jitpack\.io'\s*\})/g,
       "$1\n        // Fallback mirror al final para no ralentizar resolución primaria\n        maven { url 'https://repo1.maven.org/maven2/' }",
     );
   }
 
   fs.writeFileSync(rootGradlePath, rootGradle, 'utf8');
-  console.log('Configured root android/build.gradle with Kotlin Gradle plugin and fallback mirror.');
+  console.log('Configured root android/build.gradle with Kotlin 2.4.10, serialization plugin, and JitPack.');
 }
 
+// 1b. Update android/variables.gradle (minSdkVersion >= 26, androidxWebkitVersion = 1.18.0)
+const variablesGradlePath = path.join(androidDir, 'variables.gradle');
+if (fs.existsSync(variablesGradlePath)) {
+  let varsGradle = fs.readFileSync(variablesGradlePath, 'utf8');
+  if (/minSdkVersion\s*=\s*\d+/.test(varsGradle)) {
+    varsGradle = varsGradle.replace(/minSdkVersion\s*=\s*\d+/, 'minSdkVersion = 26');
+  } else {
+    varsGradle = varsGradle.replace(/ext\s*\{/, 'ext {\n    minSdkVersion = 26');
+  }
+  if (/androidxWebkitVersion\s*=\s*['"][^'"]*['"]/.test(varsGradle)) {
+    varsGradle = varsGradle.replace(/androidxWebkitVersion\s*=\s*['"][^'"]*['"]/, "androidxWebkitVersion = '1.18.0'");
+  } else {
+    varsGradle = varsGradle.replace(/ext\s*\{/, "ext {\n    androidxWebkitVersion = '1.18.0'");
+  }
+  fs.writeFileSync(variablesGradlePath, varsGradle, 'utf8');
+  console.log('Configured android/variables.gradle (minSdkVersion=26, androidxWebkitVersion=1.18.0).');
+}
+
+// 1b-2. Ensure Gradle daemon has enough heap memory for Kotlin 2.4 + vendored modules + R8
+const gradlePropertiesPath = path.join(androidDir, 'gradle.properties');
+if (fs.existsSync(gradlePropertiesPath)) {
+  let gradleProps = fs.readFileSync(gradlePropertiesPath, 'utf8');
+  if (/org\.gradle\.jvmargs\s*=/.test(gradleProps)) {
+    gradleProps = gradleProps.replace(
+      /org\.gradle\.jvmargs\s*=\s*-Xmx1536m\b/,
+      'org.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m',
+    );
+  } else {
+    gradleProps += '\norg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m\n';
+  }
+  fs.writeFileSync(gradlePropertiesPath, gradleProps, 'utf8');
+  console.log('Configured android/gradle.properties heap size (-Xmx3072m).');
+}
+
+// 1c. Wire vendored :mihon-core-common, :mihon-source-api, :keiyoushi-core in android/settings.gradle
 const settingsGradlePath = path.join(androidDir, 'settings.gradle');
 if (fs.existsSync(settingsGradlePath)) {
   let settingsGradle = fs.readFileSync(settingsGradlePath, 'utf8');
@@ -126,12 +182,30 @@ if (fs.existsSync(settingsGradlePath)) {
       /(pluginManagement\s*\{[\s\S]*?repositories\s*\{[^{}]*?(?:gradlePluginPortal\(\)|mavenCentral\(\)))/,
       "$1\n        // Mirrors solo como fallback al final\n        maven { url 'https://repo1.maven.org/maven2/' }",
     );
-    fs.writeFileSync(settingsGradlePath, settingsGradle, 'utf8');
-    console.log('Configured android/settings.gradle pluginManagement repositories.');
   }
+  if (settingsGradle.includes('dependencyResolutionManagement') && !settingsGradle.includes('https://jitpack.io')) {
+    settingsGradle = settingsGradle.replace(
+      /(dependencyResolutionManagement\s*\{[\s\S]*?repositories\s*\{[^{}]*?mavenCentral\(\))/,
+      "$1\n        maven { url 'https://jitpack.io' }",
+    );
+  }
+
+  const vendorModules = [
+    { name: ':mihon-core-common', dir: '../vendor/mihon/core/common' },
+    { name: ':mihon-source-api', dir: '../vendor/mihon/source-api' },
+    { name: ':keiyoushi-core', dir: '../vendor/keiyoushi-extensions-source/core' },
+  ];
+  for (const mod of vendorModules) {
+    if (!settingsGradle.includes(`'${mod.name}'`) && !settingsGradle.includes(`"${mod.name}"`)) {
+      settingsGradle += `\ninclude '${mod.name}'\nproject('${mod.name}').projectDir = new File('${mod.dir}')\n`;
+    }
+  }
+
+  fs.writeFileSync(settingsGradlePath, settingsGradle, 'utf8');
+  console.log('Configured android/settings.gradle with vendored Keiyoushi & Mihon modules.');
 }
 
-// 2. Update AndroidManifest.xml (permissions + queries + cleartext + FileProvider check)
+// 2. Update AndroidManifest.xml (permissions + queries + BakalistApplication + cleartext + FileProvider check)
 const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
 if (fs.existsSync(manifestPath)) {
   let manifest = fs.readFileSync(manifestPath, 'utf8');
@@ -161,6 +235,18 @@ if (fs.existsSync(manifestPath)) {
         </intent>
     </queries>`;
     manifest = manifest.replace('</manifest>', `${queriesBlock}\n</manifest>`);
+  }
+
+  if (!/<application[^>]*android:name=/.test(manifest)) {
+    manifest = manifest.replace(
+      '<application',
+      '<application\n        android:name=".BakalistApplication"',
+    );
+  } else {
+    manifest = manifest.replace(
+      /(<application[^>]*android:name=")[^"]*(")/,
+      '$1.BakalistApplication$2',
+    );
   }
 
   if (!manifest.includes('android:usesCleartextTraffic')) {
@@ -1286,7 +1372,7 @@ public class AutoUpdaterPlugin extends Plugin {
 fs.writeFileSync(path.join(javaPackageDir, 'AutoUpdaterPlugin.java'), autoUpdaterJava, 'utf8');
 console.log(`Generated AutoUpdaterPlugin.java in ${javaPackageDir}`);
 
-// 2c. Copy native Tachiyomi runtime classes and TachiyomiExtensionHost plugin into android/app/src/main/java
+// 2c. Copy native extension host plugin classes into android/app/src/main/java (real runtime comes from :keiyoushi-core & :mihon-source-api)
 const nativeSrcRoot = path.join(root, 'scripts', 'android-native');
 const androidJavaRoot = path.join(androidDir, 'app', 'src', 'main', 'java');
 
@@ -1311,16 +1397,16 @@ function copyDirRecursiveWithSubstitution(srcDir, destDir, replacements) {
   return copiedCount;
 }
 
-const tachiyomiRuntimeDir = path.join(nativeSrcRoot, 'tachiyomi');
-const tachiyomiCopied = copyDirRecursiveWithSubstitution(tachiyomiRuntimeDir, androidJavaRoot, {
-  __APP_ID__: expectedAppId,
-});
+// Clean up any legacy stub folders if re-running against an existing android/ checkout
+fs.rmSync(path.join(androidJavaRoot, 'eu', 'kanade', 'tachiyomi'), { recursive: true, force: true });
+fs.rmSync(path.join(javaPackageDir, 'network'), { recursive: true, force: true });
+
 const pluginSrcDir = path.join(nativeSrcRoot, 'plugin');
 const pluginCopied = copyDirRecursiveWithSubstitution(pluginSrcDir, javaPackageDir, {
   __APP_ID__: expectedAppId,
 });
 console.log(
-  `Copied ${tachiyomiCopied} Tachiyomi runtime files and ${pluginCopied} extension host plugin files into ${androidJavaRoot}.`,
+  `Copied ${pluginCopied} extension host plugin files into ${javaPackageDir} (using real :keiyoushi-core & :mihon-source-api).`,
 );
 
 const mainActivityJavaPath = path.join(javaPackageDir, 'MainActivity.java');
@@ -1522,31 +1608,43 @@ for (const gradleName of ['build.gradle', 'build.gradle.kts']) {
     gradle = gradle.replace(/(defaultConfig\s*\{)/, `$1\n        ${mdxLine}`);
   }
 
-  // Ensure Tachiyomi/Mihon host runtime Maven Central dependencies are present
+  // Ensure real Mihon/Keiyoushi project modules + UI reader deps are present without duplicate jars
+  const legacyArtifactPatterns = [
+    /^[ \t]*implementation[ \t(]+['"]uy\.kohesive\.injekt:injekt-core:[^'"]+['"][ \t)]*\r?\n?/gm,
+    /^[ \t]*implementation[ \t(]+['"]app\.cash\.quickjs:quickjs-android:[^'"]+['"][ \t)]*\r?\n?/gm,
+    /^[ \t]*implementation[ \t(]+['"]com\.squareup\.okhttp3:okhttp:4\.[^'"]+['"][ \t)]*\r?\n?/gm,
+    /^[ \t]*implementation[ \t(]+['"]com\.squareup\.okhttp3:okhttp-brotli:4\.[^'"]+['"][ \t)]*\r?\n?/gm,
+    /^[ \t]*implementation[ \t(]+['"]org\.jetbrains\.kotlinx:kotlinx-serialization-[^'"]+:1\.7\.[^'"]+['"][ \t)]*\r?\n?/gm,
+    /^[ \t]*implementation[ \t(]+['"]org\.jetbrains\.kotlinx:kotlinx-coroutines-android:1\.9\.[^'"]+['"][ \t)]*\r?\n?/gm,
+  ];
+  for (const pat of legacyArtifactPatterns) {
+    gradle = gradle.replace(pat, '');
+  }
+
+  const projectModuleDeps = [':mihon-core-common', ':mihon-source-api', ':keiyoushi-core'];
+  const missingProjects = projectModuleDeps.filter(
+    (mod) => !gradle.includes(`project('${mod}')`) && !gradle.includes(`project("${mod}")`),
+  );
+
   const runtimeDeps = [
-    'com.squareup.okhttp3:okhttp:4.12.0',
-    'com.squareup.okhttp3:okhttp-brotli:4.12.0',
-    'org.jsoup:jsoup:1.18.3',
-    'io.reactivex:rxjava:1.3.8',
-    'uy.kohesive.injekt:injekt-core:1.16.1',
-    'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0',
-    'org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3',
-    'org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.7.3',
-    'com.google.code.gson:gson:2.11.0',
-    'androidx.preference:preference-ktx:1.2.1',
-    'androidx.recyclerview:recyclerview:1.3.2',
-    'app.cash.quickjs:quickjs-android:0.9.2',
-    'io.coil-kt:coil:2.5.0',
+    'androidx.webkit:webkit:1.18.0',
+    'androidx.recyclerview:recyclerview:1.4.0',
+    'io.coil-kt:coil:2.7.0',
   ];
   const missingDeps = runtimeDeps.filter((dep) => {
     const [group, artifact] = dep.split(':');
     return !gradle.includes(`${group}:${artifact}`);
   });
-  if (missingDeps.length > 0 && /\ndependencies\s*\{/.test(gradle)) {
-    const depLines = missingDeps
-      .map((dep) => (isKts ? `    implementation("${dep}")` : `    implementation '${dep}'`))
-      .join('\n');
-    gradle = gradle.replace(/(\ndependencies\s*\{)/, `$1\n${depLines}`);
+
+  if ((missingProjects.length > 0 || missingDeps.length > 0) && /\ndependencies\s*\{/.test(gradle)) {
+    const projectLines = missingProjects.map((mod) =>
+      isKts ? `    implementation(project("${mod}"))` : `    implementation project('${mod}')`,
+    );
+    const depLines = missingDeps.map((dep) =>
+      isKts ? `    implementation("${dep}")` : `    implementation '${dep}'`,
+    );
+    const combined = [...projectLines, ...depLines].join('\n');
+    gradle = gradle.replace(/(\ndependencies\s*\{)/, `$1\n${combined}`);
   }
 
   fs.writeFileSync(appGradlePath, gradle, 'utf8');
@@ -1555,32 +1653,40 @@ for (const gradleName of ['build.gradle', 'build.gradle.kts']) {
   );
 }
 
-// 6. Preserve Tachiyomi host runtime classes from R8/ProGuard shrinking
+// 6. Preserve Keiyoushi/Mihon/Tachiyomi host runtime classes from R8/ProGuard shrinking
 const proguardPath = path.join(androidDir, 'app', 'proguard-rules.pro');
-const proguardMarker = '# BakaList Tachiyomi Extension Host Runtime';
+const proguardMarker = '# BakaList Keiyoushi & Mihon Host Runtime';
 if (fs.existsSync(proguardPath)) {
   let pg = fs.readFileSync(proguardPath, 'utf8');
   if (!pg.includes(proguardMarker)) {
     pg += `\n${proguardMarker}
 -keep class eu.kanade.tachiyomi.** { *; }
 -keep interface eu.kanade.tachiyomi.** { *; }
+-keep class keiyoushi.** { *; }
+-keep interface keiyoushi.** { *; }
+-keep class tachiyomi.** { *; }
+-keep class mihon.** { *; }
 -keep class uy.kohesive.injekt.** { *; }
+-keep class com.squareup.zstd.** { *; }
 -keep class rx.** { *; }
 -keep class okhttp3.** { *; }
+-keep class okio.** { *; }
 -keep class org.jsoup.** { *; }
 -keep class kotlinx.serialization.** { *; }
 -keep class app.cash.quickjs.** { *; }
 `;
     fs.writeFileSync(proguardPath, pg, 'utf8');
-    console.log('Added Tachiyomi host runtime keep rules to proguard-rules.pro.');
+    console.log('Added Keiyoushi/Mihon host runtime keep rules to proguard-rules.pro.');
   }
   const bridgeMarker = '# BakaList Native Bridge Keep Rules';
   if (!pg.includes(bridgeMarker)) {
     pg += `\n${bridgeMarker}
+-keep class ${expectedAppId}.BakalistApplication { *; }
 -keep class ${expectedAppId}.BakalistBridgePlugin { *; }
+-keep class ${expectedAppId}.TachiyomiRuntimeBridge { *; }
+-keep class ${expectedAppId}.TachiyomiExtensionHostPlugin { *; }
 -keep class ${expectedAppId}.extension.** { *; }
 -keep interface ${expectedAppId}.extension.** { *; }
--keep class ${expectedAppId}.network.** { *; }
 -keep class ${expectedAppId}.reader.** { *; }
 `;
     fs.writeFileSync(proguardPath, pg, 'utf8');

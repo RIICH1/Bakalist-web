@@ -15,7 +15,6 @@ import dalvik.system.DexClassLoader
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceFactory
 import java.io.File
-import java.lang.reflect.Method
 
 sealed class LoadResult {
     data class Success(val extension: Extension.Installed) : LoadResult()
@@ -50,11 +49,7 @@ class ExtensionLoader(private val context: Context) {
     }
 
     fun loadExtensions(): List<LoadResult> {
-        runCatching {
-            TachiyomiRuntimeBridge.ensureBootstrapped(context)
-        }.onFailure { err ->
-            Log.e(TAG, "Runtime bootstrap warning: ${err.message}", err)
-        }
+        TachiyomiRuntimeBridge.ensureBootstrapped(context)
 
         val pm = context.packageManager
         val installedPackages = queryCandidatePackages(pm)
@@ -143,6 +138,7 @@ class ExtensionLoader(private val context: Context) {
     }
 
     private fun isPackageAnExtension(pkgInfo: PackageInfo): Boolean {
+        @Suppress("DEPRECATION")
         val hasFeature = pkgInfo.reqFeatures?.any { it.name == EXTENSION_FEATURE } == true
         if (hasFeature) return true
 
@@ -238,7 +234,7 @@ class ExtensionLoader(private val context: Context) {
                     classLoader = classLoader,
                 )
                 if (extracted.isEmpty()) {
-                    classErrors.add("$rawClassName no produjo fuentes compatibles")
+                    classErrors.add("$rawClassName no implementa Source ni SourceFactory")
                 } else {
                     wrappedSources.addAll(extracted)
                 }
@@ -335,75 +331,13 @@ class ExtensionLoader(private val context: Context) {
                 )
             }
             else -> {
-                // Reflective fallback for non-standard factory/source types (without invoking search)
-                val createSourcesMethod = findZeroArgMethod(instance.javaClass, "createSources")
-                if (createSourcesMethod != null) {
-                    val created = createSourcesMethod.invoke(instance) as? Iterable<*>
-                    val out = mutableListOf<WrappedSource>()
-                    created?.forEach { item ->
-                        if (item is Source) {
-                            out.add(
-                                WrappedSource.fromSource(
-                                    source = item,
-                                    packageName = packageName,
-                                    className = className,
-                                    apkPath = apkPath,
-                                    classLoader = classLoader,
-                                ),
-                            )
-                        } else if (item != null) {
-                            reflectSingleSource(item, packageName, className, apkPath, classLoader)?.let {
-                                out.add(it)
-                            }
-                        }
-                    }
-                    out
-                } else {
-                    listOfNotNull(
-                        reflectSingleSource(instance, packageName, className, apkPath, classLoader),
-                    )
-                }
+                Log.e(
+                    TAG,
+                    "Loaded class $className (${instance.javaClass.name}) is not eu.kanade.tachiyomi.source.Source or SourceFactory",
+                )
+                emptyList()
             }
         }
-    }
-
-    private fun reflectSingleSource(
-        instance: Any,
-        packageName: String,
-        className: String,
-        apkPath: String,
-        classLoader: ClassLoader,
-    ): WrappedSource? {
-        val getId = findZeroArgMethod(instance.javaClass, "getId") ?: return null
-        val getName = findZeroArgMethod(instance.javaClass, "getName") ?: return null
-        val getLang = findZeroArgMethod(instance.javaClass, "getLang")
-        val getBaseUrl = findZeroArgMethod(instance.javaClass, "getBaseUrl")
-        val getSupportsLatest = findZeroArgMethod(instance.javaClass, "getSupportsLatest")
-
-        val id = (getId.invoke(instance) as? Number)?.toLong() ?: return null
-        val name = (getName.invoke(instance) as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val lang = (getLang?.invoke(instance) as? String)?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "all"
-        val baseUrl = (getBaseUrl?.invoke(instance) as? String)?.trim().orEmpty()
-        val supportsLatest = (getSupportsLatest?.invoke(instance) as? Boolean) ?: false
-
-        return WrappedSource(
-            id = id,
-            name = name,
-            lang = lang,
-            baseUrl = baseUrl,
-            supportsLatest = supportsLatest,
-            packageName = packageName,
-            className = className,
-            apkPath = apkPath,
-            delegate = instance,
-            classLoader = classLoader,
-        )
-    }
-
-    private fun findZeroArgMethod(clazz: Class<*>, methodName: String): Method? {
-        return runCatching {
-            clazz.getMethod(methodName).apply { isAccessible = true }
-        }.getOrNull()
     }
 
     @Suppress("DEPRECATION")

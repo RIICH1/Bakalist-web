@@ -209,7 +209,6 @@ export async function searchMangaWithFallback(
         const sourceStarted = Date.now();
         const perSourceController = new AbortController();
         const unlink = linkAbortSignals(params.signal, perSourceController);
-        const hasNativeApk = Boolean(params.nativeMatchedIds?.has(src.id));
 
         let group: GlobalSourceSearchGroup;
         try {
@@ -242,7 +241,7 @@ export async function searchMangaWithFallback(
               status: 'error' as GlobalSourceSearchStatus,
               results: [],
               error: `Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s) al consultar ${src.name}. Puedes reintentar.`,
-              runtime: hasNativeApk ? ('native' as const) : ('js' as const),
+              runtime: 'js' as const,
             }),
           );
 
@@ -259,7 +258,7 @@ export async function searchMangaWithFallback(
                   ? 'error'
                   : 'empty');
 
-          const resolvedRuntime = res.runtime ?? (hasNativeApk ? 'native' : 'js');
+          const resolvedRuntime = res.runtime ?? 'js';
           group = {
             sourceId: src.id,
             sourceName: src.name,
@@ -278,7 +277,6 @@ export async function searchMangaWithFallback(
             error: res.error,
             durationMs,
             runtime: resolvedRuntime,
-            nativeError: res.nativeError,
           };
 
           if (isSearchGroupFailureStatus(status) || timedOut) {
@@ -309,7 +307,7 @@ export async function searchMangaWithFallback(
             results: [],
             error: errMessage,
             durationMs,
-            runtime: hasNativeApk ? 'native' : 'js',
+            runtime: 'js',
           };
         } finally {
           unlink();

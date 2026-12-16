@@ -56,7 +56,6 @@ function compactGroup(group: GlobalSourceSearchGroup): GlobalSourceSearchGroup {
     error: group.error,
     durationMs: group.durationMs,
     runtime: group.runtime,
-    nativeError: group.nativeError,
   };
 }
 

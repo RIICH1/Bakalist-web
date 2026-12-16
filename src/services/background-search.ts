@@ -107,7 +107,7 @@ function computeFailedCount(groupsById: Record<string, GlobalSourceSearchGroup>)
 
 function buildDisabledGroup(
   src: CatalogSourceItem,
-  isNativeLoaded: boolean,
+  _isNativeLoaded: boolean,
 ): GlobalSourceSearchGroup {
   return {
     sourceId: src.id,
@@ -119,7 +119,7 @@ function buildDisabledGroup(
     results: [],
     error: AUTO_DISABLED_MESSAGE,
     durationMs: 0,
-    runtime: isNativeLoaded ? 'native' : 'js',
+    runtime: 'js',
   };
 }
 
@@ -653,7 +653,6 @@ export class BackgroundSearchService {
     this.notify();
 
     const started = Date.now();
-    const hasNativeApk = isSourceMatchedInBridgeState(getBakalistBridgeState(), params.source);
     const retryController = new AbortController();
     const timeoutTimer = setTimeout(() => retryController.abort(), DEFAULT_SOURCE_TIMEOUT_MS);
 
@@ -686,7 +685,7 @@ export class BackgroundSearchService {
               : 'empty');
 
       const durationMs = Date.now() - started;
-      const resolvedRuntime = res.runtime ?? (hasNativeApk ? 'native' : 'js');
+      const resolvedRuntime = res.runtime ?? 'js';
       console.log(
         `[SourcesSearch] Retry ${resolvedRuntime === 'native' ? '⚡ Nativo' : '🌐 Web'} | ${params.source.name} -> ${status} (${res.results.length} resultados, ${durationMs}ms)`,
       );
@@ -715,7 +714,6 @@ export class BackgroundSearchService {
         error: res.error,
         durationMs,
         runtime: resolvedRuntime,
-        nativeError: res.nativeError,
       };
 
       const wasCounted = Boolean(job.groupsById[params.source.id]);
@@ -753,7 +751,7 @@ export class BackgroundSearchService {
         results: [],
         error: errMsg,
         durationMs,
-        runtime: hasNativeApk ? 'native' : 'js',
+        runtime: 'js',
       };
       job.groupsById = { ...job.groupsById, [params.source.id]: group };
       job.loadingIds = { ...job.loadingIds, [params.source.id]: false };

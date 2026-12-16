@@ -30,7 +30,6 @@ export function SourceCard({
   submittedQuery,
   linkedMangaUrl,
   isFavorite,
-  isNativeLoaded,
   reliability,
   isSolvingCf,
   cfProgress,
@@ -206,7 +205,7 @@ export function SourceCard({
                 <span className="inline-flex items-center rounded bg-[#EF4444]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#FCA5A5]">
                   ❌ Error{group?.durationMs ? ` · ${group.durationMs}ms` : ''}
                 </span>
-              ) : group?.runtime === 'native' || (!group && isNativeLoaded) ? (
+              ) : group?.runtime === 'native' ? (
                 <span className="inline-flex items-center rounded bg-[#00D68F]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#34D399]">
                   ⚡ Nativo{group?.durationMs ? ` · ${group.durationMs}ms` : ''}
                 </span>
@@ -228,11 +227,6 @@ export function SourceCard({
                   </span>
                 )}
             </div>
-            {group?.nativeError && (
-              <p className="mt-0.5 truncate text-[10px] text-[#FCA5A5]">
-                Runtime nativo falló: {group.nativeError}
-              </p>
-            )}
           </div>
         </div>
 

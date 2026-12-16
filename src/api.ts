@@ -1152,7 +1152,6 @@ export async function searchInSource(params: {
   requiresHeaders?: boolean;
   error?: string;
   runtime?: 'native' | 'js' | 'server';
-  nativeError?: string;
 }> {
   const { signal, pkg, apkPath, sourceClassName, nativeSourceId, timeoutMs, ...serverPayload } = params;
   if (signal?.aborted) {
@@ -1187,7 +1186,6 @@ export async function searchInSource(params: {
         return {
           ...fallbackRes,
           runtime: fallbackRes.runtime ?? 'server',
-          nativeError: directRes.nativeError ?? fallbackRes.nativeError,
           results: fallbackRes.results.map((r) => ({
             ...r,
             coverUrl: r.coverUrl ? resolveApiUrl(r.coverUrl) : r.coverUrl,
@@ -1211,7 +1209,6 @@ export async function searchInSource(params: {
     requiresHeaders?: boolean;
     error?: string;
     runtime?: 'native' | 'js' | 'server';
-    nativeError?: string;
   }>('/api/sources/search', {
     method: 'POST',
     body: { ...serverPayload, timeoutMs: effectiveTimeoutMs },

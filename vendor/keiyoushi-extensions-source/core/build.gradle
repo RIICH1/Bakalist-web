@@ -1,0 +1,62 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    id 'com.android.library'
+    id 'kotlin-android'
+    id 'org.jetbrains.kotlin.plugin.serialization'
+}
+
+android {
+    namespace 'keiyoushi.core'
+    compileSdk rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        minSdk rootProject.ext.minSdkVersion
+        targetSdk rootProject.ext.targetSdkVersion
+    }
+
+    sourceSets {
+        main {
+            kotlin.exclude('org/chromium/support_lib_boundary/**')
+            res.setSrcDirs([])
+        }
+    }
+
+    buildFeatures {
+        resValues = false
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_21)
+        freeCompilerArgs.addAll(
+            '-opt-in=kotlinx.coroutines.ExperimentalCoroutinesApi',
+            '-opt-in=kotlinx.serialization.ExperimentalSerializationApi',
+            '-opt-in=kotlin.time.ExperimentalTime',
+        )
+    }
+}
+
+dependencies {
+    api project(':mihon-source-api')
+    api 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2'
+    api 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+    api 'com.github.null2264.injekt:injekt-core:4135455a2a'
+    api 'org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.10.0'
+    api 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0'
+    api 'org.jetbrains.kotlinx:kotlinx-serialization-json-okio:1.10.0'
+    api 'org.jsoup:jsoup:1.22.2'
+    api 'org.jspecify:jspecify:1.0.0'
+    api 'com.squareup.okhttp3:okhttp:5.4.0'
+    api 'com.squareup.okhttp3:okhttp-brotli:5.4.0'
+    api 'com.squareup.okhttp3:okhttp-zstd:5.4.0'
+    api 'com.squareup.zstd:zstd-kmp-okio:0.4.0'
+    api 'com.github.zhanghai.quickjs-java:quickjs-android:547f5b1597'
+    implementation 'androidx.webkit:webkit:1.18.0'
+}

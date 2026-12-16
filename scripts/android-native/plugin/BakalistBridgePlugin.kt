@@ -5,7 +5,6 @@ import android.util.Log
 import __APP_ID__.extension.ExtensionLoadSummary
 import __APP_ID__.extension.ExtensionManager
 import __APP_ID__.extension.SourceInvoker
-import __APP_ID__.network.NetworkHelper
 import __APP_ID__.reader.NativeReaderActivity
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
@@ -21,7 +20,6 @@ import java.util.concurrent.Executors
 class BakalistBridgePlugin : Plugin() {
 
     private var extensionManager: ExtensionManager? = null
-    private var networkHelper: NetworkHelper? = null
     private val executor: ExecutorService = Executors.newCachedThreadPool()
 
     override fun load() {
@@ -32,13 +30,13 @@ class BakalistBridgePlugin : Plugin() {
                 Log.w(TAG, "Context unavailable during BakalistBridge load()")
                 return
             }
+            TachiyomiRuntimeBridge.ensureBootstrapped(ctx)
             val manager = getOrCreateManager(ctx)
-            networkHelper = runCatching { NetworkHelper(ctx) }.getOrNull()
             executor.execute {
                 try {
                     manager.loadAll()
                 } catch (t: Throwable) {
-                    Log.e(TAG, "Background loadAll failed safely: ${t.message}", t)
+                    Log.e(TAG, "Background loadAll failed: ${t.message}", t)
                 }
             }
         } catch (t: Throwable) {
@@ -216,6 +214,7 @@ class BakalistBridgePlugin : Plugin() {
                         )
                     },
                     onFailure = { error ->
+                        Log.e(TAG, "searchInSource failed (${source.name}): ${error.message}", error)
                         call.reject("Search failed: ${error.message ?: error.javaClass.simpleName}")
                     },
                 )
@@ -271,6 +270,7 @@ class BakalistBridgePlugin : Plugin() {
                         call.resolve(obj)
                     },
                     onFailure = { error ->
+                        Log.e(TAG, "getMangaDetails failed (${source.name}): ${error.message}", error)
                         call.reject("Failed to get details: ${error.message ?: error.javaClass.simpleName}")
                     },
                 )
@@ -332,6 +332,7 @@ class BakalistBridgePlugin : Plugin() {
                         )
                     },
                     onFailure = { error ->
+                        Log.e(TAG, "getChapterList failed (${source.name}): ${error.message}", error)
                         call.reject("Failed to get chapters: ${error.message ?: error.javaClass.simpleName}")
                     },
                 )
@@ -396,6 +397,7 @@ class BakalistBridgePlugin : Plugin() {
                         )
                     },
                     onFailure = { error ->
+                        Log.e(TAG, "getPageList failed (${source.name}): ${error.message}", error)
                         call.reject("Failed to get pages: ${error.message ?: error.javaClass.simpleName}")
                     },
                 )

@@ -47,7 +47,7 @@ data class WrappedSource(
     val packageName: String,
     val className: String,
     val apkPath: String,
-    val delegate: Any,
+    val delegate: Source,
     val classLoader: ClassLoader,
 ) {
     companion object {
@@ -59,13 +59,17 @@ data class WrappedSource(
             classLoader: ClassLoader,
         ): WrappedSource {
             val httpSource = source as? HttpSource
+            @Suppress("DEPRECATION")
             val catalogueSource = source as? CatalogueSource
             val resolvedId = runCatching { source.id }.getOrDefault(0L)
             val resolvedName = runCatching { source.name.trim() }
                 .getOrNull()
                 ?.takeIf { it.isNotEmpty() }
                 ?: className.substringAfterLast('.')
-            val resolvedLang = runCatching { source.lang.trim().lowercase() }
+            @Suppress("DEPRECATION")
+            val resolvedLang = runCatching {
+                source.lang.trim().ifEmpty { source.language }.lowercase()
+            }
                 .getOrNull()
                 ?.takeIf { it.isNotEmpty() }
                 ?: "all"

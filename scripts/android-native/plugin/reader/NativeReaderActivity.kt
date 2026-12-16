@@ -17,7 +17,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import __APP_ID__.network.NetworkHelper
+import __APP_ID__.TachiyomiRuntimeBridge
 import coil.ImageLoader
 import coil.request.ImageRequest
 import okhttp3.OkHttpClient
@@ -39,7 +39,9 @@ class NativeReaderActivity : AppCompatActivity() {
         pages = intent.getStringArrayListExtra(EXTRA_PAGES)?.filter { it.isNotBlank() } ?: emptyList()
         val headersMap = parseHeadersJson(intent.getStringExtra(EXTRA_HEADERS_JSON))
 
-        val baseClient: OkHttpClient = runCatching { NetworkHelper(this).client }.getOrElse { OkHttpClient() }
+        val baseClient: OkHttpClient = runCatching {
+            TachiyomiRuntimeBridge.getNetworkHelper(this).client
+        }.getOrElse { OkHttpClient() }
         val readerClient = baseClient.newBuilder()
             .addInterceptor { chain ->
                 val builder = chain.request().newBuilder()

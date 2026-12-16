@@ -36,8 +36,6 @@ import {
   getBridgeChapterList,
   getBridgePageList,
   isBakalistBridgeAvailable,
-  isBridgeCloudflareError,
-  isBridgeDnsError,
   searchBridgeSource,
 } from './services/bakalistBridge';
 import { ensureNativeRuntimeSourceLoaded } from './services/extension-discovery';
@@ -45,8 +43,6 @@ import {
   getChaptersFromNativeExtension,
   getPagesFromNativeExtension,
   isNativeExtensionRuntimeAvailable,
-  isNativeRuntimeCloudflareError,
-  isNativeRuntimeDnsError,
   markNativeRuntimeFailed,
   searchInNativeExtension,
 } from './services/extension-runtime';
@@ -2164,7 +2160,6 @@ export async function searchSourceDirect(params: {
   requiresHeaders?: boolean;
   error?: string;
   runtime?: 'native' | 'js' | 'server';
-  nativeError?: string;
 }> {
   if (params.signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
@@ -2211,7 +2206,6 @@ export async function searchSourceDirect(params: {
     requiresHeaders?: boolean;
     error?: string;
     runtime?: 'native' | 'js' | 'server';
-    nativeError?: string;
   };
 
   const searchStartedAt = Date.now();
@@ -2221,7 +2215,6 @@ export async function searchSourceDirect(params: {
   params.signal?.addEventListener('abort', forwardAbort, { once: true });
   const timeoutTimer = setTimeout(() => timeoutController.abort(), effectiveTimeoutMs);
   const effectiveSignal = timeoutController.signal;
-  let capturedNativeError: string | undefined;
 
   const executeSearch = async (): Promise<SearchOut> => {
     if (isNativeExtensionRuntimeAvailable()) {
@@ -2321,42 +2314,10 @@ export async function searchSourceDirect(params: {
           ? nativeErr.message
           : String(nativeErr || `Error ejecutando APK nativo de ${ctx.name}`);
 
-      if (isNativeRuntimeCloudflareError(nativeErr)) {
-        console.warn(`[Extension] Response time: ${Date.now() - searchStartedAt} ms (NATIVE Cloudflare 403) -> ${ctx.name}: ${nativeMsg}`);
-        return {
-          sourceId: ctx.sourceId,
-          sourceName: ctx.name,
-          lang: ctx.lang,
-          baseUrl: ctx.baseUrl,
-          status: 'cloudflare',
-          results: [],
-          testedQueries: orderedBatch.slice(0, 1),
-          requiresHeaders: true,
-          error: nativeMsg,
-          runtime: 'native',
-        };
-      }
-      if (isNativeRuntimeDnsError(nativeErr)) {
-        console.warn(`[Extension] Response time: ${Date.now() - searchStartedAt} ms (NATIVE DNS error) -> ${ctx.name}: ${nativeMsg}`);
-        return {
-          sourceId: ctx.sourceId,
-          sourceName: ctx.name,
-          lang: ctx.lang,
-          baseUrl: ctx.baseUrl,
-          status: 'dns',
-          results: [],
-          testedQueries: orderedBatch.slice(0, 1),
-          error: nativeMsg,
-          runtime: 'native',
-        };
-      }
-
-      capturedNativeError = nativeMsg;
       markNativeRuntimeFailed(params.pkg || ctx.sourceId, nativeMsg, params.pkg, ctx.name);
-      console.warn(
-        `[Native] ❌ Runtime failed for ${ctx.name} (${params.pkg || ctx.sourceId}), falling back to JS scraper:`,
+      console.debug(
+        `[Native] Native search unavailable for ${ctx.name} (${params.pkg || ctx.sourceId}), falling back to JS scraper:`,
         nativeMsg,
-        nativeErr,
       );
     }
   } else if (isBakalistBridgeAvailable()) {
@@ -2451,37 +2412,8 @@ export async function searchSourceDirect(params: {
           ? bridgeErr.message
           : String(bridgeErr || `Error ejecutando APK nativo de ${ctx.name}`);
 
-      if (isBridgeCloudflareError(bridgeErr)) {
-        return {
-          sourceId: ctx.sourceId,
-          sourceName: ctx.name,
-          lang: ctx.lang,
-          baseUrl: ctx.baseUrl,
-          status: 'cloudflare',
-          results: [],
-          testedQueries: orderedBatch.slice(0, 1),
-          requiresHeaders: true,
-          error: bridgeMsg,
-          runtime: 'native',
-        };
-      }
-      if (isBridgeDnsError(bridgeErr)) {
-        return {
-          sourceId: ctx.sourceId,
-          sourceName: ctx.name,
-          lang: ctx.lang,
-          baseUrl: ctx.baseUrl,
-          status: 'dns',
-          results: [],
-          testedQueries: orderedBatch.slice(0, 1),
-          error: bridgeMsg,
-          runtime: 'native',
-        };
-      }
-
-      capturedNativeError = bridgeMsg;
-      console.warn(
-        `[BakalistBridge] ❌ Search failed for ${ctx.name} (${params.pkg || ctx.sourceId}), falling back to JS scraper:`,
+      console.debug(
+        `[BakalistBridge] Native search unavailable for ${ctx.name} (${params.pkg || ctx.sourceId}), falling back to JS scraper:`,
         bridgeMsg,
       );
     }
@@ -2527,7 +2459,6 @@ export async function searchSourceDirect(params: {
           matchedQuery: candidateQ,
           testedQueries,
           runtime: 'js',
-          nativeError: capturedNativeError,
         };
       }
       if (!bestFailure || bestFailure.status === 'empty') {
@@ -2558,7 +2489,6 @@ export async function searchSourceDirect(params: {
       requiresHeaders: bestFailure?.requiresHeaders,
       error: bestFailure?.error,
       runtime: 'js',
-      nativeError: capturedNativeError,
     };
   };
 
@@ -2589,7 +2519,6 @@ export async function searchSourceDirect(params: {
         testedQueries: orderedBatch,
         error: errMsg,
         runtime: 'js',
-        nativeError: capturedNativeError,
       };
     });
   } catch (err) {
@@ -2608,7 +2537,6 @@ export async function searchSourceDirect(params: {
         testedQueries: orderedBatch,
         error: errMsg,
         runtime: 'js',
-        nativeError: capturedNativeError,
       };
     }
     throw err;
@@ -2663,7 +2591,7 @@ export async function globalSearchSourcesDirect(params: {
       testedQueries: titleBatch,
       error: AUTO_DISABLED_MESSAGE,
       durationMs: 0,
-      runtime: disabledSrc.hasNativeApk ? 'native' : 'js',
+      runtime: 'js',
     };
   }
 
@@ -2740,7 +2668,6 @@ export async function globalSearchSourcesDirect(params: {
           error: searchOut.error,
           durationMs,
           runtime: searchOut.runtime,
-          nativeError: searchOut.nativeError,
         };
       }),
     );
@@ -2968,36 +2895,9 @@ export async function fetchSourceChaptersDirect(params: {
       }
       console.log('[Extension] Chapters method: JS SCRAPER (No APK installed)', ctx.name);
     } catch (nativeErr) {
-      if (isNativeRuntimeCloudflareError(nativeErr)) {
-        return {
-          sourceId: ctx.sourceId,
-          sourceName: ctx.name,
-          baseUrl: ctx.baseUrl,
-          matchedManga: null,
-          chapters: [],
-          requiresHeaders: true,
-          error:
-            nativeErr instanceof Error
-              ? nativeErr.message
-              : `Fallo al evitar Cloudflare en ${ctx.name}.`,
-        };
-      }
-      if (isNativeRuntimeDnsError(nativeErr)) {
-        return {
-          sourceId: ctx.sourceId,
-          sourceName: ctx.name,
-          baseUrl: ctx.baseUrl,
-          matchedManga: null,
-          chapters: [],
-          error:
-            nativeErr instanceof Error
-              ? nativeErr.message
-              : `Host no disponible / DNS en ${ctx.name}.`,
-        };
-      }
       const errMsg = nativeErr instanceof Error ? nativeErr.message : String(nativeErr || '');
       markNativeRuntimeFailed(params.pkg || ctx.sourceId, errMsg, params.pkg, ctx.name);
-      console.warn(`[Native] ❌ Chapters failed for ${ctx.name}, falling back to JS scraper:`, errMsg, nativeErr);
+      console.debug(`[Native] Native chapters unavailable for ${ctx.name}, falling back to JS scraper:`, errMsg);
     }
   } else if (isBakalistBridgeAvailable()) {
     try {
@@ -3107,35 +3007,8 @@ export async function fetchSourceChaptersDirect(params: {
         }
       }
     } catch (bridgeErr) {
-      if (isBridgeCloudflareError(bridgeErr)) {
-        return {
-          sourceId: ctx.sourceId,
-          sourceName: ctx.name,
-          baseUrl: ctx.baseUrl,
-          matchedManga: null,
-          chapters: [],
-          requiresHeaders: true,
-          error:
-            bridgeErr instanceof Error
-              ? bridgeErr.message
-              : `Fallo al evitar Cloudflare en ${ctx.name}.`,
-        };
-      }
-      if (isBridgeDnsError(bridgeErr)) {
-        return {
-          sourceId: ctx.sourceId,
-          sourceName: ctx.name,
-          baseUrl: ctx.baseUrl,
-          matchedManga: null,
-          chapters: [],
-          error:
-            bridgeErr instanceof Error
-              ? bridgeErr.message
-              : `Host no disponible / DNS en ${ctx.name}.`,
-        };
-      }
       const errMsg = bridgeErr instanceof Error ? bridgeErr.message : String(bridgeErr || '');
-      console.warn(`[BakalistBridge] ❌ Chapters failed for ${ctx.name}, falling back to JS scraper:`, errMsg);
+      console.debug(`[BakalistBridge] Native chapters unavailable for ${ctx.name}, falling back to JS scraper:`, errMsg);
     }
   }
 
@@ -3842,23 +3715,9 @@ export async function fetchReaderPagesDirect(params: {
       }
       console.log('[Extension] Pages method: JS SCRAPER (No APK installed or 0 native pages)', ctx.name);
     } catch (nativeErr) {
-      if (isNativeRuntimeCloudflareError(nativeErr)) {
-        return {
-          pages: [],
-          sourceId: ctx.sourceId,
-          sourceName: ctx.name,
-          baseUrl: ctx.baseUrl,
-          requiresHeaders: true,
-          runtime: 'native',
-          error:
-            nativeErr instanceof Error
-              ? nativeErr.message
-              : `Bloqueo Cloudflare al cargar páginas desde ${ctx.name}.`,
-        };
-      }
       const errMsg = nativeErr instanceof Error ? nativeErr.message : String(nativeErr || '');
       markNativeRuntimeFailed(params.pkg || ctx.sourceId, errMsg, params.pkg, ctx.name);
-      console.warn(`[Native] ❌ Pages failed for ${ctx.name}, falling back to JS scraper:`, errMsg, nativeErr);
+      console.debug(`[Native] Native pages unavailable for ${ctx.name}, falling back to JS scraper:`, errMsg);
     }
   } else if (isBakalistBridgeAvailable()) {
     try {
@@ -3899,22 +3758,8 @@ export async function fetchReaderPagesDirect(params: {
         }
       }
     } catch (bridgeErr) {
-      if (isBridgeCloudflareError(bridgeErr)) {
-        return {
-          pages: [],
-          sourceId: ctx.sourceId,
-          sourceName: ctx.name,
-          baseUrl: ctx.baseUrl,
-          requiresHeaders: true,
-          runtime: 'native',
-          error:
-            bridgeErr instanceof Error
-              ? bridgeErr.message
-              : `Bloqueo Cloudflare al cargar páginas desde ${ctx.name}.`,
-        };
-      }
       const errMsg = bridgeErr instanceof Error ? bridgeErr.message : String(bridgeErr || '');
-      console.warn(`[BakalistBridge] ❌ Pages failed for ${ctx.name}, falling back to JS scraper:`, errMsg);
+      console.debug(`[BakalistBridge] Native pages unavailable for ${ctx.name}, falling back to JS scraper:`, errMsg);
     }
   }
 

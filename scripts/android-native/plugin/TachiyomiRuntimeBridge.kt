@@ -11,6 +11,7 @@ import dalvik.system.DelegateLastClassLoader
 import dalvik.system.DexClassLoader
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.network.NetworkPreferences
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceFactory
@@ -18,15 +19,21 @@ import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.protobuf.ProtoBuf
 import org.json.JSONArray
 import org.json.JSONObject
+import tachiyomi.core.common.preference.AndroidPreferenceStore
+import tachiyomi.core.common.preference.PreferenceStore
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.InjektRegistrar
 import uy.kohesive.injekt.api.addSingletonFactory
@@ -39,6 +46,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object TachiyomiRuntimeBridge {
     private const val TAG = "TachiyomiHost"
     private val bootstrapped = AtomicBoolean(false)
+    private val appCoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     data class LoadedSourceEntry(
         val source: Source,
@@ -51,46 +59,53 @@ object TachiyomiRuntimeBridge {
     private val sourcesById = ConcurrentHashMap<String, LoadedSourceEntry>()
     private val sourcesByPackage = ConcurrentHashMap<String, List<LoadedSourceEntry>>()
 
+    @OptIn(ExperimentalSerializationApi::class)
     @Synchronized
     fun ensureBootstrapped(context: Context) {
         if (bootstrapped.get()) return
-        Log.d(TAG, "Bootstrapping native Tachiyomi Injekt & NetworkHelper runtime...")
+        Log.d(TAG, "Bootstrapping real Mihon/Keiyoushi Injekt DI & NetworkHelper runtime...")
         val appCtx = context.applicationContext
         val application = appCtx as? Application
-        val networkHelper = NetworkHelper(appCtx)
+        val preferenceStore: PreferenceStore = AndroidPreferenceStore(appCtx)
+        val networkPreferences = NetworkPreferences(preferenceStore, isDebugBuild = false)
+        val networkHelper = NetworkHelper(appCoroutineScope, appCtx, networkPreferences)
         val jsonInstance = Json {
             ignoreUnknownKeys = true
             explicitNulls = false
             encodeDefaults = true
             isLenient = true
         }
+        val protoInstance = ProtoBuf {
+            encodeDefaults = false
+        }
 
         val registrar: InjektRegistrar = Injekt
         if (application != null) {
-            try {
-                registrar.addSingletonFactory<Application> { application }
-            } catch (t: Throwable) {
-                Log.w(TAG, "Application binding already registered: ${t.message}")
-            }
+            runCatching { registrar.addSingletonFactory<Application> { application } }
+                .onFailure { Log.w(TAG, "Application binding already registered: ${it.message}") }
+        } else {
+            Log.w(TAG, "applicationContext is not an Application instance (${appCtx.javaClass.name})")
         }
-        try {
-            registrar.addSingletonFactory<Context> { appCtx }
-        } catch (t: Throwable) {
-            Log.w(TAG, "Context binding already registered: ${t.message}")
-        }
-        try {
-            registrar.addSingletonFactory<NetworkHelper> { networkHelper }
-        } catch (t: Throwable) {
-            Log.w(TAG, "NetworkHelper binding already registered: ${t.message}")
-        }
-        try {
-            registrar.addSingletonFactory<Json> { jsonInstance }
-        } catch (t: Throwable) {
-            Log.w(TAG, "Json binding already registered: ${t.message}")
-        }
+        runCatching { registrar.addSingletonFactory<Context> { appCtx } }
+            .onFailure { Log.w(TAG, "Context binding already registered: ${it.message}") }
+        runCatching { registrar.addSingletonFactory<PreferenceStore> { preferenceStore } }
+            .onFailure { Log.w(TAG, "PreferenceStore binding already registered: ${it.message}") }
+        runCatching { registrar.addSingletonFactory<NetworkPreferences> { networkPreferences } }
+            .onFailure { Log.w(TAG, "NetworkPreferences binding already registered: ${it.message}") }
+        runCatching { registrar.addSingletonFactory<NetworkHelper> { networkHelper } }
+            .onFailure { Log.w(TAG, "NetworkHelper binding already registered: ${it.message}") }
+        runCatching { registrar.addSingletonFactory<Json> { jsonInstance } }
+            .onFailure { Log.w(TAG, "Json binding already registered: ${it.message}") }
+        runCatching { registrar.addSingletonFactory<ProtoBuf> { protoInstance } }
+            .onFailure { Log.w(TAG, "ProtoBuf binding already registered: ${it.message}") }
 
         bootstrapped.set(true)
-        Log.d(TAG, "✅ Native runtime bootstrap complete (Injekt + NetworkHelper ready)")
+        Log.d(TAG, "✅ Native runtime bootstrap complete (Injekt + NetworkHelper + Json + ProtoBuf ready)")
+    }
+
+    fun getNetworkHelper(context: Context): NetworkHelper {
+        ensureBootstrapped(context)
+        return Injekt.get()
     }
 
     fun verifyRuntime(context: Context): JSONObject {
@@ -102,8 +117,12 @@ object TachiyomiRuntimeBridge {
             "hasCatalogueSourceClass" to "eu.kanade.tachiyomi.source.CatalogueSource",
             "hasHttpSourceClass" to "eu.kanade.tachiyomi.source.online.HttpSource",
             "hasParsedHttpSourceClass" to "eu.kanade.tachiyomi.source.online.ParsedHttpSource",
+            "hasKeiSourceClass" to "keiyoushi.source.KeiSource",
             "hasNetworkHelperClass" to "eu.kanade.tachiyomi.network.NetworkHelper",
+            "hasCloudflareInterceptorClass" to "eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor",
+            "hasUncaughtExceptionInterceptorClass" to "eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor",
             "hasInjektClass" to "uy.kohesive.injekt.Injekt",
+            "hasProtoBufClass" to "kotlinx.serialization.protobuf.ProtoBuf",
             "hasRxJavaClass" to "rx.Observable",
             "hasOkHttpClass" to "okhttp3.OkHttpClient",
             "hasJsoupClass" to "org.jsoup.Jsoup",
@@ -128,10 +147,15 @@ object TachiyomiRuntimeBridge {
 
         val injektReady = try {
             val net = Injekt.get<NetworkHelper>()
-            net.defaultUserAgentProvider().isNotBlank()
+            Injekt.get<Json>()
+            Injekt.get<ProtoBuf>()
+            Injekt.get<Context>()
+            net.defaultUserAgentProvider().isNotBlank() &&
+                net.client.interceptors.any { it.javaClass.simpleName == "UncaughtExceptionInterceptor" } &&
+                net.client.interceptors.any { it.javaClass.simpleName == "CloudflareInterceptor" }
         } catch (t: Throwable) {
-            Log.e(TAG, "❌ Injekt NetworkHelper lookup failed: ${t.message}")
-            missing.put("Injekt<NetworkHelper> (${t.message})")
+            Log.e(TAG, "❌ Injekt lookup failed: ${t.message}", t)
+            missing.put("Injekt (${t.message})")
             false
         }
 
@@ -213,14 +237,12 @@ object TachiyomiRuntimeBridge {
         }
 
         val dexClassLoader: ClassLoader = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            Log.d(TAG, "Using DelegateLastClassLoader for ${resolved.packageName}")
             DelegateLastClassLoader(
                 resolved.apkPath,
                 resolved.nativeLibDir,
                 context.classLoader,
             )
         } else {
-            Log.d(TAG, "Using DexClassLoader for ${resolved.packageName}")
             DexClassLoader(
                 resolved.apkPath,
                 optimizedDir.absolutePath,
@@ -234,7 +256,6 @@ object TachiyomiRuntimeBridge {
 
         for (rawCls in resolved.classNames) {
             try {
-                Log.d(TAG, "Instantiating extension class: $rawCls")
                 val clazz = Class.forName(rawCls, false, dexClassLoader)
                 val ctor = clazz.getDeclaredConstructor().apply { isAccessible = true }
                 val instance = ctor.newInstance()
@@ -412,11 +433,15 @@ object TachiyomiRuntimeBridge {
             this.title = title?.trim().orEmpty()
         }
         val details = executeBlocking(entry.source) {
-            entry.source.getMangaDetails(manga)
+            val update = entry.source.getMangaUpdate(
+                manga = manga,
+                chapters = emptyList(),
+                fetchDetails = true,
+                fetchChapters = false,
+            )
+            update.manga()
         }
-        if (!safeInitialized(details)) {
-            details.url = manga.url
-        } else if (runCatching { details.url }.getOrNull().isNullOrBlank()) {
+        if (runCatching { details.url }.getOrNull().isNullOrBlank()) {
             details.url = manga.url
         }
         val elapsed = System.currentTimeMillis() - startedAt
@@ -446,7 +471,13 @@ object TachiyomiRuntimeBridge {
         Log.d(TAG, "🔍 Fetching chapters with NATIVE runtime: ${entry.source.name} url='${manga.url}'")
         return try {
             val chapters = executeBlocking(entry.source) {
-                entry.source.getChapterList(manga)
+                val update = entry.source.getMangaUpdate(
+                    manga = manga,
+                    chapters = emptyList(),
+                    fetchDetails = false,
+                    fetchChapters = true,
+                )
+                update.chapters()
             }
             val arr = JSONArray()
             for (ch in chapters) {
@@ -522,7 +553,7 @@ object TachiyomiRuntimeBridge {
             val resolvedImg = resolvedUrls.getOrNull(idx) ?: page.imageUrl
             if (resolvedImg.isNullOrBlank() && page.url.isBlank()) continue
             val obj = JSONObject().apply {
-                put("index", page.index)
+                put("index", idx)
                 put("pageUrl", page.url)
                 put("imageUrl", resolvedImg ?: page.url)
             }
@@ -663,16 +694,6 @@ object TachiyomiRuntimeBridge {
         }
     }
 
-    private fun safeInitialized(manga: SManga): Boolean {
-        return try {
-            val field = manga.javaClass.getDeclaredField("url")
-            field.isAccessible = true
-            field.get(manga) != null
-        } catch (_: Throwable) {
-            true
-        }
-    }
-
     private fun serializeSourceMeta(entry: LoadedSourceEntry): JSONObject {
         val src = entry.source
         val cat = src as? CatalogueSource
@@ -730,6 +751,7 @@ object TachiyomiRuntimeBridge {
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun serializeManga(entry: LoadedSourceEntry, manga: SManga): JSONObject {
         val http = entry.source as? HttpSource
         val rawUrl = runCatching { manga.url }.getOrDefault("")
@@ -738,6 +760,8 @@ object TachiyomiRuntimeBridge {
         } else {
             rawUrl
         }
+        val genresText = manga.genres.takeIf { it.isNotEmpty() }?.joinToString(", ")
+            ?: manga.genre.orEmpty()
         return JSONObject().apply {
             put("url", rawUrl)
             put("fullUrl", fullUrl)
@@ -745,13 +769,14 @@ object TachiyomiRuntimeBridge {
             put("author", manga.author ?: "")
             put("artist", manga.artist ?: "")
             put("description", manga.description ?: "")
-            put("genre", manga.genre ?: "")
+            put("genre", genresText)
             put("status", manga.status)
             put("thumbnailUrl", manga.thumbnail_url ?: "")
             put("initialized", manga.initialized)
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun serializeChapter(entry: LoadedSourceEntry, ch: SChapter): JSONObject {
         val http = entry.source as? HttpSource
         val rawUrl = runCatching { ch.url }.getOrDefault("")
@@ -760,13 +785,15 @@ object TachiyomiRuntimeBridge {
         } else {
             rawUrl
         }
+        val scanlatorText = ch.scanlators.takeIf { it.isNotEmpty() }?.joinToString(", ")
+            ?: ch.scanlator.orEmpty()
         return JSONObject().apply {
             put("url", rawUrl)
             put("fullUrl", fullUrl)
             put("name", runCatching { ch.name }.getOrDefault(""))
             put("chapterNumber", ch.chapter_number.toDouble())
             put("dateUpload", ch.date_upload)
-            put("scanlator", ch.scanlator ?: "")
+            put("scanlator", scanlatorText)
         }
     }
 
@@ -828,7 +855,6 @@ object TachiyomiRuntimeBridge {
             .filter { it.isNotEmpty() }
             .joinToString(";")
         val reqClassTrim = requestedClassName?.trim().orEmpty()
-        // If manifest declares multiple semicolon-separated classes and caller only passed one legacy class, preserve all manifest classes.
         val rawClassInput = if (rawMetaClass.contains(';') && !reqClassTrim.contains(';')) {
             rawMetaClass
         } else {
