@@ -161,6 +161,7 @@ class BakalistBridgePlugin : Plugin() {
         val packageName = call.getString("packageName", "")?.trim().orEmpty()
         val query = call.getString("query", "")?.trim().orEmpty()
         val page = call.getInt("page", 1) ?: 1
+        val timeoutMs = call.getInt("timeoutMs", 10_000)?.toLong() ?: 10_000L
 
         if (sourceId.isEmpty() && packageName.isEmpty()) {
             call.reject("Missing sourceId or packageName")
@@ -180,7 +181,7 @@ class BakalistBridgePlugin : Plugin() {
                     call.reject("Source not found: $sourceId")
                     return@execute
                 }
-                SourceInvoker.searchManga(source, query, page).fold(
+                SourceInvoker.searchManga(source, query, page, timeoutMs).fold(
                     onSuccess = { mangas ->
                         val arr = JSArray()
                         for (manga in mangas) {

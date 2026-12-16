@@ -2,8 +2,10 @@ package eu.kanade.tachiyomi.network.interceptor
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -117,6 +119,7 @@ class CloudflareInterceptor(
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun resolveWithWebView(originalRequest: Request, originalClearance: String?) {
+        val startedAt = System.currentTimeMillis()
         // We need to lock this thread until the WebView finds the challenge solution url, because
         // OkHttp doesn't support asynchronous interceptors.
         val latch = CountDownLatch(1)
@@ -141,13 +144,18 @@ class CloudflareInterceptor(
         }
         val headers = originalRequest.headers.toWebViewHeaders()
 
+        logcat(LogPriority.DEBUG) { "CloudflareInterceptor: attempting WebView bypass for ${originalRequest.url.host}" }
+
         executor.execute {
             webview = createWebView(originalRequest)
 
             fun onChallengeEvent(event: String) {
                 when (event) {
                     // The challenge cannot be solved non-interactively, abort.
-                    "interactiveBegin" -> latch.countDown()
+                    "interactiveBegin" -> {
+                        challengeFailed = true
+                        latch.countDown()
+                    }
                     "fail" -> {
                         challengeFailed = true
                         latch.countDown()
@@ -184,7 +192,9 @@ class CloudflareInterceptor(
                 override fun onPageFinished(view: WebView, url: String) {
                     if (!challengeFailed && isCleared(originalRequest.url, originalClearance)) {
                         cloudflareBypassed = true
+                        runCatching { CookieManager.getInstance().flush() }
                         latch.countDown()
+                        return
                     }
 
                     if (url == challengeUrl) {
@@ -213,6 +223,17 @@ class CloudflareInterceptor(
                     }
                 }
 
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?,
+                ) {
+                    if (request?.isForMainFrame == true) {
+                        challengeFailed = true
+                        latch.countDown()
+                    }
+                }
+
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                     // Not handling it kills the app, failing the bypass is enough
                     logcat(LogPriority.ERROR) {
@@ -228,7 +249,7 @@ class CloudflareInterceptor(
             webview.loadUrl(challengeUrl, headers)
         }
 
-        latch.awaitFor30Seconds()
+        latch.awaitForChallenge(8L)
 
         executor.execute {
             // Only destroy can be called on a WebView whose renderer is gone
@@ -255,12 +276,15 @@ class CloudflareInterceptor(
             }
         }
 
+        val elapsedMs = System.currentTimeMillis() - startedAt
         // Throw exception if we failed to bypass Cloudflare
         if (!cloudflareBypassed) {
+            logcat(LogPriority.WARN) { "CloudflareInterceptor: bypass failed/timed out for ${originalRequest.url.host} in ${elapsedMs}ms" }
             // A clearance from a failed challenge would only be rejected again
             cookieManager.remove(originalRequest.url, COOKIE_NAMES, 0)
             throw CloudflareBypassException()
         }
+        logcat(LogPriority.DEBUG) { "CloudflareInterceptor: bypassed ${originalRequest.url.host} in ${elapsedMs}ms" }
     }
 }
 

@@ -7,12 +7,18 @@ import okhttp3.HttpUrl
 
 class AndroidCookieJar : CookieJar {
 
-    private val manager by lazy { CookieManager.getInstance() }
+    private val manager by lazy {
+        CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+        }
+    }
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        if (cookies.isEmpty()) return
         val urlString = url.toString()
 
         cookies.forEach { manager.setCookie(urlString, it.toString()) }
+        runCatching { manager.flush() }
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
@@ -42,14 +48,20 @@ class AndroidCookieJar : CookieJar {
             }
         }
 
-        return cookies.split(";")
+        val removed = cookies.split(";")
             .map { it.substringBefore("=") }
             .filterNames()
             .onEach { manager.setCookie(urlString, "$it=;Max-Age=$maxAge") }
             .count()
+        if (removed > 0) {
+            runCatching { manager.flush() }
+        }
+        return removed
     }
 
     fun removeAll() {
-        manager.removeAllCookies {}
+        manager.removeAllCookies {
+            runCatching { manager.flush() }
+        }
     }
 }

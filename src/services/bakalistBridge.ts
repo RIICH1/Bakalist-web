@@ -137,6 +137,7 @@ interface BakalistBridgePluginInterface {
     packageName?: string;
     query: string;
     page?: number;
+    timeoutMs?: number;
   }): Promise<BakalistBridgeSearchResult>;
   getMangaDetails(opts: {
     sourceId?: string;
@@ -557,6 +558,7 @@ export async function searchBridgeSource(opts: {
   packageName?: string;
   query: string;
   page?: number;
+  timeoutMs?: number;
 }): Promise<BakalistBridgeSearchResult> {
   if (!isBakalistBridgeAvailable()) {
     throw new Error('BakalistBridge no disponible en este entorno.');
@@ -566,6 +568,7 @@ export async function searchBridgeSource(opts: {
     packageName: opts.packageName,
     query: opts.query,
     page: opts.page ?? 1,
+    timeoutMs: opts.timeoutMs,
   });
 }
 

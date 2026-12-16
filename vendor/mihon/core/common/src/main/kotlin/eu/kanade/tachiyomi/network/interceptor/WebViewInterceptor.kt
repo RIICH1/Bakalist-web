@@ -80,6 +80,10 @@ abstract class WebViewInterceptor(
         await(30, TimeUnit.SECONDS)
     }
 
+    fun CountDownLatch.awaitForChallenge(timeoutSeconds: Long = 8L) {
+        await(timeoutSeconds, TimeUnit.SECONDS)
+    }
+
     fun createWebView(request: Request): WebView {
         return WebView(context).apply {
             setDefaultSettings()

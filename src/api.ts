@@ -1125,6 +1125,8 @@ export async function resolveAlternativeTitles(query: string): Promise<{
   }
 }
 
+let remoteSearchCooldownUntil = 0;
+
 export async function searchInSource(params: {
   sourceId: string;
   pkg?: string;
@@ -1175,11 +1177,15 @@ export async function searchInSource(params: {
     if (directRes.results.length > 0 || directRes.status !== 'cloudflare') {
       return directRes;
     }
+    if (Date.now() < remoteSearchCooldownUntil) {
+      return directRes;
+    }
     try {
+      const remoteTimeoutMs = Math.min(3500, Math.max(1500, effectiveTimeoutMs));
       const fallbackRes = await apiFetch<typeof directRes>('/api/sources/search', {
         method: 'POST',
-        body: { ...serverPayload, timeoutMs: effectiveTimeoutMs },
-        timeoutMs: effectiveTimeoutMs + 2000,
+        body: { ...serverPayload, timeoutMs: remoteTimeoutMs },
+        timeoutMs: remoteTimeoutMs,
         signal,
       });
       if (fallbackRes.results.length > 0) {
@@ -1193,7 +1199,7 @@ export async function searchInSource(params: {
         };
       }
     } catch {
-      // Keep local Android result when remote fallback is unavailable
+      remoteSearchCooldownUntil = Date.now() + 60_000;
     }
     return directRes;
   }

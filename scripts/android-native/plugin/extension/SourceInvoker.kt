@@ -26,14 +26,17 @@ data class NativePagePayload(
 
 object SourceInvoker {
     private const val TAG = "SourceInvoker"
-    private const val CALL_TIMEOUT_MS = 30_000L
+    private const val DEFAULT_SEARCH_TIMEOUT_MS = 10_000L
+    private const val CALL_TIMEOUT_MS = 25_000L
 
     fun searchManga(
         source: WrappedSource,
         query: String,
         page: Int = 1,
+        timeoutMs: Long = DEFAULT_SEARCH_TIMEOUT_MS,
     ): Result<List<Map<String, Any?>>> {
         val safePage = page.coerceAtLeast(1)
+        val effectiveTimeoutMs = timeoutMs.coerceIn(3_000L, CALL_TIMEOUT_MS)
         val delegate: Source = source.delegate
 
         @Suppress("DEPRECATION")
@@ -42,10 +45,13 @@ object SourceInvoker {
                 IllegalStateException("${source.name} no implementa CatalogueSource"),
             )
 
-        return executeWithClassLoader(source) {
+        val startedAt = System.currentTimeMillis()
+        Log.d(TAG, "Starting native search for ${source.name} (${source.packageName}) query='$query' page=$safePage timeout=${effectiveTimeoutMs}ms")
+
+        return executeWithClassLoader(source, effectiveTimeoutMs) {
             val mangasPage = catalogue.getSearchManga(safePage, query, catalogue.getFilterList())
             val baseUrl = (delegate as? HttpSource)?.baseUrl?.trim().orEmpty().ifEmpty { source.baseUrl }
-            mangasPage.mangas.map { manga ->
+            val mapped = mangasPage.mangas.map { manga ->
                 val rawUrl = runCatching { manga.url }.getOrDefault("")
                 mapOf(
                     "url" to rawUrl,
@@ -59,6 +65,9 @@ object SourceInvoker {
                     "genre" to extractGenresFromSManga(manga),
                 )
             }
+            val elapsed = System.currentTimeMillis() - startedAt
+            Log.d(TAG, "Native search finished for ${source.name}: ${mapped.size} results in ${elapsed}ms")
+            mapped
         }
     }
 
@@ -198,13 +207,14 @@ object SourceInvoker {
 
     private fun <T> executeWithClassLoader(
         source: WrappedSource,
+        timeoutMs: Long = CALL_TIMEOUT_MS,
         block: suspend kotlinx.coroutines.CoroutineScope.() -> T,
     ): Result<T> {
         val prevCl = Thread.currentThread().contextClassLoader
         return try {
             Thread.currentThread().contextClassLoader = source.classLoader
             val value = runBlocking(Dispatchers.IO) {
-                withTimeout(CALL_TIMEOUT_MS) {
+                withTimeout(timeoutMs) {
                     block()
                 }
             }

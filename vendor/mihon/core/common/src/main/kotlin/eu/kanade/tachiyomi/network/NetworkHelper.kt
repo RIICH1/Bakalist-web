@@ -13,7 +13,6 @@ import okhttp3.Cache
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import java.io.File
-import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 @Inject
@@ -29,9 +28,9 @@ class NetworkHelper(
     private fun clientBuilder(): OkHttpClient.Builder = run {
         val builder = OkHttpClient.Builder()
             .cookieJar(cookieJar)
-            .connectTimeout(30.seconds)
-            .readTimeout(30.seconds)
-            .callTimeout(2.minutes)
+            .connectTimeout(10.seconds)
+            .readTimeout(15.seconds)
+            .callTimeout(30.seconds)
             .cache(
                 Cache(
                     directory = File(context.cacheDir, "network_cache"),

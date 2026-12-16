@@ -301,7 +301,9 @@ async function fetchWithRealisticRetryDirect(
       : effectiveSpaOptions;
     let solved = await solveCloudflareOnDevice(safeUrl, {
       interactive: false,
-      timeoutMs: activeSpaOpts?.waitForSelector ? 30000 : 25000,
+      timeoutMs: activeSpaOpts?.waitForSelector
+        ? Math.min(30000, Math.max(8000, timeoutMs))
+        : Math.min(25000, Math.max(8000, timeoutMs)),
       userAgent: effectiveCustom.userAgent,
       waitForSelector: activeSpaOpts?.waitForSelector,
       waitForTimeoutMs: activeSpaOpts?.waitForTimeoutMs,
@@ -1272,8 +1274,10 @@ async function runSingleTitleSearch(
   signal?: AbortSignal,
   mangaId?: string,
   allSearchTitles?: string[],
+  requestTimeoutMs = 15000,
 ): Promise<SingleSearchOutcome> {
   const variants = buildQueryVariants(q).slice(0, maxVariants);
+  const reqTimeoutMs = Math.max(2500, Math.min(30000, requestTimeoutMs));
 
   try {
     if (ctx.adapterId === 'mangadex') {
@@ -1282,7 +1286,7 @@ async function runSingleTitleSearch(
           `https://api.mangadex.org/manga?title=${encodeURIComponent(variant)}` +
           `&limit=18&includes[]=cover_art&order[relevance]=desc` +
           `&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica&contentRating[]=pornographic`;
-        const res = await fetchMangaDexApiDirect(apiUrl, ctx.headers, 30000, signal);
+        const res = await fetchMangaDexApiDirect(apiUrl, ctx.headers, reqTimeoutMs, signal);
         const body = res.text;
         if (looksLikeChallenge(res.status, body)) {
           return buildBlockedHttpOutcome(res.status, ctx, mangaId);
@@ -1362,7 +1366,7 @@ async function runSingleTitleSearch(
           `${ctx.baseUrl}/series?search=${encodeURIComponent(variant)}`,
           ctx.baseUrl,
           ctx.headers,
-          30000,
+          reqTimeoutMs,
           undefined,
           'GET',
           undefined,
@@ -1432,7 +1436,7 @@ async function runSingleTitleSearch(
           `${ctx.baseUrl}/search?q=${encodeURIComponent(variant)}`,
           ctx.baseUrl,
           ctx.headers,
-          30000,
+          reqTimeoutMs,
           {
             Accept: 'application/json, text/javascript, */*; q=0.01',
             'X-Requested-With': 'XMLHttpRequest',
@@ -1465,7 +1469,7 @@ async function runSingleTitleSearch(
         `${ctx.baseUrl}/filterList?page=1&sortBy=name&asc=true&alpha=${encodeURIComponent(q)}`,
         ctx.baseUrl,
         ctx.headers,
-        30000,
+        reqTimeoutMs,
         undefined,
         'GET',
         undefined,
@@ -1522,7 +1526,7 @@ async function runSingleTitleSearch(
         `${ctx.baseUrl}/search?query=${encodeURIComponent(q)}`,
         ctx.baseUrl,
         ctx.headers,
-        30000,
+        reqTimeoutMs,
         { Accept: 'application/json, */*' },
         'GET',
         undefined,
@@ -1540,7 +1544,7 @@ async function runSingleTitleSearch(
         `${ctx.baseUrl}/filterList?page=1&sortBy=name&asc=true&alpha=${encodeURIComponent(q)}`,
         ctx.baseUrl,
         ctx.headers,
-        30000,
+        reqTimeoutMs,
         undefined,
         'GET',
         undefined,
@@ -1583,7 +1587,7 @@ async function runSingleTitleSearch(
         `${ctx.baseUrl}/biblioteca?search=${encodeURIComponent(q)}`,
         ctx.baseUrl,
         ctx.headers,
-        30000,
+        reqTimeoutMs,
         undefined,
         'GET',
         undefined,
@@ -1664,7 +1668,7 @@ async function runSingleTitleSearch(
                 targetUrl,
                 domain,
                 ctx.headers,
-                30000,
+                reqTimeoutMs,
                 undefined,
                 'GET',
                 undefined,
@@ -1829,7 +1833,7 @@ async function runSingleTitleSearch(
             targetUrl,
             ctx.baseUrl,
             ctx.headers,
-            30000,
+            reqTimeoutMs,
             undefined,
             'GET',
             undefined,
@@ -1867,7 +1871,7 @@ async function runSingleTitleSearch(
           `${ctx.baseUrl}/search?q=${encodeURIComponent(variant)}`,
           ctx.baseUrl,
           ctx.headers,
-          30000,
+          reqTimeoutMs,
           undefined,
           'GET',
           undefined,
@@ -1918,7 +1922,7 @@ async function runSingleTitleSearch(
           searchUrl,
           ctx.baseUrl,
           ctx.headers,
-          30000,
+          reqTimeoutMs,
           undefined,
           'GET',
           undefined,
@@ -1976,13 +1980,16 @@ async function runSingleTitleSearch(
     let lastParseErr: string | undefined;
 
     for (const candidateUrl of candidateSearchUrls) {
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
       let res: NativeTextResponse;
       try {
         res = await fetchWithRealisticRetryDirect(
           candidateUrl,
           ctx.baseUrl,
           ctx.headers,
-          30000,
+          reqTimeoutMs,
           undefined,
           'GET',
           undefined,
@@ -2210,6 +2217,7 @@ export async function searchSourceDirect(params: {
 
   const searchStartedAt = Date.now();
   const effectiveTimeoutMs = Math.max(1000, params.timeoutMs ?? 15000);
+  const deadlineAt = searchStartedAt + effectiveTimeoutMs;
   const timeoutController = new AbortController();
   const forwardAbort = () => timeoutController.abort();
   params.signal?.addEventListener('abort', forwardAbort, { once: true });
@@ -2239,7 +2247,7 @@ export async function searchSourceDirect(params: {
         });
         const nativeBase = loaded.source.baseUrl || ctx.baseUrl;
         const testedNative: string[] = [];
-        for (const candidateQ of orderedBatch.slice(0, 4)) {
+        for (const candidateQ of orderedBatch.slice(0, 2)) {
           if (effectiveSignal.aborted) {
             throw new DOMException('Aborted', 'AbortError');
           }
@@ -2332,72 +2340,92 @@ export async function searchSourceDirect(params: {
       });
 
       if (bridgeSource) {
+        const nativeBudgetMs = Math.min(8500, Math.max(4000, Math.floor(effectiveTimeoutMs * 0.58)));
+        const nativeTimeoutSentinel = Symbol('native_timeout');
         console.log('[Extension] Search method: NATIVE (BakalistBridge)', {
           sourceId: ctx.sourceId,
           sourceName: ctx.name,
           packageName: bridgeSource.packageName,
           bridgeSourceId: bridgeSource.id || bridgeSource.sourceId,
+          nativeBudgetMs,
         });
         const nativeBase = bridgeSource.baseUrl || ctx.baseUrl;
         const testedNative: string[] = [];
-        for (const candidateQ of orderedBatch.slice(0, 4)) {
-          if (effectiveSignal.aborted) {
-            throw new DOMException('Aborted', 'AbortError');
-          }
-          testedNative.push(candidateQ);
-          const pageRes = await searchBridgeSource({
-            sourceId: bridgeSource.id || bridgeSource.sourceId,
-            packageName: bridgeSource.packageName,
-            query: candidateQ,
-            page: 1,
-          });
-          const mappedResults: SourceMangaResult[] = (pageRes.mangas ?? [])
-            .filter((m) => Boolean(m?.title && (m.fullUrl || m.url)))
-            .map((m) => {
-              const resolvedUrl = m.fullUrl || toAbsoluteUrl(m.url, nativeBase);
+
+        const runNativeAttempt = async (): Promise<SearchOut | typeof nativeTimeoutSentinel> => {
+          const perNativeCallMs = Math.min(7500, nativeBudgetMs);
+          for (const candidateQ of orderedBatch.slice(0, 2)) {
+            if (effectiveSignal.aborted) {
+              throw new DOMException('Aborted', 'AbortError');
+            }
+            testedNative.push(candidateQ);
+            const pageRes = await searchBridgeSource({
+              sourceId: bridgeSource.id || bridgeSource.sourceId,
+              packageName: bridgeSource.packageName,
+              query: candidateQ,
+              page: 1,
+              timeoutMs: perNativeCallMs,
+            });
+            const mappedResults: SourceMangaResult[] = (pageRes.mangas ?? [])
+              .filter((m) => Boolean(m?.title && (m.fullUrl || m.url)))
+              .map((m) => {
+                const resolvedUrl = m.fullUrl || toAbsoluteUrl(m.url, nativeBase);
+                return {
+                  id: m.url || resolvedUrl,
+                  title: m.title.trim(),
+                  url: resolvedUrl,
+                  coverUrl: m.thumbnailUrl ? toAbsoluteUrl(m.thumbnailUrl, nativeBase) : null,
+                  sourceId: ctx.sourceId,
+                  sourceName: ctx.name,
+                  lang: bridgeSource.lang || ctx.lang,
+                  baseUrl: nativeBase,
+                };
+              });
+
+            if (mappedResults.length > 0) {
+              console.log(
+                `[Extension] Response time: ${Date.now() - searchStartedAt} ms (BakalistBridge) -> ${ctx.name} (${mappedResults.length} results)`,
+              );
               return {
-                id: m.url || resolvedUrl,
-                title: m.title.trim(),
-                url: resolvedUrl,
-                coverUrl: m.thumbnailUrl ? toAbsoluteUrl(m.thumbnailUrl, nativeBase) : null,
                 sourceId: ctx.sourceId,
                 sourceName: ctx.name,
                 lang: bridgeSource.lang || ctx.lang,
                 baseUrl: nativeBase,
+                status: 'ok',
+                results: mappedResults.slice(0, 24),
+                matchedQuery: candidateQ,
+                testedQueries: testedNative,
+                runtime: 'native',
               };
-            });
-
-          if (mappedResults.length > 0) {
-            console.log(
-              `[Extension] Response time: ${Date.now() - searchStartedAt} ms (BakalistBridge) -> ${ctx.name} (${mappedResults.length} results)`,
-            );
-            return {
-              sourceId: ctx.sourceId,
-              sourceName: ctx.name,
-              lang: bridgeSource.lang || ctx.lang,
-              baseUrl: nativeBase,
-              status: 'ok',
-              results: mappedResults.slice(0, 24),
-              matchedQuery: candidateQ,
-              testedQueries: testedNative,
-              runtime: 'native',
-            };
+            }
           }
-        }
 
-        console.log(
-          `[Extension] Response time: ${Date.now() - searchStartedAt} ms (BakalistBridge) -> ${ctx.name} (0 results)`,
-        );
-        return {
-          sourceId: ctx.sourceId,
-          sourceName: ctx.name,
-          lang: bridgeSource.lang || ctx.lang,
-          baseUrl: nativeBase,
-          status: 'empty',
-          results: [],
-          testedQueries: testedNative,
-          runtime: 'native',
+          console.log(
+            `[Extension] Response time: ${Date.now() - searchStartedAt} ms (BakalistBridge) -> ${ctx.name} (0 results)`,
+          );
+          return {
+            sourceId: ctx.sourceId,
+            sourceName: ctx.name,
+            lang: bridgeSource.lang || ctx.lang,
+            baseUrl: nativeBase,
+            status: 'empty',
+            results: [],
+            testedQueries: testedNative,
+            runtime: 'native',
+          };
         };
+
+        const nativeOutcome = await withHardTimeout<SearchOut | typeof nativeTimeoutSentinel>(
+          runNativeAttempt(),
+          nativeBudgetMs,
+          () => nativeTimeoutSentinel,
+        );
+        if (nativeOutcome !== nativeTimeoutSentinel) {
+          return nativeOutcome;
+        }
+        console.warn(
+          `[BakalistBridge] Native search exceeded ${nativeBudgetMs}ms for ${ctx.name}, falling back to JS scraper`,
+        );
       } else {
         console.log('[Extension] Search method: JS SCRAPER (No native APK for source)', {
           sourceId: ctx.sourceId,
@@ -2433,6 +2461,10 @@ export async function searchSourceDirect(params: {
       if (effectiveSignal.aborted) {
         throw new DOMException('Aborted', 'AbortError');
       }
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs <= 1200) {
+        break;
+      }
       const candidateQ = orderedBatch[i];
       testedQueries.push(candidateQ);
       const maxVars =
@@ -2444,6 +2476,7 @@ export async function searchSourceDirect(params: {
         effectiveSignal,
         params.mangaId,
         orderedBatch,
+        Math.min(7000, Math.max(2500, remainingMs)),
       );
       if (outcome.status === 'ok' && outcome.results.length > 0) {
         console.log(
@@ -2575,7 +2608,7 @@ export async function globalSearchSourcesDirect(params: {
 
   const activeSources = ordered.filter((src) => !isSourceAutoDisabled(src.id));
   const disabledSources = ordered.filter((src) => isSourceAutoDisabled(src.id));
-  const chunkSize = Math.min(10, Math.max(1, params.concurrency ?? 8));
+  const chunkSize = Math.min(20, Math.max(1, params.concurrency ?? 20));
   const timeoutMs = Math.max(1000, params.timeoutMs ?? 15000);
   const groupsById: Record<string, GlobalSourceSearchGroup> = {};
 

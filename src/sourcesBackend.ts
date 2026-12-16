@@ -2695,7 +2695,7 @@ export async function globalSearchInstalledSources(params: {
   }
 
   const ordered = [...params.sources].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
-  const chunkSize = Math.min(10, Math.max(1, params.concurrency ?? 8));
+  const chunkSize = Math.min(20, Math.max(1, params.concurrency ?? 20));
   const perSourceTimeoutMs =
     typeof params.timeoutMs === 'number' && params.timeoutMs >= 1000
       ? params.timeoutMs

@@ -13,8 +13,8 @@ import {
   recordSourceSuccess,
 } from './source-reliability';
 
-export const DEFAULT_SEARCH_CONCURRENCY = 8;
-export const MAX_SEARCH_CONCURRENCY = 10;
+export const DEFAULT_SEARCH_CONCURRENCY = 20;
+export const MAX_SEARCH_CONCURRENCY = 20;
 export const DEFAULT_SOURCE_TIMEOUT_MS = 15_000;
 
 export type SourceSearchExecutor = typeof searchInSource;
@@ -193,143 +193,146 @@ export async function searchMangaWithFallback(
   let completed = 0;
   let failed = 0;
 
-  const chunks = chunkArray(orderedActive, concurrency);
+  const workerCount = Math.min(concurrency, total);
   console.log(
-    `[SearchFallback] Iniciando búsqueda "${cleanQuery}" en ${total} fuentes activas (chunks de ${concurrency}, timeout ${timeoutMs}ms, omitidas: ${skippedDisabledIds.length})`,
+    `[SearchFallback] Iniciando búsqueda "${cleanQuery}" en ${total} fuentes activas (pool de ${workerCount} workers, timeout ${timeoutMs}ms, omitidas: ${skippedDisabledIds.length})`,
   );
 
-  for (const chunk of chunks) {
-    if (params.signal?.aborted) break;
+  let nextIndex = 0;
+  const runWorker = async (): Promise<void> => {
+    while (!params.signal?.aborted) {
+      const idx = nextIndex;
+      if (idx >= orderedActive.length) break;
+      nextIndex += 1;
+      const src = orderedActive[idx];
+      if (!src || params.signal?.aborted) break;
 
-    await Promise.all(
-      chunk.map(async (src) => {
-        if (params.signal?.aborted) return;
+      params.onSourceStart?.(src);
+      const sourceStarted = Date.now();
+      const perSourceController = new AbortController();
+      const unlink = linkAbortSignals(params.signal, perSourceController);
 
-        params.onSourceStart?.(src);
-        const sourceStarted = Date.now();
-        const perSourceController = new AbortController();
-        const unlink = linkAbortSignals(params.signal, perSourceController);
-
-        let group: GlobalSourceSearchGroup;
-        try {
-          const searchPromise = searchFn({
-            sourceId: src.id,
-            pkg: src.pkg,
-            apkPath: src.apkPath,
-            sourceClassName: src.sourceClassName,
-            nativeSourceId: src.nativeSourceId,
-            sourceName: src.name,
-            lang: src.lang,
-            baseUrl: src.baseUrl,
-            query: cleanQuery,
-            alternativeTitles: params.alternativeTitles,
-            customHeaders: params.sourceHeaders?.[src.id],
-            mangaId: params.mangaId,
-            timeoutMs,
-            signal: perSourceController.signal,
-          });
-
-          const { value: res, timedOut } = await runWithSourceTimeout(
-            searchPromise,
-            timeoutMs,
-            perSourceController,
-            () => ({
-              sourceId: src.id,
-              sourceName: src.name,
-              lang: src.lang,
-              baseUrl: src.baseUrl,
-              status: 'error' as GlobalSourceSearchStatus,
-              results: [],
-              error: `Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s) al consultar ${src.name}. Puedes reintentar.`,
-              runtime: 'js' as const,
-            }),
-          );
-
-          if (params.signal?.aborted) return;
-
-          const durationMs = Date.now() - sourceStarted;
-          const status: GlobalSourceSearchStatus =
-            res.status ??
-            (res.results.length > 0
-              ? 'ok'
-              : res.requiresHeaders
-                ? 'cloudflare'
-                : res.error
-                  ? 'error'
-                  : 'empty');
-
-          const resolvedRuntime = res.runtime ?? 'js';
-          group = {
-            sourceId: src.id,
-            sourceName: src.name,
-            lang: src.lang,
-            baseUrl: src.baseUrl,
-            iconUrl: src.iconUrl ?? null,
-            status,
-            results: (res.results ?? []).map((r) => ({
-              ...r,
-              sourceId: src.id,
-              sourceName: src.name,
-            })),
-            matchedQuery: res.matchedQuery,
-            testedQueries: res.testedQueries,
-            requiresHeaders: res.requiresHeaders,
-            error: res.error,
-            durationMs,
-            runtime: resolvedRuntime,
-          };
-
-          if (isSearchGroupFailureStatus(status) || timedOut) {
-            recordSourceFailure(src.id, group.error, durationMs);
-          } else {
-            recordSourceSuccess(src.id, group.results.length, durationMs);
-          }
-
-          console.log(
-            `[SearchFallback] ${resolvedRuntime === 'native' ? '⚡ Nativo' : '🌐 Web'} | ${src.name} -> ${status} (${group.results.length} resultados, ${durationMs}ms)${timedOut ? ' [TIMEOUT]' : ''}`,
-          );
-        } catch (err) {
-          if (params.signal?.aborted) return;
-          const durationMs = Date.now() - sourceStarted;
-          const errMessage =
-            err instanceof Error ? err.message : `Error al consultar ${src.name}`;
-          recordSourceFailure(src.id, errMessage, durationMs);
-          console.warn(
-            `[SearchFallback] ❌ Error | ${src.name} (${durationMs}ms): ${errMessage}`,
-          );
-          group = {
-            sourceId: src.id,
-            sourceName: src.name,
-            lang: src.lang,
-            baseUrl: src.baseUrl,
-            iconUrl: src.iconUrl ?? null,
-            status: 'error',
-            results: [],
-            error: errMessage,
-            durationMs,
-            runtime: 'js',
-          };
-        } finally {
-          unlink();
-        }
-
-        if (params.signal?.aborted) return;
-
-        groupsById[src.id] = group;
-        completed += 1;
-        if (isSearchGroupFailureStatus(group.status)) {
-          failed += 1;
-        }
-
-        params.onPartialResult?.({
-          group,
-          completed,
-          total,
-          failed,
+      let group: GlobalSourceSearchGroup;
+      try {
+        const searchPromise = searchFn({
+          sourceId: src.id,
+          pkg: src.pkg,
+          apkPath: src.apkPath,
+          sourceClassName: src.sourceClassName,
+          nativeSourceId: src.nativeSourceId,
+          sourceName: src.name,
+          lang: src.lang,
+          baseUrl: src.baseUrl,
+          query: cleanQuery,
+          alternativeTitles: params.alternativeTitles,
+          customHeaders: params.sourceHeaders?.[src.id],
+          mangaId: params.mangaId,
+          timeoutMs,
+          signal: perSourceController.signal,
         });
-      }),
-    );
-  }
+
+        const { value: res, timedOut } = await runWithSourceTimeout(
+          searchPromise,
+          timeoutMs,
+          perSourceController,
+          () => ({
+            sourceId: src.id,
+            sourceName: src.name,
+            lang: src.lang,
+            baseUrl: src.baseUrl,
+            status: 'error' as GlobalSourceSearchStatus,
+            results: [],
+            error: `Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s) al consultar ${src.name}. Puedes reintentar.`,
+            runtime: 'js' as const,
+          }),
+        );
+
+        if (params.signal?.aborted) return;
+
+        const durationMs = Date.now() - sourceStarted;
+        const status: GlobalSourceSearchStatus =
+          res.status ??
+          (res.results.length > 0
+            ? 'ok'
+            : res.requiresHeaders
+              ? 'cloudflare'
+              : res.error
+                ? 'error'
+                : 'empty');
+
+        const resolvedRuntime = res.runtime ?? 'js';
+        group = {
+          sourceId: src.id,
+          sourceName: src.name,
+          lang: src.lang,
+          baseUrl: src.baseUrl,
+          iconUrl: src.iconUrl ?? null,
+          status,
+          results: (res.results ?? []).map((r) => ({
+            ...r,
+            sourceId: src.id,
+            sourceName: src.name,
+          })),
+          matchedQuery: res.matchedQuery,
+          testedQueries: res.testedQueries,
+          requiresHeaders: res.requiresHeaders,
+          error: res.error,
+          durationMs,
+          runtime: resolvedRuntime,
+        };
+
+        if (isSearchGroupFailureStatus(status) || timedOut) {
+          recordSourceFailure(src.id, group.error, durationMs);
+        } else {
+          recordSourceSuccess(src.id, group.results.length, durationMs);
+        }
+
+        console.log(
+          `[SearchFallback] ${resolvedRuntime === 'native' ? '⚡ Nativo' : '🌐 Web'} | ${src.name} -> ${status} (${group.results.length} resultados, ${durationMs}ms)${timedOut ? ' [TIMEOUT]' : ''}`,
+        );
+      } catch (err) {
+        if (params.signal?.aborted) return;
+        const durationMs = Date.now() - sourceStarted;
+        const errMessage =
+          err instanceof Error ? err.message : `Error al consultar ${src.name}`;
+        recordSourceFailure(src.id, errMessage, durationMs);
+        console.warn(
+          `[SearchFallback] ❌ Error | ${src.name} (${durationMs}ms): ${errMessage}`,
+        );
+        group = {
+          sourceId: src.id,
+          sourceName: src.name,
+          lang: src.lang,
+          baseUrl: src.baseUrl,
+          iconUrl: src.iconUrl ?? null,
+          status: 'error',
+          results: [],
+          error: errMessage,
+          durationMs,
+          runtime: 'js',
+        };
+      } finally {
+        unlink();
+      }
+
+      if (params.signal?.aborted) return;
+
+      groupsById[src.id] = group;
+      completed += 1;
+      if (isSearchGroupFailureStatus(group.status)) {
+        failed += 1;
+      }
+
+      params.onPartialResult?.({
+        group,
+        completed,
+        total,
+        failed,
+      });
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
   const orderedGroups = params.sources
     .map((s) => groupsById[s.id])
