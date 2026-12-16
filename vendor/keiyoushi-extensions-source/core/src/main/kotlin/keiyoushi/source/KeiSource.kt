@@ -473,7 +473,7 @@ abstract class KeiSource : HttpSource() {
      *
      * Works on Komikku, and on apps with tachiyomix 1.7 through `SMangaUpdate.related`
      */
-    override val supportsRelatedMangas get() = false
+    open val supportsRelatedMangas get() = false
 
     /**
      * Whether to fall back to searching the source by the manga's title if a direct related manga list is unavailable.
@@ -481,12 +481,6 @@ abstract class KeiSource : HttpSource() {
      * Only works on Komikku
      */
     protected open val supportRelatedMangasBySearch get() = false
-
-    @Deprecated("Hidden", level = DeprecationLevel.HIDDEN)
-    final override val disableRelatedMangasBySearch get() = !supportRelatedMangasBySearch
-
-    @Deprecated("Hidden", level = DeprecationLevel.HIDDEN)
-    final override val disableRelatedMangas get() = false
 
     /**
      * Fetches a list of related manga for the specified manga.
@@ -497,8 +491,6 @@ abstract class KeiSource : HttpSource() {
      * @return A list of related [SManga].
      */
     open suspend fun getRelatedMangaList(manga: SManga): List<SManga> = emptyList()
-
-    final override suspend fun fetchRelatedMangaList(manga: LibSManga): List<LibSManga> = getRelatedMangaList(manga.toCore()).map { it.toLib() }
 
     /**
      * Returns the absolute web URL for the provided manga.
