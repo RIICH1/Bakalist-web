@@ -283,6 +283,7 @@ export async function searchMangaWithFallback(
           error: res.error,
           durationMs,
           runtime: resolvedRuntime,
+          viaCloudflareFallback: res.viaCloudflareFallback,
         };
 
         if (isSearchGroupFailureStatus(status) || timedOut) {

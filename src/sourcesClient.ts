@@ -36,6 +36,7 @@ import {
   getBridgeChapterList,
   getBridgePageList,
   isBakalistBridgeAvailable,
+  isBridgeCloudflareError,
   searchBridgeSource,
 } from './services/bakalistBridge';
 import { ensureNativeRuntimeSourceLoaded } from './services/extension-discovery';
@@ -173,6 +174,7 @@ interface DirectSpaOptions {
   waitForSelector?: string;
   waitForTimeoutMs?: number;
   preferWebView?: boolean;
+  skipSilentWebView?: boolean;
 }
 
 async function fetchWithRealisticRetryDirect(
@@ -209,6 +211,7 @@ async function fetchWithRealisticRetryDirect(
       : undefined);
 
   const preferWebViewFirst =
+    !effectiveSpaOptions?.skipSilentWebView &&
     isHtmlCandidate &&
     isNativeCfSolverAvailable() &&
     (Boolean(effectiveSpaOptions?.preferWebView) ||
@@ -287,6 +290,7 @@ async function fetchWithRealisticRetryDirect(
 
   const isChallenge = looksLikeChallenge(res.status, res.text);
   if (
+    !effectiveSpaOptions?.skipSilentWebView &&
     res.status !== 429 &&
     isNativeCfSolverAvailable() &&
     method === 'GET' &&
@@ -1275,9 +1279,13 @@ async function runSingleTitleSearch(
   mangaId?: string,
   allSearchTitles?: string[],
   requestTimeoutMs = 15000,
+  skipSilentWebView = false,
 ): Promise<SingleSearchOutcome> {
   const variants = buildQueryVariants(q).slice(0, maxVariants);
   const reqTimeoutMs = Math.max(2500, Math.min(30000, requestTimeoutMs));
+  const noWebViewSpaOpts: DirectSpaOptions | undefined = skipSilentWebView
+    ? { skipSilentWebView: true }
+    : undefined;
 
   try {
     if (ctx.adapterId === 'mangadex') {
@@ -1371,6 +1379,7 @@ async function runSingleTitleSearch(
           'GET',
           undefined,
           signal,
+          noWebViewSpaOpts,
         );
         const html = res.text;
         if (looksLikeChallenge(res.status, html)) {
@@ -1645,7 +1654,8 @@ async function runSingleTitleSearch(
       const zonaTmoSpaOptions: DirectSpaOptions = {
         waitForSelector: '.element, .media-list, .media, .manga-item, a[href*="/library/manga/"], a[href*="/manga/"]',
         waitForTimeoutMs: 5000,
-        preferWebView: true,
+        preferWebView: !skipSilentWebView,
+        skipSilentWebView,
       };
       const allQueriesForScore = [q, ...(allSearchTitles ?? [])];
 
@@ -1994,6 +2004,7 @@ async function runSingleTitleSearch(
           'GET',
           undefined,
           signal,
+          noWebViewSpaOpts,
         );
       } catch (err) {
         if (signal?.aborted || isAbortError(err)) throw err;
@@ -2171,6 +2182,7 @@ export async function searchSourceDirect(params: {
   requiresHeaders?: boolean;
   error?: string;
   runtime?: 'native' | 'js' | 'server';
+  viaCloudflareFallback?: boolean;
 }> {
   if (params.signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
@@ -2217,7 +2229,10 @@ export async function searchSourceDirect(params: {
     requiresHeaders?: boolean;
     error?: string;
     runtime?: 'native' | 'js' | 'server';
+    viaCloudflareFallback?: boolean;
   };
+
+  let fellBackFromNativeCloudflare = false;
 
   const searchStartedAt = Date.now();
   const effectiveTimeoutMs = Math.max(1000, params.timeoutMs ?? JS_SEARCH_TIMEOUT_MS);
@@ -2352,6 +2367,7 @@ export async function searchSourceDirect(params: {
         const nativeBudgetMs = Math.min(NATIVE_SEARCH_TIMEOUT_MS, Math.max(8000, effectiveTimeoutMs));
         const nativeDeadlineAt = Date.now() + nativeBudgetMs;
         const nativeTimeoutSentinel = Symbol('native_timeout');
+        const nativeCloudflareSentinel = Symbol('native_cloudflare_required');
         console.log('[Extension] Search method: NATIVE (BakalistBridge)', {
           sourceId: ctx.sourceId,
           sourceName: ctx.name,
@@ -2362,7 +2378,9 @@ export async function searchSourceDirect(params: {
         const nativeBase = bridgeSource.baseUrl || ctx.baseUrl;
         const testedNative: string[] = [];
 
-        const runNativeAttempt = async (): Promise<SearchOut | typeof nativeTimeoutSentinel> => {
+        const runNativeAttempt = async (): Promise<
+          SearchOut | typeof nativeTimeoutSentinel | typeof nativeCloudflareSentinel
+        > => {
           for (const candidateQ of orderedBatch.slice(0, 6)) {
             if (effectiveSignal.aborted) {
               throw new DOMException('Aborted', 'AbortError');
@@ -2374,13 +2392,37 @@ export async function searchSourceDirect(params: {
             const perNativeCallMs = Math.min(12_000, Math.max(4_000, remainingNativeMs));
             params.onTitleAttempt?.(candidateQ);
             testedNative.push(candidateQ);
-            const pageRes = await searchBridgeSource({
-              sourceId: bridgeSource.id || bridgeSource.sourceId,
-              packageName: bridgeSource.packageName,
-              query: candidateQ,
-              page: 1,
-              timeoutMs: perNativeCallMs,
-            });
+
+            let pageRes;
+            try {
+              pageRes = await searchBridgeSource({
+                sourceId: bridgeSource.id || bridgeSource.sourceId,
+                packageName: bridgeSource.packageName,
+                query: candidateQ,
+                page: 1,
+                timeoutMs: perNativeCallMs,
+              });
+            } catch (callErr) {
+              if (isBridgeCloudflareError(callErr)) {
+                console.warn(
+                  `[BakalistBridge] ${ctx.name} necesita Cloudflare en nativo (${callErr instanceof Error ? callErr.message : String(callErr)}) -> fallback inmediato a JS`,
+                );
+                return nativeCloudflareSentinel;
+              }
+              throw callErr;
+            }
+
+            if (
+              pageRes.needsCloudflare ||
+              pageRes.requiresJsFallback ||
+              pageRes.status === 'cloudflare_required'
+            ) {
+              console.warn(
+                `[BakalistBridge] ${ctx.name} marcó cloudflare_required (${pageRes.error || 'sin detalle'}) -> fallback inmediato a JS`,
+              );
+              return nativeCloudflareSentinel;
+            }
+
             const mappedResults: SourceMangaResult[] = (pageRes.mangas ?? [])
               .filter((m) => Boolean(m?.title && (m.fullUrl || m.url)))
               .map((m) => {
@@ -2430,17 +2472,19 @@ export async function searchSourceDirect(params: {
           };
         };
 
-        const nativeOutcome = await withHardTimeout<SearchOut | typeof nativeTimeoutSentinel>(
-          runNativeAttempt(),
-          nativeBudgetMs,
-          () => nativeTimeoutSentinel,
-        );
-        if (nativeOutcome !== nativeTimeoutSentinel) {
+        const nativeOutcome = await withHardTimeout<
+          SearchOut | typeof nativeTimeoutSentinel | typeof nativeCloudflareSentinel
+        >(runNativeAttempt(), nativeBudgetMs, () => nativeTimeoutSentinel);
+
+        if (nativeOutcome === nativeCloudflareSentinel) {
+          fellBackFromNativeCloudflare = true;
+        } else if (nativeOutcome !== nativeTimeoutSentinel) {
           return nativeOutcome;
+        } else {
+          console.warn(
+            `[BakalistBridge] Native search exceeded ${nativeBudgetMs}ms for ${ctx.name}, falling back to JS scraper`,
+          );
         }
-        console.warn(
-          `[BakalistBridge] Native search exceeded ${nativeBudgetMs}ms for ${ctx.name}, falling back to JS scraper`,
-        );
       } else {
         console.log('[Extension] Search method: JS SCRAPER (No native APK for source)', {
           sourceId: ctx.sourceId,
@@ -2450,6 +2494,9 @@ export async function searchSourceDirect(params: {
       }
     } catch (bridgeErr) {
       if (isAbortError(bridgeErr)) throw bridgeErr;
+      if (isBridgeCloudflareError(bridgeErr)) {
+        fellBackFromNativeCloudflare = true;
+      }
       const bridgeMsg =
         bridgeErr instanceof Error
           ? bridgeErr.message
@@ -2467,7 +2514,7 @@ export async function searchSourceDirect(params: {
     });
   }
 
-  const runSearchLoop = async (): Promise<SearchOut> => {
+  const runSearchLoop = async (viaCfFallback: boolean): Promise<SearchOut> => {
     const testedQueries: string[] = [];
     let bestFailure: SingleSearchOutcome | null = null;
     let cloudflareHits = 0;
@@ -2493,10 +2540,11 @@ export async function searchSourceDirect(params: {
         params.mangaId,
         orderedBatch,
         Math.min(12_000, Math.max(3_000, remainingMs)),
+        viaCfFallback,
       );
       if (outcome.status === 'ok' && outcome.results.length > 0) {
         console.log(
-          `[Extension] Response time: ${Date.now() - searchStartedAt} ms (JS SCRAPER) -> ${ctx.name} (${outcome.results.length} results)`,
+          `[Extension] Response time: ${Date.now() - searchStartedAt} ms (JS SCRAPER${viaCfFallback ? ' CF fallback' : ''}) -> ${ctx.name} (${outcome.results.length} results)`,
         );
         return {
           sourceId: ctx.sourceId,
@@ -2508,6 +2556,7 @@ export async function searchSourceDirect(params: {
           matchedQuery: candidateQ,
           testedQueries,
           runtime: 'js',
+          viaCloudflareFallback: viaCfFallback || undefined,
         };
       }
       if (!bestFailure || bestFailure.status === 'empty') {
@@ -2525,23 +2574,24 @@ export async function searchSourceDirect(params: {
     }
 
     console.log(
-      `[Extension] Response time: ${Date.now() - searchStartedAt} ms (JS SCRAPER) -> ${ctx.name} (${bestFailure?.status ?? 'empty'})`,
+      `[Extension] Response time: ${Date.now() - searchStartedAt} ms (JS SCRAPER${viaCfFallback ? ' CF fallback' : ''}) -> ${ctx.name} (${bestFailure?.status ?? 'empty'})`,
     );
     return {
       sourceId: ctx.sourceId,
       sourceName: ctx.name,
       lang: ctx.lang,
       baseUrl: ctx.baseUrl,
-      status: bestFailure?.status ?? 'empty',
+      status: bestFailure?.status ?? (viaCfFallback ? 'cloudflare' : 'empty'),
       results: [],
       testedQueries,
-      requiresHeaders: bestFailure?.requiresHeaders,
+      requiresHeaders: bestFailure?.requiresHeaders ?? (viaCfFallback ? true : undefined),
       error: bestFailure?.error,
       runtime: 'js',
+      viaCloudflareFallback: viaCfFallback || undefined,
     };
   };
 
-    return runSearchLoop();
+    return runSearchLoop(fellBackFromNativeCloudflare);
   };
 
   try {

@@ -43,6 +43,21 @@ export interface CachedCfSession {
 
 const memorySessions = new Map<string, CachedCfSession>();
 const inflightSolves = new Map<string, Promise<CloudflareSolveResult>>();
+let silentWebViewQueue: Promise<void> = Promise.resolve();
+
+async function withSilentWebViewLock<T>(task: () => Promise<T>): Promise<T> {
+  const previous = silentWebViewQueue;
+  let release!: () => void;
+  silentWebViewQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release();
+  }
+}
 
 function getOriginKey(rawUrl: string): string | null {
   try {
@@ -205,14 +220,16 @@ export async function solveCloudflareOnDevice(
 
   const promise = (async (): Promise<CloudflareSolveResult> => {
     try {
-      const res = await CloudflareSolver.solveChallenge({
-        url,
-        interactive,
-        timeoutMs,
-        userAgent: options.userAgent,
-        waitForSelector: options.waitForSelector,
-        waitForTimeoutMs: options.waitForTimeoutMs,
-      });
+      const invoke = () =>
+        CloudflareSolver.solveChallenge({
+          url,
+          interactive,
+          timeoutMs,
+          userAgent: options.userAgent,
+          waitForSelector: options.waitForSelector,
+          waitForTimeoutMs: options.waitForTimeoutMs,
+        });
+      const res = interactive ? await invoke() : await withSilentWebViewLock(invoke);
       if (res?.solved) {
         if (res.cookie) {
           saveCfSession(res.url || url, res.cookie, res.userAgent || '');
@@ -295,13 +312,15 @@ export async function scrapePageOnDevice(
 
   const task = (async (): Promise<CloudflareSolveResult> => {
     try {
-      const res = await CloudflareSolver.scrapePage({
-        url,
-        timeoutMs: options.timeoutMs ?? 20000,
-        userAgent: options.userAgent,
-        waitForSelector: options.waitForSelector,
-        waitForTimeoutMs: options.waitForTimeoutMs ?? 4500,
-      });
+      const res = await withSilentWebViewLock(() =>
+        CloudflareSolver.scrapePage({
+          url,
+          timeoutMs: options.timeoutMs ?? 20000,
+          userAgent: options.userAgent,
+          waitForSelector: options.waitForSelector,
+          waitForTimeoutMs: options.waitForTimeoutMs ?? 4500,
+        }),
+      );
       if (res?.solved) {
         if (res.cookie) {
           saveCfSession(res.url || url, res.cookie, res.userAgent || '');

@@ -86,6 +86,10 @@ export interface BakalistBridgeSearchResult {
   baseUrl: string;
   durationMs: number;
   runtime: 'native';
+  status?: string;
+  needsCloudflare?: boolean;
+  requiresJsFallback?: boolean;
+  error?: string;
   mangas: BakalistBridgeMangaItem[];
 }
 
@@ -632,8 +636,14 @@ export function isBridgeCloudflareError(error: unknown): boolean {
   const msg = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
   return (
     msg.includes('cloudflare') ||
+    msg.includes('needs cloudflare') ||
+    msg.includes('use js fallback') ||
+    msg.includes('cloudflare_required') ||
+    msg.includes('cf-mitigated') ||
     msg.includes('http 403') ||
     msg.includes('http 503') ||
+    msg.includes('http_403') ||
+    msg.includes('http_503') ||
     msg.includes('status code 403') ||
     msg.includes('status code 503') ||
     msg.includes('failed to bypass')

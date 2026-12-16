@@ -3,6 +3,7 @@ package __APP_ID__.extension
 import android.util.Log
 import __APP_ID__.extension.model.WrappedSource
 import eu.kanade.tachiyomi.network.HttpException
+import eu.kanade.tachiyomi.network.interceptor.CloudflareRequiredException
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.Page
@@ -220,12 +221,35 @@ object SourceInvoker {
             }
             Result.success(value)
         } catch (t: Throwable) {
+            if (isCloudflareRequired(t)) {
+                val msg = "CLOUDFLARE_REQUIRED: ${source.name} needs Cloudflare, use JS fallback"
+                Log.w(TAG, "Cloudflare detected in ${source.name} (${source.packageName}), delegating to JS fallback")
+                return Result.failure(CloudflareRequiredException(msg))
+            }
             val formatted = formatErrorMessage(source, t)
             Log.e(TAG, "Error invoking ${source.name} (${source.packageName}): $formatted", t)
             Result.failure(RuntimeException(formatted, t))
         } finally {
             Thread.currentThread().contextClassLoader = prevCl
         }
+    }
+
+    private fun isCloudflareRequired(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        val visited = HashSet<Throwable>()
+        while (cur != null && visited.add(cur)) {
+            if (cur is CloudflareRequiredException) return true
+            val msg = cur.message?.lowercase().orEmpty()
+            if (
+                msg.contains("cloudflare_required") ||
+                msg.contains("needs cloudflare") ||
+                msg.contains("use js fallback")
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
     }
 
     @Suppress("DEPRECATION")

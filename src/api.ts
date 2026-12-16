@@ -1155,6 +1155,7 @@ export async function searchInSource(params: {
   requiresHeaders?: boolean;
   error?: string;
   runtime?: 'native' | 'js' | 'server';
+  viaCloudflareFallback?: boolean;
 }> {
   const { signal, pkg, apkPath, sourceClassName, nativeSourceId, timeoutMs, onTitleAttempt, ...serverPayload } = params;
   if (signal?.aborted) {
@@ -1194,6 +1195,7 @@ export async function searchInSource(params: {
         return {
           ...fallbackRes,
           runtime: fallbackRes.runtime ?? 'server',
+          viaCloudflareFallback: directRes.viaCloudflareFallback || fallbackRes.viaCloudflareFallback,
           results: fallbackRes.results.map((r) => ({
             ...r,
             coverUrl: r.coverUrl ? resolveApiUrl(r.coverUrl) : r.coverUrl,

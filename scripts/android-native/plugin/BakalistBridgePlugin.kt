@@ -6,6 +6,7 @@ import __APP_ID__.extension.ExtensionLoadSummary
 import __APP_ID__.extension.ExtensionManager
 import __APP_ID__.extension.SourceInvoker
 import __APP_ID__.reader.NativeReaderActivity
+import eu.kanade.tachiyomi.network.interceptor.CloudflareRequiredException
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -215,13 +216,53 @@ class BakalistBridgePlugin : Plugin() {
                         )
                     },
                     onFailure = { error ->
-                        Log.e(TAG, "searchInSource failed (${source.name}): ${error.message}", error)
-                        call.reject("Search failed: ${error.message ?: error.javaClass.simpleName}")
+                        if (isCloudflareRequiredError(error)) {
+                            val cfMsg = error.message ?: "Source needs Cloudflare, use JS fallback"
+                            Log.w(TAG, "searchInSource needs Cloudflare (${source.name}), falling back to JS: $cfMsg")
+                            call.resolve(
+                                JSObject().apply {
+                                    put("sourceId", source.id.toString())
+                                    put("sourceName", source.name)
+                                    put("lang", source.lang)
+                                    put("baseUrl", source.baseUrl)
+                                    put("durationMs", System.currentTimeMillis() - startedAt)
+                                    put("runtime", "native")
+                                    put("status", "cloudflare_required")
+                                    put("needsCloudflare", true)
+                                    put("requiresJsFallback", true)
+                                    put("error", cfMsg)
+                                    put("mangas", JSArray())
+                                },
+                            )
+                        } else {
+                            Log.e(TAG, "searchInSource failed (${source.name}): ${error.message}", error)
+                            call.reject("Search failed: ${error.message ?: error.javaClass.simpleName}")
+                        }
                     },
                 )
             } catch (t: Throwable) {
-                Log.e(TAG, "searchInSource failed: ${t.message}", t)
-                call.reject("Search failed: ${t.message ?: t.javaClass.simpleName}")
+                if (isCloudflareRequiredError(t)) {
+                    val cfMsg = t.message ?: "Source needs Cloudflare, use JS fallback"
+                    Log.w(TAG, "searchInSource caught Cloudflare (${sourceId}), falling back to JS: $cfMsg")
+                    call.resolve(
+                        JSObject().apply {
+                            put("sourceId", sourceId)
+                            put("sourceName", sourceId)
+                            put("lang", "")
+                            put("baseUrl", "")
+                            put("durationMs", System.currentTimeMillis() - startedAt)
+                            put("runtime", "native")
+                            put("status", "cloudflare_required")
+                            put("needsCloudflare", true)
+                            put("requiresJsFallback", true)
+                            put("error", cfMsg)
+                            put("mangas", JSArray())
+                        },
+                    )
+                } else {
+                    Log.e(TAG, "searchInSource failed: ${t.message}", t)
+                    call.reject("Search failed: ${t.message ?: t.javaClass.simpleName}")
+                }
             }
         }
     }
@@ -271,8 +312,12 @@ class BakalistBridgePlugin : Plugin() {
                         call.resolve(obj)
                     },
                     onFailure = { error ->
-                        Log.e(TAG, "getMangaDetails failed (${source.name}): ${error.message}", error)
-                        call.reject("Failed to get details: ${error.message ?: error.javaClass.simpleName}")
+                        if (isCloudflareRequiredError(error)) {
+                            call.reject("CLOUDFLARE_REQUIRED: ${error.message ?: "Source needs Cloudflare, use JS fallback"}")
+                        } else {
+                            Log.e(TAG, "getMangaDetails failed (${source.name}): ${error.message}", error)
+                            call.reject("Failed to get details: ${error.message ?: error.javaClass.simpleName}")
+                        }
                     },
                 )
             } catch (t: Throwable) {
@@ -333,8 +378,12 @@ class BakalistBridgePlugin : Plugin() {
                         )
                     },
                     onFailure = { error ->
-                        Log.e(TAG, "getChapterList failed (${source.name}): ${error.message}", error)
-                        call.reject("Failed to get chapters: ${error.message ?: error.javaClass.simpleName}")
+                        if (isCloudflareRequiredError(error)) {
+                            call.reject("CLOUDFLARE_REQUIRED: ${error.message ?: "Source needs Cloudflare, use JS fallback"}")
+                        } else {
+                            Log.e(TAG, "getChapterList failed (${source.name}): ${error.message}", error)
+                            call.reject("Failed to get chapters: ${error.message ?: error.javaClass.simpleName}")
+                        }
                     },
                 )
             } catch (t: Throwable) {
@@ -398,8 +447,12 @@ class BakalistBridgePlugin : Plugin() {
                         )
                     },
                     onFailure = { error ->
-                        Log.e(TAG, "getPageList failed (${source.name}): ${error.message}", error)
-                        call.reject("Failed to get pages: ${error.message ?: error.javaClass.simpleName}")
+                        if (isCloudflareRequiredError(error)) {
+                            call.reject("CLOUDFLARE_REQUIRED: ${error.message ?: "Source needs Cloudflare, use JS fallback"}")
+                        } else {
+                            Log.e(TAG, "getPageList failed (${source.name}): ${error.message}", error)
+                            call.reject("Failed to get pages: ${error.message ?: error.javaClass.simpleName}")
+                        }
                     },
                 )
             } catch (t: Throwable) {
@@ -568,6 +621,24 @@ class BakalistBridgePlugin : Plugin() {
             put("sources", sourcesArr)
             put("failed", failedArr)
         }
+    }
+
+    private fun isCloudflareRequiredError(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        val visited = HashSet<Throwable>()
+        while (cur != null && visited.add(cur)) {
+            if (cur is CloudflareRequiredException) return true
+            val msg = cur.message?.lowercase().orEmpty()
+            if (
+                msg.contains("cloudflare_required") ||
+                msg.contains("needs cloudflare") ||
+                msg.contains("use js fallback")
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
     }
 
     companion object {

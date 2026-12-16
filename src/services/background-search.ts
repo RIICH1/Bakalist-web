@@ -595,15 +595,27 @@ export class BackgroundSearchService {
           };
           job.totalResults = computeTotalResults(job.groupsById);
 
+          const runtimeTag =
+            group.runtime === 'native'
+              ? 'nativo OK'
+              : group.viaCloudflareFallback
+                ? 'JS fallback'
+                : (group.runtime ?? 'js');
+
           if (group.results.length > 0) {
             addSearchDiagnosticLog(
               'info',
-              `${group.sourceName} [${group.runtime ?? 'js'}]: ${group.results.length} resultados con "${group.matchedQuery ?? job.query}" (${group.durationMs}ms)`,
+              `${group.sourceName} [${runtimeTag}]: ${group.results.length} resultados con "${group.matchedQuery ?? job.query}" (${group.durationMs}ms)`,
+            );
+          } else if (group.viaCloudflareFallback) {
+            addSearchDiagnosticLog(
+              'warn',
+              `${group.sourceName} [JS fallback]: ${group.status} — ${group.error || 'requiere Cloudflare (sin resultados)'} (${group.durationMs}ms)`,
             );
           } else if (isSearchGroupFailureStatus(group.status)) {
             addSearchDiagnosticLog(
               group.status === 'error' ? 'error' : 'warn',
-              `${group.sourceName} [${group.runtime ?? 'js'}]: ${group.status} — ${group.error || 'sin detalle'} (${group.durationMs}ms)`,
+              `${group.sourceName} [${runtimeTag}]: ${group.status} — ${group.error || 'sin detalle'} (${group.durationMs}ms)`,
             );
           }
           if (completed > 0 && completed % 15 === 0 && completed < total) {
@@ -755,21 +767,27 @@ export class BackgroundSearchService {
 
       const durationMs = Date.now() - started;
       const resolvedRuntime = res.runtime ?? 'js';
+      const runtimeTag =
+        resolvedRuntime === 'native'
+          ? 'nativo OK'
+          : res.viaCloudflareFallback
+            ? 'JS fallback'
+            : resolvedRuntime;
       console.log(
-        `[SourcesSearch] Retry ${resolvedRuntime === 'native' ? '⚡ Nativo' : '🌐 Web'} | ${params.source.name} -> ${status} (${res.results.length} resultados, ${durationMs}ms)`,
+        `[SourcesSearch] Retry ${resolvedRuntime === 'native' ? '⚡ Nativo' : res.viaCloudflareFallback ? '🔄 JS fallback' : '🌐 Web'} | ${params.source.name} -> ${status} (${res.results.length} resultados, ${durationMs}ms)`,
       );
 
       if (isSearchGroupFailureStatus(status)) {
         recordSourceFailure(params.source.id, res.error, durationMs);
         addSearchDiagnosticLog(
           'warn',
-          `Reintento ${params.source.name} [${resolvedRuntime}]: ${status} — ${res.error || 'sin detalle'} (${durationMs}ms)`,
+          `Reintento ${params.source.name} [${runtimeTag}]: ${status} — ${res.error || 'sin detalle'} (${durationMs}ms)`,
         );
       } else {
         recordSourceSuccess(params.source.id, res.results.length, durationMs);
         addSearchDiagnosticLog(
           'info',
-          `Reintento ${params.source.name} [${resolvedRuntime}]: ${res.results.length} resultados (${durationMs}ms)`,
+          `Reintento ${params.source.name} [${runtimeTag}]: ${res.results.length} resultados (${durationMs}ms)`,
         );
       }
 
@@ -788,6 +806,7 @@ export class BackgroundSearchService {
         matchedQuery: res.matchedQuery,
         testedQueries: res.testedQueries,
         requiresHeaders: res.requiresHeaders,
+        viaCloudflareFallback: res.viaCloudflareFallback,
         error: res.error,
         durationMs,
         runtime: resolvedRuntime,

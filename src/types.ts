@@ -315,6 +315,7 @@ export interface GlobalSourceSearchGroup {
   error?: string;
   durationMs: number;
   runtime?: 'native' | 'js' | 'server';
+  viaCloudflareFallback?: boolean;
 }
 
 export interface GlobalSourceSearchResponse {

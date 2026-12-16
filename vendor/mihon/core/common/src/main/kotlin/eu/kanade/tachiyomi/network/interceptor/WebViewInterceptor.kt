@@ -62,18 +62,10 @@ abstract class WebViewInterceptor(
         return intercept(chain, request, response)
     }
 
-    /**
-     * Returns whether a WebView can be used, initializing it if so.
-     */
     protected fun prepareWebView(): Boolean {
-        if (!WebViewUtil.supportsWebView(context)) {
-            scope.launch(Dispatchers.Main) {
-                context.toast(MR.strings.information_webview_required, Toast.LENGTH_LONG)
-            }
-            return false
-        }
-        initWebView
-        return true
+        // Capacitor hosts the app inside a WebView; background WebView creation in OkHttp
+        // interceptors can collide with the host WebView renderer process.
+        return false
     }
 
     fun CountDownLatch.awaitFor30Seconds() {
