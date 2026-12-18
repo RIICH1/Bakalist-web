@@ -165,6 +165,52 @@ async function startServer() {
   app.get('/api/image-proxy', handleImageProxy);
   app.get('/api/proxy/image', handleImageProxy);
 
+  app.get('/api/ann/xml', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Missing url parameter' });
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: 'Invalid ANN url' });
+      return;
+    }
+    const allowedHosts = new Set(['cdn.animenewsnetwork.com', 'www.animenewsnetwork.com']);
+    const allowedPath =
+      parsed.pathname === '/encyclopedia/api.xml' ||
+      parsed.pathname === '/encyclopedia/reports.xml';
+    if (parsed.protocol !== 'https:' || !allowedHosts.has(parsed.hostname) || !allowedPath) {
+      res.status(403).json({ error: 'Disallowed ANN endpoint' });
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const upstream = await fetch(parsed.toString(), {
+        headers: {
+          Accept: 'application/xml, text/xml, */*',
+          'User-Agent': 'Bakalist/1.0 (+https://github.com/RIICH1/Bakalist-web)',
+        },
+        signal: controller.signal,
+      });
+      const text = await upstream.text();
+      res
+        .status(upstream.status)
+        .setHeader('Content-Type', upstream.headers.get('content-type') || 'application/xml; charset=utf-8')
+        .setHeader('Cache-Control', 'public, max-age=3600')
+        .send(text);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'ANN request failed',
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   app.get('/api/sources/catalog', async (req, res) => {
     const repoUrl = typeof req.query.repo === 'string' ? req.query.repo : undefined;
     const lang = typeof req.query.lang === 'string' ? req.query.lang : 'Todos';

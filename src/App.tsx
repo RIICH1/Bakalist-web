@@ -23,6 +23,7 @@ import {
 } from './api';
 import { useActiveBackgroundSearches } from './hooks/useBackgroundSearch';
 import { useExtensionUpdates } from './hooks/useExtensionUpdates';
+import { useMode } from './hooks/useMode';
 import { isSensitiveExtension, rememberCachedExtension } from './keiyoushiClient';
 import { queryClient } from './lib/queryClient';
 import { loadOfflinePayload } from './muClient';
@@ -62,8 +63,10 @@ import type {
 } from './types';
 import { AccountScreen } from './components/AccountScreen';
 import { AgendaScreen } from './components/AgendaScreen';
+import { AnimeCalendarTab } from './components/AnimeCalendarTab';
+import { AnimeDataTab } from './components/AnimeDataTab';
 import { BackgroundSearchIndicator } from './components/BackgroundSearchIndicator';
-import { BottomNav } from './components/BottomNav';
+import { BottomNav, type AnimeTabId } from './components/BottomNav';
 import { ExploreScreen } from './components/ExploreScreen';
 import { LoginScreen } from './components/LoginScreen';
 import { MyListScreen } from './components/MyListScreen';
@@ -75,6 +78,10 @@ import { SeriesDetailModal } from './components/SeriesDetailModal';
 import { SourcesManagerModal } from './components/SourcesManagerModal';
 
 export function App() {
+  const { mode, setMode } = useMode();
+  const isAnimeMode = mode === 'anime';
+  const [animeTab, setAnimeTab] = useState<AnimeTabId>('calendar');
+
   const [user, setUser] = useState<UserProfile | null>(() => {
     const token = getStoredToken();
     const u = getStoredUser();
@@ -117,7 +124,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!isNativeRuntime()) return;
+    if (isAnimeMode || !isNativeRuntime()) return;
     let cancelled = false;
     void loadBakalistBridgeExtensions(false);
     if (installedSources.length > 0) {
@@ -133,12 +140,12 @@ export function App() {
     };
     // Sync native APK metadata and Fase 1 bridge once on startup
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [isAnimeMode]);
 
   const { pendingUpdates: pendingExtUpdates } = useExtensionUpdates({
     repoUrl: settings.keiyoushiRepoUrl,
     installedSources,
-    autoCheck: Boolean(user),
+    autoCheck: !isAnimeMode && Boolean(user),
     onSourcesChanged: reloadInstalledSourcesFromStorage,
   });
   const pendingExtUpdatesCount = pendingExtUpdates.length;
@@ -408,7 +415,7 @@ export function App() {
   }, [showToast]);
 
   useEffect(() => {
-    if (!user) return;
+    if (isAnimeMode || !user) return;
     const FEED_TTL_MS = 20 * 60 * 1000;
     const storeState = useAppStore.getState();
     const now = Date.now();
@@ -441,7 +448,7 @@ export function App() {
       void syncList();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id]);
+  }, [isAnimeMode, user?.id]);
 
   // Preservar posición de scroll al cambiar de app, ocultar pestaña o navegar entre tabs
   useEffect(() => {
@@ -899,6 +906,25 @@ export function App() {
     clearSession();
     resetNavigationState();
     setUser(null);
+  }
+
+  if (isAnimeMode) {
+    return (
+      <div className="min-h-screen bg-[#0B0F1A] text-white">
+        {animeTab === 'calendar' ? (
+          <AnimeCalendarTab onSwitchToManga={() => setMode('manga')} />
+        ) : (
+          <AnimeDataTab onSwitchToManga={() => setMode('manga')} />
+        )}
+        <BottomNav
+          mode="anime"
+          current={dest}
+          animeCurrent={animeTab}
+          onSelect={setDest}
+          onSelectAnime={setAnimeTab}
+        />
+      </div>
+    );
   }
 
   if (!user) {

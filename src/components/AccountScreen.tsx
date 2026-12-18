@@ -3,10 +3,12 @@ import {
   AlertTriangle,
   ArrowLeft,
   Ban,
+  BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Clapperboard,
   Download,
   EyeOff,
   FileText,
@@ -22,6 +24,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { normalizeCoverUrl, safeExternalUrl } from '../api';
+import { useMode } from '../hooks/useMode';
 import {
   deleteDeviceBackup,
   exportAppBackup,
@@ -101,6 +104,7 @@ export function AccountScreen({
   onNotify?: (message: string) => void;
 }) {
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+  const { mode, setMode } = useMode();
 
   const sensitivePolicy = resolveEffectiveSensitivePolicy(user, settings);
 
@@ -413,6 +417,47 @@ export function AccountScreen({
       />
 
       <div className="space-y-4 px-4 pt-2">
+        <div className="rounded-2xl border border-white/[0.06] bg-[#1A2233] p-4">
+          <h2 className="mb-3 text-[11px] font-bold uppercase tracking-wide text-[#8A93A6]">
+            Modo de app
+          </h2>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (mode !== 'manga') setMode('manga');
+              }}
+              className={`inline-flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-bold transition ${
+                mode === 'manga'
+                  ? 'bg-[#2D5BFF] text-white'
+                  : 'bg-[#0B0F1A] text-[#8A93A6] hover:text-white'
+              }`}
+            >
+              <BookOpen className="h-4 w-4" />
+              Manga
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (mode !== 'anime') setMode('anime');
+              }}
+              className={`inline-flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-bold transition ${
+                mode === 'anime'
+                  ? 'bg-[#8B5CF6] text-white'
+                  : 'bg-[#0B0F1A] text-[#8A93A6] hover:text-white'
+              }`}
+            >
+              <Clapperboard className="h-4 w-4" />
+              Anime
+            </button>
+          </div>
+          <p className="mt-2.5 text-[11px] text-[#8A93A6]">
+            {mode === 'manga'
+              ? 'Modo completo: RPG, releases, database, mylist, ranking, calendar y cuenta.'
+              : 'Modo anime: calendario de emisión y búsqueda con Anime News Network.'}
+          </p>
+        </div>
+
         <div className="rounded-2xl border border-white/[0.06] bg-[#1A2233] p-4">
           <div className="flex items-center gap-3.5">
             <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-[#6EA8FF] bg-[#0B0F1A] text-2xl font-bold text-white">

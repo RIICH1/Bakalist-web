@@ -1,0 +1,295 @@
+import { resolveApiUrl } from '../api';
+import { isNativeRuntime, requestText } from '../nativeHttp';
+
+const ANN_API_BASE = 'https://cdn.animenewsnetwork.com/encyclopedia/api.xml';
+const ANN_REPORTS_BASE = 'https://www.animenewsnetwork.com/encyclopedia/reports.xml';
+const UPCOMING_CACHE_KEY = 'bakalist_ann_upcoming_v1';
+const DETAILS_CACHE_PREFIX = 'bakalist_ann_detail_v1_';
+const UPCOMING_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const DETAILS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+export interface AnnAnime {
+  id: string;
+  title: string;
+  type: string;
+  precision: string;
+  vintage?: string;
+  coverUrl?: string | null;
+  rating?: number | null;
+  genres?: string[];
+  synopsis?: string;
+  episodes?: number | null;
+}
+
+export interface AnnAnimeDetails extends AnnAnime {
+  synopsis?: string;
+  genres: string[];
+  episodes: number | null;
+  releaseDate?: string;
+  rating: number | null;
+  votes?: number | null;
+  coverUrl: string | null;
+  altTitles?: string[];
+}
+
+export interface AnnUpcomingResult {
+  items: AnnAnime[];
+  fromCache: boolean;
+  error?: string;
+}
+
+export function getCurrentSeasonKey(date = new Date()): string {
+  const month = date.getMonth() + 1;
+  const year = date.getFullYear();
+  if (month >= 1 && month <= 3) return `winter ${year}`;
+  if (month >= 4 && month <= 6) return `spring ${year}`;
+  if (month >= 7 && month <= 9) return `summer ${year}`;
+  return `fall ${year}`;
+}
+
+export function getCurrentSeasonLabel(date = new Date()): string {
+  const month = date.getMonth() + 1;
+  const year = date.getFullYear();
+  if (month >= 1 && month <= 3) return `Invierno ${year}`;
+  if (month >= 4 && month <= 6) return `Primavera ${year}`;
+  if (month >= 7 && month <= 9) return `Verano ${year}`;
+  return `Otoño ${year}`;
+}
+
+function buildAnnFetchUrl(directUrl: string): string {
+  if (isNativeRuntime()) {
+    return directUrl;
+  }
+  return resolveApiUrl(`/api/ann/xml?url=${encodeURIComponent(directUrl)}`);
+}
+
+async function fetchAnnXml(directUrl: string, timeoutMs = 15000): Promise<string> {
+  const targetUrl = buildAnnFetchUrl(directUrl);
+  const res = await requestText(targetUrl, {
+    method: 'GET',
+    headers: { Accept: 'application/xml, text/xml, */*' },
+    timeoutMs,
+  });
+  if (!res.ok) {
+    throw new Error(`Anime News Network respondió HTTP ${res.status}`);
+  }
+  const text = (res.text || '').trim();
+  if (!text) {
+    throw new Error('Respuesta vacía de Anime News Network');
+  }
+  if (/<!doctype html|<html/i.test(text.slice(0, 200))) {
+    throw new Error('Anime News Network devolvió HTML en lugar de XML');
+  }
+  return text;
+}
+
+function parseXmlDocument(xml: string): Document | null {
+  if (typeof DOMParser === 'undefined') return null;
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(xml, 'text/xml');
+  if (doc.querySelector('parsererror')) {
+    return null;
+  }
+  return doc;
+}
+
+function parseAnimeNode(el: Element): AnnAnimeDetails {
+  const id = el.getAttribute('id') || '';
+  const title = el.getAttribute('name') || el.querySelector('name')?.textContent?.trim() || 'Sin título';
+  const type = el.getAttribute('type') || el.querySelector('type')?.textContent?.trim() || 'Anime';
+  const precision =
+    el.getAttribute('precision') || el.querySelector('precision')?.textContent?.trim() || '';
+
+  const genres: string[] = [];
+  const altTitles: string[] = [];
+  let synopsis: string | undefined;
+  let episodes: number | null = null;
+  let releaseDate: string | undefined;
+  let coverUrl: string | null = null;
+
+  const infoNodes = Array.from(el.querySelectorAll('info'));
+  for (const info of infoNodes) {
+    const infoType = info.getAttribute('type') || '';
+    const text = info.textContent?.trim() || '';
+    if (infoType === 'Plot Summary' && text && !synopsis) {
+      synopsis = text;
+    } else if (infoType === 'Genres' && text) {
+      genres.push(text);
+    } else if (infoType === 'Number of episodes' && text) {
+      const parsed = Number.parseInt(text, 10);
+      if (Number.isFinite(parsed) && parsed > 0) episodes = parsed;
+    } else if (infoType === 'Vintage' && text && !releaseDate) {
+      releaseDate = text;
+    } else if (infoType === 'Alternative title' && text) {
+      altTitles.push(text);
+    } else if (infoType === 'Picture') {
+      const imgNodes = Array.from(info.querySelectorAll('img'));
+      const bestImg = imgNodes.sort((a, b) => {
+        const aw = Number(a.getAttribute('width') || 0);
+        const bw = Number(b.getAttribute('width') || 0);
+        return bw - aw;
+      })[0];
+      const candidate = bestImg?.getAttribute('src') || info.getAttribute('src');
+      if (candidate && candidate.startsWith('http')) {
+        coverUrl = candidate;
+      }
+    }
+  }
+
+  const ratingsEl = el.querySelector('ratings');
+  const rawScore =
+    ratingsEl?.getAttribute('weighted_score') || ratingsEl?.getAttribute('bayesian_score');
+  const parsedScore = rawScore ? Number.parseFloat(rawScore) : NaN;
+  const rating = Number.isFinite(parsedScore) ? Math.round(parsedScore * 100) / 100 : null;
+  const rawVotes = ratingsEl?.getAttribute('nb_votes');
+  const parsedVotes = rawVotes ? Number.parseInt(rawVotes, 10) : NaN;
+  const votes = Number.isFinite(parsedVotes) ? parsedVotes : null;
+
+  return {
+    id,
+    title,
+    type,
+    precision,
+    vintage: releaseDate,
+    releaseDate,
+    synopsis,
+    genres: Array.from(new Set(genres)),
+    episodes,
+    rating,
+    votes,
+    coverUrl,
+    altTitles: altTitles.slice(0, 5),
+  };
+}
+
+function parseAnnListXml(xml: string): AnnAnime[] {
+  const doc = parseXmlDocument(xml);
+  if (!doc) return [];
+
+  const animeNodes = Array.from(doc.querySelectorAll('ann > anime'));
+  if (animeNodes.length > 0) {
+    return animeNodes
+      .map((node) => parseAnimeNode(node))
+      .filter((item) => Boolean(item.id && item.title));
+  }
+
+  const items = Array.from(doc.querySelectorAll('report > item, item'));
+  return items
+    .map((item): AnnAnime => ({
+      id: item.querySelector('id')?.textContent?.trim() || item.getAttribute('id') || '',
+      title: item.querySelector('name')?.textContent?.trim() || '',
+      type: item.querySelector('type')?.textContent?.trim() || 'Anime',
+      precision: item.querySelector('precision')?.textContent?.trim() || '',
+      vintage: item.querySelector('vintage')?.textContent?.trim() || undefined,
+    }))
+    .filter((item) => Boolean(item.id && item.title));
+}
+
+function parseAnnDetailsXml(xml: string): AnnAnimeDetails | null {
+  const doc = parseXmlDocument(xml);
+  if (!doc) return null;
+  const animeEl = doc.querySelector('ann > anime') || doc.querySelector('anime');
+  if (!animeEl) return null;
+  return parseAnimeNode(animeEl);
+}
+
+export async function searchAnime(query: string): Promise<AnnAnime[]> {
+  const clean = query.trim();
+  if (!clean) return [];
+
+  const apiUrl = `${ANN_API_BASE}?title=~${encodeURIComponent(clean)}`;
+  try {
+    const xml = await fetchAnnXml(apiUrl);
+    const parsed = parseAnnListXml(xml);
+    if (parsed.length > 0) return parsed;
+  } catch (err) {
+    console.warn('[ANN] api.xml search failed, trying reports.xml:', err);
+  }
+
+  const reportUrl = `${ANN_REPORTS_BASE}?id=155&type=anime&nlist=50&name=~${encodeURIComponent(clean)}`;
+  const fallbackXml = await fetchAnnXml(reportUrl);
+  return parseAnnListXml(fallbackXml);
+}
+
+export async function getAnimeDetails(id: string): Promise<AnnAnimeDetails | null> {
+  const cleanId = id.trim();
+  if (!cleanId) return null;
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const cachedRaw = localStorage.getItem(`${DETAILS_CACHE_PREFIX}${cleanId}`);
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw) as { savedAt: number; data: AnnAnimeDetails };
+        if (cached?.data && Date.now() - cached.savedAt < DETAILS_CACHE_TTL_MS) {
+          return cached.data;
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed cache
+  }
+
+  const xml = await fetchAnnXml(`${ANN_API_BASE}?anime=${encodeURIComponent(cleanId)}`);
+  const parsed = parseAnnDetailsXml(xml);
+  if (parsed) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(
+          `${DETAILS_CACHE_PREFIX}${cleanId}`,
+          JSON.stringify({ savedAt: Date.now(), data: parsed }),
+        );
+      }
+    } catch {
+      // Ignore quota errors
+    }
+  }
+  return parsed;
+}
+
+export async function getUpcomingAnime(forceRefresh = false): Promise<AnnUpcomingResult> {
+  let cachedItems: AnnAnime[] = [];
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(UPCOMING_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { savedAt: number; items: AnnAnime[] };
+        if (Array.isArray(parsed?.items)) {
+          cachedItems = parsed.items;
+          if (!forceRefresh && Date.now() - parsed.savedAt < UPCOMING_CACHE_TTL_MS && parsed.items.length > 0) {
+            return { items: parsed.items, fromCache: true };
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed cache
+  }
+
+  try {
+    const url = `${ANN_REPORTS_BASE}?id=155&type=anime&nlist=50`;
+    const xml = await fetchAnnXml(url);
+    const items = parseAnnListXml(xml);
+    if (items.length > 0) {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(
+            UPCOMING_CACHE_KEY,
+            JSON.stringify({ savedAt: Date.now(), items }),
+          );
+        }
+      } catch {
+        // Ignore quota errors
+      }
+      return { items, fromCache: false };
+    }
+    throw new Error('No se encontraron títulos de anime en la respuesta de ANN.');
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : 'No se pudo conectar con Anime News Network.';
+    return {
+      items: cachedItems,
+      fromCache: cachedItems.length > 0,
+      error: message,
+    };
+  }
+}

@@ -4,12 +4,16 @@ import {
   LayoutGrid,
   List,
   Newspaper,
+  Search,
   Swords,
   Trophy,
   UserCircle2,
 } from 'lucide-react';
+import type { AppMode } from '../hooks/useMode';
 import type { TopDestination } from '../types';
 import { SearchBadge } from './SearchBadge';
+
+export type AnimeTabId = 'calendar' | 'data';
 
 const NAV_ITEMS: Array<{
   id: TopDestination;
@@ -25,19 +29,60 @@ const NAV_ITEMS: Array<{
   { id: 'account', label: 'Account', icon: UserCircle2 },
 ];
 
+const ANIME_NAV_ITEMS: Array<{
+  id: AnimeTabId;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'calendar', label: 'Calendar', icon: CalendarDays },
+  { id: 'data', label: 'Data', icon: Search },
+];
+
 export function BottomNav({
+  mode = 'manga',
   current,
+  animeCurrent = 'calendar',
   hasAppUpdate = false,
   pendingExtUpdatesCount = 0,
   activeSearchesCount = 0,
   onSelect,
+  onSelectAnime,
 }: {
+  mode?: AppMode;
   current: TopDestination;
+  animeCurrent?: AnimeTabId;
   hasAppUpdate?: boolean;
   pendingExtUpdatesCount?: number;
   activeSearchesCount?: number;
   onSelect: (dest: TopDestination) => void;
+  onSelectAnime?: (tab: AnimeTabId) => void;
 }) {
+  if (mode === 'anime') {
+    return (
+      <nav className="fixed right-0 bottom-0 left-0 z-40 border-t border-white/[0.06] bg-[#0B0F1A]/95 backdrop-blur-md">
+        <div className="mx-auto grid h-[70px] max-w-4xl grid-cols-2 items-center px-2">
+          {ANIME_NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = animeCurrent === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectAnime?.(item.id)}
+                className={`flex flex-col items-center justify-center gap-1 rounded-lg py-2 transition ${
+                  active ? 'text-[#8B5CF6]' : 'text-white/60 hover:text-white'
+                }`}
+              >
+                <Icon className="h-5 w-5" />
+                <span className="text-[11px] font-medium">{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    );
+  }
+
   return (
     <nav className="fixed right-0 bottom-0 left-0 z-40 border-t border-white/[0.06] bg-[#0B0F1A]/95 backdrop-blur-md">
       <div className="mx-auto grid h-[70px] max-w-4xl grid-cols-7 items-center px-1">
@@ -96,3 +141,4 @@ export function BottomNav({
     </nav>
   );
 }
+
