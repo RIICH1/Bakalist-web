@@ -7,13 +7,14 @@ import {
   ExternalLink,
   HardDrive,
   KeyRound,
+  LogOut,
   PlugZap,
   Save,
   Settings,
   Tv,
 } from 'lucide-react';
 import { useSettings } from '../hooks/useSettings';
-import { getPublicAnimeProfile } from '../services/anilist-public';
+import { getViewerProfile } from '../services/anilist-token';
 import { ANN_LOGIN_HONEST_NOTE, getAnnMyAnimeUrl } from '../services/ann-auth';
 
 const REGION_OPTIONS = [
@@ -31,29 +32,34 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
   const [testingAnilist, setTestingAnilist] = useState(false);
   const [anilistStatus, setAnilistStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
-  async function handleTestAnilist() {
-    const clean = settings.anilistUsername?.trim() || '';
-    if (!clean) return;
+  async function handleTestAnilistToken() {
+    const cleanToken = settings.anilistToken?.trim() || '';
+    if (!cleanToken) return;
     setTestingAnilist(true);
     setAnilistStatus(null);
     try {
-      const profile = await getPublicAnimeProfile(clean);
+      const profile = await getViewerProfile(cleanToken);
       saveImmediate(
-        { anilistUsername: profile.name },
-        `Usuario AniList @${profile.name} guardado en este dispositivo.`,
+        { anilistToken: cleanToken },
+        `Conectado con AniList como ${profile.name} (guardado solo en este dispositivo).`,
       );
       setAnilistStatus({
         ok: true,
-        msg: `Conectado como @${profile.name}: ${profile.entries.length} animes en tu lista pública`,
+        msg: `Conectado como ${profile.name} (${profile.statistics.anime.count} animes)`,
       });
     } catch (err) {
       setAnilistStatus({
         ok: false,
-        msg: err instanceof Error ? err.message : 'No se pudo consultar el perfil de AniList.',
+        msg: err instanceof Error ? err.message : 'Token inválido o expirado.',
       });
     } finally {
       setTestingAnilist(false);
     }
+  }
+
+  function handleDisconnectAnilist() {
+    setAnilistStatus(null);
+    saveImmediate({ anilistToken: undefined }, 'Token de AniList eliminado de este dispositivo.');
   }
 
   return (
@@ -85,54 +91,67 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
           <div className="mb-3 flex items-center gap-2">
             <Tv className="h-4 w-4 text-[#A78BFA]" />
             <h2 className="text-xs font-bold uppercase tracking-wide text-[#A78BFA]">
-              AniList (Lista personal · Solo lectura)
+              AniList (Access Token personal)
             </h2>
           </div>
 
           <div className="mb-3">
             <label
-              htmlFor="bakalist-anilist-username"
+              htmlFor="bakalist-anilist-token"
               className="mb-1.5 block text-xs font-semibold text-[#CBD5E1]"
             >
-              AniList Username (perfil público — sin login)
+              AniList Access Token
             </label>
             <input
-              id="bakalist-anilist-username"
-              type="text"
+              id="bakalist-anilist-token"
+              type="password"
               autoComplete="off"
               autoCapitalize="none"
               autoCorrect="off"
-              value={settings.anilistUsername || ''}
+              value={settings.anilistToken || ''}
               onChange={(e) => {
-                update({ anilistUsername: e.target.value });
+                update({ anilistToken: e.target.value });
                 setAnilistStatus(null);
               }}
-              className="w-full rounded-xl border border-white/10 bg-[#0B0F1A] px-3 py-2.5 text-xs text-white placeholder-[#5F6B80] focus:border-[#8B5CF6] focus:outline-none"
-              placeholder="Tu usuario de AniList (ej: RIICHI)"
+              className="w-full rounded-xl border border-white/10 bg-[#0B0F1A] px-3 py-2.5 font-mono text-xs text-white placeholder-[#5F6B80] focus:border-[#8B5CF6] focus:outline-none"
+              placeholder="Pegar token Bearer de AniList"
             />
             <a
-              href="https://anilist.co/settings/profile"
+              href="https://anilist.co/settings/developer"
               target="_blank"
               rel="noopener noreferrer"
               className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#6EA8FF] hover:underline"
             >
-              Ver mi perfil en AniList
+              <KeyRound className="h-3 w-3" />
+              Abrir AniList Settings / Developer
               <ExternalLink className="h-3 w-3" />
             </a>
             <p className="mt-1.5 text-[11px] leading-relaxed text-[#8A93A6]">
-              No requiere OAuth ni Client ID. Solo asegúrate de que tu lista sea pública: AniList → Settings → Profile → &quot;Hide my anime list&quot; desactivado.
+              Sin OAuth, sin Redirect URI y sin 404. Se guarda únicamente en localStorage de este dispositivo y nunca se sube a la nube.
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void handleTestAnilist()}
-            disabled={!settings.anilistUsername?.trim() || testingAnilist}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#2D5BFF] py-2.5 text-xs font-bold text-white transition hover:bg-[#254CE0] disabled:opacity-50"
-          >
-            <PlugZap className="h-4 w-4" />
-            {testingAnilist ? 'Probando conexión...' : 'Probar conexión'}
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => void handleTestAnilistToken()}
+              disabled={!settings.anilistToken?.trim() || testingAnilist}
+              className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#2D5BFF] py-2.5 text-xs font-bold text-white transition hover:bg-[#254CE0] disabled:opacity-50"
+            >
+              <PlugZap className="h-4 w-4" />
+              {testingAnilist ? 'Probando conexión...' : 'Probar conexión'}
+            </button>
+            {settings.anilistToken?.trim() && (
+              <button
+                type="button"
+                onClick={handleDisconnectAnilist}
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#EF4444]/15 px-3 py-2.5 text-xs font-semibold text-[#FCA5A5] hover:bg-[#EF4444]/25"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Quitar
+              </button>
+            )}
+          </div>
 
           {anilistStatus && (
             <p
@@ -290,7 +309,7 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
         <div className="flex items-center justify-center gap-1.5 text-center text-[11px] text-[#8A93A6]">
           <HardDrive className="h-3.5 w-3.5 shrink-0" />
           <span>
-            Guardado localmente en este dispositivo. Las credenciales sensibles nunca se sincronizan con la nube.
+            Guardado localmente en este dispositivo. El token de AniList y la contraseña ANN nunca se sincronizan con la nube.
           </span>
         </div>
       </div>
