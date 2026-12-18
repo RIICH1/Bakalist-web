@@ -459,7 +459,7 @@ export function AccountScreen({
           <p className="mt-2.5 text-[11px] text-[#8A93A6]">
             {mode === 'manga'
               ? 'Modo completo: RPG, releases, database, mylist, ranking, calendar y cuenta.'
-              : 'Tracker anime: Discover, Added, History, Upcoming y Recent.'}
+              : 'Tracker anime: Added, Discover, Calendar, Upcoming y Recent.'}
           </p>
         </div>
 

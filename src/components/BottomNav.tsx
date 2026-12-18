@@ -2,22 +2,21 @@ import React from 'react';
 import {
   CalendarDays,
   Clock,
-  History,
   Hourglass,
   LayoutGrid,
   List,
   Newspaper,
-  PlusCircle,
   Search,
   Swords,
   Trophy,
+  Tv,
   UserCircle2,
 } from 'lucide-react';
 import type { AppMode } from '../hooks/useMode';
 import type { TopDestination } from '../types';
 import { SearchBadge } from './SearchBadge';
 
-export type AnimeTabId = 'discover' | 'added' | 'history' | 'upcoming' | 'recent' | 'account';
+export type AnimeTabId = 'added' | 'discover' | 'calendar' | 'upcoming' | 'recent' | 'account';
 
 const NAV_ITEMS: Array<{
   id: TopDestination;
@@ -38,9 +37,9 @@ const ANIME_NAV_ITEMS: Array<{
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
+  { id: 'added', label: 'Added', icon: Tv },
   { id: 'discover', label: 'Discover', icon: Search },
-  { id: 'added', label: 'Added', icon: PlusCircle },
-  { id: 'history', label: 'History', icon: History },
+  { id: 'calendar', label: 'Calendar', icon: CalendarDays },
   { id: 'upcoming', label: 'Upcoming', icon: Hourglass },
   { id: 'recent', label: 'Recent', icon: Clock },
   { id: 'account', label: 'Account', icon: UserCircle2 },
@@ -49,7 +48,7 @@ const ANIME_NAV_ITEMS: Array<{
 export function BottomNav({
   mode = 'manga',
   current,
-  animeCurrent = 'discover',
+  animeCurrent = 'added',
   hasAppUpdate = false,
   pendingExtUpdatesCount = 0,
   activeSearchesCount = 0,

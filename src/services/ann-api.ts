@@ -40,6 +40,22 @@ export interface AiringState {
   upcomingEpisodes: AnnEpisode[];
 }
 
+export type AnimeTypeCategory = 'TV' | 'OAV' | 'Movie';
+
+export function normalizeAnimeType(raw?: string): AnimeTypeCategory {
+  const t = (raw || '').trim().toLowerCase();
+  if (t.includes('movie') || t.includes('film')) return 'Movie';
+  if (t.includes('oav') || t.includes('ova')) return 'OAV';
+  return 'TV';
+}
+
+export function animeTypeBadgeClass(raw?: string): string {
+  const cat = normalizeAnimeType(raw);
+  if (cat === 'Movie') return 'bg-red-600 text-white';
+  if (cat === 'OAV') return 'bg-amber-400 text-[#0B0F1A]';
+  return 'bg-blue-600 text-white';
+}
+
 export interface AnnAnimeDetails extends AnnAnime {
   synopsis?: string;
   genres: string[];
@@ -48,6 +64,7 @@ export interface AnnAnimeDetails extends AnnAnime {
   rating: number | null;
   votes?: number | null;
   coverUrl: string | null;
+  posterUrl: string | null;
   altTitles?: string[];
 }
 
@@ -148,8 +165,14 @@ function parseAnimeNode(el: Element): AnnAnimeDetails {
         const bw = Number(b.getAttribute('width') || 0);
         return bw - aw;
       })[0];
-      const candidate = bestImg?.getAttribute('src') || info.getAttribute('src');
-      if (candidate && candidate.startsWith('http')) {
+      const rawCandidate = (bestImg?.getAttribute('src') || info.getAttribute('src') || '').trim();
+      let candidate = rawCandidate;
+      if (candidate.startsWith('//')) {
+        candidate = `https:${candidate}`;
+      } else if (candidate.startsWith('http://cdn.animenewsnetwork.com')) {
+        candidate = candidate.replace('http://', 'https://');
+      }
+      if (candidate && (candidate.startsWith('https://') || candidate.startsWith('http://'))) {
         coverUrl = candidate;
       }
     }
@@ -178,6 +201,7 @@ function parseAnimeNode(el: Element): AnnAnimeDetails {
     rating,
     votes,
     coverUrl,
+    posterUrl: coverUrl,
     altTitles: altTitles.slice(0, 5),
   };
 }
@@ -264,6 +288,78 @@ export async function getAnimeDetails(id: string): Promise<AnnAnimeDetails | nul
     }
   }
   return parsed;
+}
+
+function readCachedDetails(id: string): AnnAnimeDetails | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const cachedRaw = localStorage.getItem(`${DETAILS_CACHE_PREFIX}${id}`);
+    if (!cachedRaw) return null;
+    const cached = JSON.parse(cachedRaw) as { savedAt: number; data: AnnAnimeDetails };
+    if (cached?.data && Date.now() - cached.savedAt < DETAILS_CACHE_TTL_MS) {
+      return {
+        ...cached.data,
+        posterUrl: cached.data.posterUrl ?? cached.data.coverUrl ?? null,
+      };
+    }
+  } catch {
+    // Ignore malformed cache
+  }
+  return null;
+}
+
+function writeCachedDetails(details: AnnAnimeDetails): void {
+  try {
+    if (typeof localStorage !== 'undefined' && details.id) {
+      localStorage.setItem(
+        `${DETAILS_CACHE_PREFIX}${details.id}`,
+        JSON.stringify({ savedAt: Date.now(), data: details }),
+      );
+    }
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export async function getAnimeDetailsBatch(
+  ids: string[],
+  maxChunk = 10,
+): Promise<Record<string, AnnAnimeDetails>> {
+  const result: Record<string, AnnAnimeDetails> = {};
+  const missing: string[] = [];
+
+  for (const rawId of ids) {
+    const id = rawId.trim();
+    if (!id || id in result || missing.includes(id)) continue;
+    const cached = readCachedDetails(id);
+    if (cached) {
+      result[id] = cached;
+    } else {
+      missing.push(id);
+    }
+  }
+
+  for (let i = 0; i < missing.length; i += maxChunk) {
+    const chunk = missing.slice(i, i + maxChunk);
+    if (chunk.length === 0) continue;
+    try {
+      const xml = await fetchAnnXml(`${ANN_API_BASE}?anime=${chunk.map(encodeURIComponent).join('/')}`);
+      const doc = parseXmlDocument(xml);
+      if (!doc) continue;
+      const nodes = Array.from(doc.querySelectorAll('ann > anime, anime'));
+      for (const node of nodes) {
+        const parsed = parseAnimeNode(node);
+        if (parsed.id) {
+          result[parsed.id] = parsed;
+          writeCachedDetails(parsed);
+        }
+      }
+    } catch {
+      // Fail gracefully per chunk so partial covers still display
+    }
+  }
+
+  return result;
 }
 
 export async function getUpcomingAnime(forceRefresh = false): Promise<AnnUpcomingResult> {

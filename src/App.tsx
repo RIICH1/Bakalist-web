@@ -65,7 +65,7 @@ import { AccountScreen } from './components/AccountScreen';
 import { AgendaScreen } from './components/AgendaScreen';
 import { AnimeAdded } from './components/AnimeAdded';
 import { AnimeDiscover } from './components/AnimeDiscover';
-import { AnimeHistory } from './components/AnimeHistory';
+import { AnimeCalendar } from './components/AnimeCalendar';
 import { AnimeRecent } from './components/AnimeRecent';
 import { AnimeUpcoming } from './components/AnimeUpcoming';
 import { BackgroundSearchIndicator } from './components/BackgroundSearchIndicator';
@@ -84,7 +84,7 @@ import { SourcesManagerModal } from './components/SourcesManagerModal';
 export function App() {
   const { mode, setMode } = useMode();
   const isAnimeMode = mode === 'anime';
-  const [animeTab, setAnimeTab] = useState<AnimeTabId>('discover');
+  const [animeTab, setAnimeTab] = useState<AnimeTabId>('added');
 
   const [user, setUser] = useState<UserProfile | null>(() => {
     const token = getStoredToken();
@@ -967,7 +967,7 @@ export function App() {
                     </button>
                   </div>
                   <p className="mt-2.5 text-[11px] text-[#8A93A6]">
-                    Tracker anime: Discover, Added, History, Upcoming y Recent.
+                    Tracker anime: Added, Discover, Calendar, Upcoming y Recent.
                   </p>
                 </div>
 
@@ -992,16 +992,16 @@ export function App() {
               </div>
             </div>
           )
-        ) : animeTab === 'added' ? (
-          <AnimeAdded onGoToDiscover={() => setAnimeTab('discover')} />
-        ) : animeTab === 'history' ? (
-          <AnimeHistory />
+        ) : animeTab === 'discover' ? (
+          <AnimeDiscover />
+        ) : animeTab === 'calendar' ? (
+          <AnimeCalendar />
         ) : animeTab === 'upcoming' ? (
           <AnimeUpcoming />
         ) : animeTab === 'recent' ? (
           <AnimeRecent />
         ) : (
-          <AnimeDiscover />
+          <AnimeAdded onGoToDiscover={() => setAnimeTab('discover')} />
         )}
         <BottomNav
           mode="anime"

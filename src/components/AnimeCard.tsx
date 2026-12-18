@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { CheckCircle2, Circle, Film, Info, MoreVertical, Trash2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, Circle, Info, MoreVertical, Trash2, Tv } from 'lucide-react';
+import { animeTypeBadgeClass, normalizeAnimeType } from '../services/ann-api';
 import { getCountryFlag } from '../services/provider-logos';
 import type { StreamProvider } from '../services/tmdb-api';
 import { AnimeStreams } from './AnimeStreams';
@@ -8,6 +9,7 @@ export interface AnimeCardData {
   id: string;
   title: string;
   posterUrl: string | null;
+  type?: string;
   remaining: number;
   country: string;
   region: string;
@@ -24,6 +26,12 @@ export interface AnimeCardData {
 export function AnimeCard({ d }: { d: AnimeCardData }) {
   const [imgError, setImgError] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [d.posterUrl]);
+
+  const typeLabel = normalizeAnimeType(d.type);
 
   return (
     <div className="relative rounded-2xl border border-white/[0.06] bg-[#1A2233] p-3">
@@ -43,7 +51,7 @@ export function AnimeCard({ d }: { d: AnimeCardData }) {
             />
           ) : (
             <div className="flex h-full w-full items-center justify-center">
-              <Film className="h-7 w-7 opacity-60" />
+              <Tv className="h-7 w-7 opacity-60" />
             </div>
           )}
         </button>
@@ -54,10 +62,19 @@ export function AnimeCard({ d }: { d: AnimeCardData }) {
           className="flex min-w-0 flex-1 flex-col justify-between py-0.5 text-left"
         >
           <div>
-            <p className="text-[11px] font-medium text-[#8A93A6]">
-              {d.remaining} remaining · {getCountryFlag(d.country)} {d.country || 'JP'}
-            </p>
-            <h3 className="mt-0.5 line-clamp-2 text-sm font-bold leading-snug text-white">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${animeTypeBadgeClass(
+                  d.type,
+                )}`}
+              >
+                {typeLabel}
+              </span>
+              <p className="text-[11px] font-medium text-[#8A93A6]">
+                {d.remaining} remaining · {getCountryFlag(d.country)} {d.country || 'JP'}
+              </p>
+            </div>
+            <h3 className="mt-1 line-clamp-2 text-sm font-bold leading-snug text-white">
               {d.title}
             </h3>
           </div>

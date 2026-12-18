@@ -93,6 +93,15 @@ export const animeStore = {
     save(list);
   },
 
+  updateType(id: string, type?: string): void {
+    if (!type) return;
+    const list = load();
+    const item = list.find((x) => x.id === id);
+    if (!item || item.type === type) return;
+    item.type = type;
+    save(list);
+  },
+
   remove(id: string): void {
     save(load().filter((x) => x.id !== id));
   },
