@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CalendarDays,
+  Check,
   ChevronLeft,
   ChevronRight,
   Disc3,
@@ -8,9 +9,11 @@ import {
   Globe,
   Loader2,
   Music,
+  Plus,
   Star,
   Tv,
 } from 'lucide-react';
+import { animeStore } from '../services/anime-store';
 import { animeTypeBadgeClass, type AnnAnime } from '../services/ann-api';
 import {
   clearGlobalWeekCache,
@@ -24,6 +27,11 @@ import {
 } from '../services/ann-calendar';
 import { AnimeDetailModal } from './AnimeDetailModal';
 import { AnimeModeHeader } from './AnimeModeHeader';
+import {
+  CALENDAR_MIN_YEAR,
+  DatePickerWithDots,
+  getCalendarMaxYear,
+} from './DatePickerWithDots';
 
 type TypeGroupKey = 'TV' | 'TV Short' | 'ONA' | 'OVA' | 'Movie' | 'Special' | 'Music';
 type TypeFilter = 'all' | 'TV' | 'TV Short' | 'ONA' | 'OVA' | 'Movie' | 'Special';
@@ -75,6 +83,16 @@ function matchesTypeFilter(rawType: string, filter: TypeFilter): boolean {
   return normalizeGroupKey(rawType) === filter;
 }
 
+function formatEventDate(dateKey: string): string {
+  const parsed = parseLocalDateKey(dateKey);
+  if (!parsed) return '';
+  return parsed.toLocaleDateString('es-ES', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
 function eventBadgeClass(kind: CalendarEntry['kind']): string {
   if (kind === 'premiere') return 'bg-[#00D68F]/20 text-[#34D399]';
   if (kind === 'finale') return 'bg-[#EF4444]/20 text-[#FCA5A5]';
@@ -105,6 +123,31 @@ export function AnimeCalendar() {
     externalUrl?: string;
   } | null>(null);
   const [failedImages, setFailedImages] = useState<Set<string>>(() => new Set());
+  const [addedIds, setAddedIds] = useState<Set<string>>(
+    () => new Set(animeStore.getAll().map((a) => a.id)),
+  );
+
+  useEffect(() => {
+    return animeStore.subscribe(() => {
+      setAddedIds(new Set(animeStore.getAll().map((a) => a.id)));
+    });
+  }, []);
+
+  const handleAddFromCalendar = useCallback((entry: CalendarEntry) => {
+    animeStore.add({
+      id: entry.animeId,
+      title: entry.title,
+      posterUrl: entry.imageUrl,
+      country: entry.country || 'JP',
+      type: entry.type,
+    });
+    setAddedIds((prev) => {
+      if (prev.has(entry.animeId)) return prev;
+      const next = new Set(prev);
+      next.add(entry.animeId);
+      return next;
+    });
+  }, []);
 
   const weekDays = useMemo(() => getWeekDays(selectedDate), [selectedDate]);
   const currentWeekKey = useMemo(() => toLocalDateKey(weekDays[0]), [weekDays]);
@@ -209,6 +252,21 @@ export function AnimeCalendar() {
     return counts;
   }, [weekEntries, typeFilter]);
 
+  const eventDates = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of weekEntries) {
+      if (entry.airDateKey && matchesTypeFilter(entry.type, typeFilter)) {
+        set.add(entry.airDateKey);
+      }
+    }
+    for (const entry of pastDayEntries) {
+      if (entry.airDateKey && matchesTypeFilter(entry.type, typeFilter)) {
+        set.add(entry.airDateKey);
+      }
+    }
+    return set;
+  }, [weekEntries, pastDayEntries, typeFilter]);
+
   const groupedDayEntries = useMemo(() => {
     const map: Partial<Record<TypeGroupKey, CalendarEntry[]>> = {};
     const weekDayItems = weekEntries.filter((entry) => entry.airDateKey === selectedKey);
@@ -252,18 +310,20 @@ export function AnimeCalendar() {
     year: 'numeric',
   })} · Global (${sourceLabel})`;
 
+  const maxYear = getCalendarMaxYear();
+
   function shiftDays(delta: number) {
     setSelectedDate((prev) => {
       const next = new Date(prev.getFullYear(), prev.getMonth(), prev.getDate());
       next.setDate(next.getDate() + delta);
+      if (next.getFullYear() < CALENDAR_MIN_YEAR) {
+        return new Date(CALENDAR_MIN_YEAR, 0, 1);
+      }
+      if (next.getFullYear() > maxYear) {
+        return new Date(maxYear, 11, 31);
+      }
       return next;
     });
-  }
-
-  function handleToday() {
-    const now = new Date();
-    setSelectedDate(new Date(now.getFullYear(), now.getMonth(), now.getDate()));
-    setShowDatePicker(false);
   }
 
   return (
@@ -315,27 +375,14 @@ export function AnimeCalendar() {
       </div>
 
       {showDatePicker && (
-        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-3">
-          <input
-            type="date"
-            value={selectedKey}
-            onChange={(e) => {
-              const parsed = parseLocalDateKey(e.target.value);
-              if (parsed) {
-                setSelectedDate(parsed);
-                setShowDatePicker(false);
-              }
-            }}
-            className="min-w-0 flex-1 rounded-xl border border-white/10 bg-[#0B0F1A] px-3 py-2.5 text-sm text-white focus:border-[#8B5CF6] focus:outline-none"
-          />
-          <button
-            type="button"
-            onClick={handleToday}
-            className="shrink-0 rounded-xl bg-[#8B5CF6] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#7C3AED]"
-          >
-            Hoy
-          </button>
-        </div>
+        <DatePickerWithDots
+          selectedDate={selectedDate}
+          onChange={setSelectedDate}
+          onClose={() => setShowDatePicker(false)}
+          eventDates={eventDates}
+          minYear={CALENDAR_MIN_YEAR}
+          maxYear={maxYear}
+        />
       )}
 
       <div className="mb-3 grid grid-cols-7 gap-1.5">
@@ -441,30 +488,39 @@ export function AnimeCalendar() {
                 <div className="space-y-2.5">
                   {typeEntries.map((entry) => {
                     const imgFailed = failedImages.has(entry.key);
+                    const formattedDate = entry.airDateKey ? formatEventDate(entry.airDateKey) : '';
+                    const isAdded = addedIds.has(entry.animeId);
+                    const openModal = () =>
+                      setSelectedModal({
+                        anime: {
+                          id: entry.animeId,
+                          title: entry.title,
+                          type: entry.type,
+                          precision: '',
+                          country: entry.country || 'JP',
+                          vintage: entry.airDateKey,
+                          coverUrl: entry.imageUrl,
+                          rating: entry.rating ?? null,
+                          genres: entry.genres,
+                          synopsis: entry.synopsis,
+                          episodes: entry.totalEpisodes ?? null,
+                        },
+                        skipAnnFetch: entry.source !== 'ann',
+                        externalUrl: entry.externalUrl,
+                      });
                     return (
-                      <button
+                      <div
                         key={entry.key}
-                        type="button"
-                        onClick={() =>
-                          setSelectedModal({
-                            anime: {
-                              id: entry.animeId,
-                              title: entry.title,
-                              type: entry.type,
-                              precision: '',
-                              country: entry.country || 'JP',
-                              vintage: entry.airDateKey,
-                              coverUrl: entry.imageUrl,
-                              rating: entry.rating ?? null,
-                              genres: entry.genres,
-                              synopsis: entry.synopsis,
-                              episodes: entry.totalEpisodes ?? null,
-                            },
-                            skipAnnFetch: entry.source !== 'ann',
-                            externalUrl: entry.externalUrl,
-                          })
-                        }
-                        className="flex w-full items-center gap-3 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-3 text-left transition hover:border-[#8B5CF6]/40"
+                        role="button"
+                        tabIndex={0}
+                        onClick={openModal}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openModal();
+                          }
+                        }}
+                        className="flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-3 text-left transition hover:border-[#8B5CF6]/40"
                       >
                         {entry.imageUrl && !imgFailed ? (
                           <img
@@ -505,17 +561,42 @@ export function AnimeCalendar() {
                               {entry.episodeTitle}
                             </p>
                           )}
-                          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 text-[11px] text-[#8A93A6]">
-                            {entry.airTime && <span>{entry.airTime}</span>}
-                            {entry.rating != null && (
-                              <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
-                                <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
-                                {entry.rating.toFixed(1)}
-                              </span>
-                            )}
-                          </div>
+                          {formattedDate && (
+                            <p className="mt-1 flex items-center gap-1 text-[11px] text-[#A3AFC4]">
+                              <CalendarDays className="h-3 w-3 shrink-0 text-[#8A93A6]" />
+                              <span>{formattedDate}</span>
+                            </p>
+                          )}
+                          {(entry.airTime || entry.rating != null) && (
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[11px] text-[#8A93A6]">
+                              {entry.airTime && <span>{entry.airTime}</span>}
+                              {entry.rating != null && (
+                                <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
+                                  <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+                                  {entry.rating.toFixed(1)}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
-                      </button>
+
+                        <button
+                          type="button"
+                          disabled={isAdded}
+                          aria-label={isAdded ? 'Ya añadido' : 'Añadir a Added'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleAddFromCalendar(entry);
+                          }}
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition ${
+                            isAdded
+                              ? 'cursor-default bg-white/[0.06] text-[#8A93A6]'
+                              : 'bg-[#8B5CF6] text-white hover:bg-[#7C3AED]'
+                          }`}
+                        >
+                          {isAdded ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
