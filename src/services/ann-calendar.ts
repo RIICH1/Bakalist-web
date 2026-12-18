@@ -42,10 +42,11 @@ export interface GlobalWeekSchedule {
   entries: CalendarEntry[];
   source: CalendarSource;
   fromCache: boolean;
+  diagnostic: string;
   error?: string;
 }
 
-const WEEK_CACHE_PREFIX = 'bakalist-global-week-v1-';
+const WEEK_CACHE_PREFIX = 'bakalist-global-week-v2-';
 const SEASON_CACHE_PREFIX = 'bakalist-season-v1-';
 const CACHE_TTL_MS = 12 * 3600 * 1000;
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -118,6 +119,10 @@ function mapAniListFormat(format?: string | null): string {
   }
 }
 
+interface GraphQlErrorItem {
+  message?: string;
+}
+
 interface AniListMediaNode {
   id: number;
   title?: {
@@ -135,7 +140,7 @@ interface AniListMediaNode {
   description?: string | null;
 }
 
-interface AniListWeekResponse {
+interface AniListAiringResponse {
   data?: {
     Page?: {
       pageInfo?: { hasNextPage?: boolean };
@@ -145,15 +150,22 @@ interface AniListWeekResponse {
         media?: AniListMediaNode | null;
       }>;
     };
-    premieres?: {
+  };
+  errors?: GraphQlErrorItem[];
+}
+
+interface AniListPremieresResponse {
+  data?: {
+    Page?: {
       media?: AniListMediaNode[];
     };
   };
+  errors?: GraphQlErrorItem[];
 }
 
-const ANILIST_WEEK_QUERY = `
-query ($page: Int!, $start: Int!, $end: Int!, $startInt: FuzzyDateInt!, $endInt: FuzzyDateInt!) {
-  Page(page: $page, perPage: 50) {
+const ANILIST_AIRING_QUERY = `
+query ($page: Int!, $perPage: Int!, $start: Int!, $end: Int!) {
+  Page(page: $page, perPage: $perPage) {
     pageInfo {
       hasNextPage
     }
@@ -163,10 +175,10 @@ query ($page: Int!, $start: Int!, $end: Int!, $startInt: FuzzyDateInt!, $endInt:
       media {
         id
         title { romaji english native }
+        type
         format
         episodes
         countryOfOrigin
-        startDate { year month day }
         coverImage { large medium }
         genres
         averageScore
@@ -174,7 +186,12 @@ query ($page: Int!, $start: Int!, $end: Int!, $startInt: FuzzyDateInt!, $endInt:
       }
     }
   }
-  premieres: Page(page: 1, perPage: 30) {
+}
+`;
+
+const ANILIST_PREMIERES_QUERY = `
+query ($startInt: FuzzyDateInt!, $endInt: FuzzyDateInt!) {
+  Page(page: 1, perPage: 30) {
     media(type: ANIME, format_in: [MOVIE, OVA, SPECIAL], startDate_greater: $startInt, startDate_lesser: $endInt, sort: POPULARITY_DESC) {
       id
       title { romaji english native }
@@ -191,35 +208,46 @@ query ($page: Int!, $start: Int!, $end: Int!, $startInt: FuzzyDateInt!, $endInt:
 }
 `;
 
-async function fetchAniListWeek(weekStart: Date): Promise<CalendarEntry[]> {
+async function fetchAniListWeek(weekStart: Date): Promise<{ entries: CalendarEntry[]; diagnostic: string }> {
   const startDate = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate(), 0, 0, 0);
   const endDate = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + 7, 0, 0, 0);
   const startSec = Math.floor(startDate.getTime() / 1000);
   const endSec = Math.floor(endDate.getTime() / 1000) - 1;
-  // FuzzyDateInt bounds for startDate_greater / startDate_lesser are exclusive in AniList
-  const prevDay = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() - 1);
-  const startInt = formatDateInt(prevDay);
-  const endInt = formatDateInt(endDate);
+  const code = seasonCode(weekStart);
+
+  console.log('[AniList] Loading global week schedule:', {
+    weekKey: toLocalDateKey(weekStart),
+    seasonCode: code,
+    startSec,
+    endSec,
+  });
 
   const entries: CalendarEntry[] = [];
   const seen = new Set<string>();
   const maxPages = 4;
 
   for (let page = 1; page <= maxPages; page++) {
-    const res = await requestJson<AniListWeekResponse>('https://graphql.anilist.co', {
+    const res = await requestJson<AniListAiringResponse>('https://graphql.anilist.co', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
       body: {
-        query: ANILIST_WEEK_QUERY,
-        variables: { page, start: startSec, end: endSec, startInt, endInt },
+        query: ANILIST_AIRING_QUERY,
+        variables: { page, perPage: 50, start: startSec, end: endSec },
       },
       timeoutMs: 12000,
     });
 
+    if (res?.errors?.length) {
+      console.error('[AniList] GraphQL errors on page', page, res.errors);
+      throw new Error(res.errors.map((e) => e.message || 'GraphQL error').join(' · '));
+    }
+
     const schedules = res?.data?.Page?.airingSchedules ?? [];
+    console.log(`[AniList] Page ${page} received ${schedules.length} airingSchedules`);
+
     for (const s of schedules) {
       const media = s.media;
       if (!media?.id) continue;
@@ -270,8 +298,31 @@ async function fetchAniListWeek(weekStart: Date): Promise<CalendarEntry[]> {
       });
     }
 
-    if (page === 1) {
-      const premieres = res?.data?.premieres?.media ?? [];
+    if (!res?.data?.Page?.pageInfo?.hasNextPage) break;
+  }
+
+  // Secondary isolated query for Movie/OVA/Special startDate premieres
+  let premieresAdded = 0;
+  try {
+    const prevDay = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() - 1);
+    const startInt = formatDateInt(prevDay);
+    const endInt = formatDateInt(endDate);
+    const premRes = await requestJson<AniListPremieresResponse>('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: {
+        query: ANILIST_PREMIERES_QUERY,
+        variables: { startInt, endInt },
+      },
+      timeoutMs: 10000,
+    });
+    if (premRes?.errors?.length) {
+      console.warn('[AniList] Premieres query errors (non-fatal):', premRes.errors);
+    } else {
+      const premieres = premRes?.data?.Page?.media ?? [];
       for (const media of premieres) {
         if (!media?.id || !media.startDate?.year || !media.startDate?.month || !media.startDate?.day) {
           continue;
@@ -280,18 +331,15 @@ async function fetchAniListWeek(weekStart: Date): Promise<CalendarEntry[]> {
         const m = String(media.startDate.month).padStart(2, '0');
         const d = String(media.startDate.day).padStart(2, '0');
         const airDateKey = `${y}-${m}-${d}`;
-        const hasSameMediaDay = entries.some(
-          (e) => e.animeId === String(media.id) && e.airDateKey === airDateKey,
-        );
-        if (hasSameMediaDay) continue;
-
+        if (entries.some((e) => e.animeId === String(media.id) && e.airDateKey === airDateKey)) {
+          continue;
+        }
         const type = mapAniListFormat(media.format);
         const title =
           media.title?.english?.trim() ||
           media.title?.romaji?.trim() ||
           media.title?.native?.trim() ||
           'Sin título';
-
         entries.push({
           key: `anilist-prem-${media.id}-${airDateKey}`,
           animeId: String(media.id),
@@ -312,13 +360,18 @@ async function fetchAniListWeek(weekStart: Date): Promise<CalendarEntry[]> {
           source: 'anilist',
           externalUrl: `https://anilist.co/anime/${media.id}`,
         });
+        premieresAdded += 1;
       }
+      console.log(`[AniList] Premieres added: ${premieresAdded}`);
     }
-
-    if (!res?.data?.Page?.pageInfo?.hasNextPage) break;
+  } catch (err) {
+    console.warn('[AniList] Premieres query failed (non-fatal):', err);
   }
 
-  return entries;
+  return {
+    entries,
+    diagnostic: `AniList cargó ${entries.length} eventos para la semana (${premieresAdded} estrenos Movie/OVA/Special).`,
+  };
 }
 
 function parseVintageDates(raw?: string): { premiered: string; released: string; day: string } {
@@ -344,6 +397,7 @@ export async function loadSeason(date: Date, forceRefresh = false): Promise<Seas
         if (raw) {
           const parsed = JSON.parse(raw) as { data: SeasonAnime[]; ts: number };
           if (Array.isArray(parsed?.data) && Date.now() - parsed.ts < CACHE_TTL_MS) {
+            console.log(`[ANN Fallback] Loaded ${parsed.data.length} cached entries for ${code}`);
             return parsed.data;
           }
         }
@@ -353,7 +407,7 @@ export async function loadSeason(date: Date, forceRefresh = false): Promise<Seas
     }
   }
 
-  // ANN Encyclopedia API does not provide a ?season= endpoint; use real reports.xml + batched details
+  console.log(`[ANN Fallback] Loading reports.xml?id=155 for ${code}...`);
   const report = await getUpcomingAnime(forceRefresh);
   const ids = report.items.slice(0, 40).map((item) => item.id);
   const detailsMap = ids.length > 0 ? await getAnimeDetailsBatch(ids, 10) : {};
@@ -377,6 +431,8 @@ export async function loadSeason(date: Date, forceRefresh = false): Promise<Seas
       synopsis: det?.synopsis,
     };
   });
+
+  console.log(`[ANN Fallback] Parsed ${list.length} entries (${list.filter((x) => x.premiered).length} with exact dates)`);
 
   try {
     if (typeof localStorage !== 'undefined' && list.length > 0) {
@@ -492,13 +548,18 @@ export async function loadGlobalWeekSchedule(
             ts: number;
             entries: CalendarEntry[];
             source: CalendarSource;
+            diagnostic?: string;
           };
           if (Array.isArray(parsed?.entries) && Date.now() - parsed.ts < CACHE_TTL_MS) {
+            console.log(`[Calendar] Loaded ${parsed.entries.length} cached entries for week ${weekKey} (${parsed.source})`);
             return {
               weekKey,
               entries: parsed.entries,
               source: parsed.source || 'anilist',
               fromCache: true,
+              diagnostic:
+                parsed.diagnostic ||
+                `Caché (${parsed.source === 'anilist' ? 'AniList' : 'ANN'}): ${parsed.entries.length} eventos.`,
             };
           }
         }
@@ -508,23 +569,27 @@ export async function loadGlobalWeekSchedule(
     }
   }
 
+  let anilistError: string | null = null;
   try {
-    const entries = await fetchAniListWeek(weekStart);
+    const { entries, diagnostic } = await fetchAniListWeek(weekStart);
     if (entries.length > 0) {
       try {
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem(
             cacheKey,
-            JSON.stringify({ ts: Date.now(), entries, source: 'anilist' as const }),
+            JSON.stringify({ ts: Date.now(), entries, source: 'anilist' as const, diagnostic }),
           );
         }
       } catch {
         // Ignore quota errors
       }
-      return { weekKey, entries, source: 'anilist', fromCache: false };
+      return { weekKey, entries, source: 'anilist', fromCache: false, diagnostic };
     }
-  } catch {
-    // Fall back to real ANN endpoints below
+    anilistError = `AniList respondió 0 eventos para la semana del ${weekKey}.`;
+    console.warn('[AniList]', anilistError);
+  } catch (err) {
+    anilistError = err instanceof Error ? err.message : 'Error al consultar AniList';
+    console.error('[AniList] Fetch failed:', err);
   }
 
   try {
@@ -534,17 +599,24 @@ export async function loadGlobalWeekSchedule(
       const d = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + i);
       entries.push(...getReleasesForDate(season, d));
     }
-    return { weekKey, entries, source: 'ann', fromCache: false };
+    const diagnostic = `Respaldo ANN: ${entries.length} eventos (${anilistError ? `AniList: ${anilistError}` : 'sin datos AniList'}).`;
+    return {
+      weekKey,
+      entries,
+      source: 'ann',
+      fromCache: false,
+      diagnostic,
+      error: anilistError ? `AniList no disponible (${anilistError}). Mostrando respaldo ANN.` : undefined,
+    };
   } catch (err) {
+    const annErr = err instanceof Error ? err.message : 'Error al consultar ANN';
     return {
       weekKey,
       entries: [],
       source: 'ann',
       fromCache: false,
-      error:
-        err instanceof Error
-          ? err.message
-          : 'No se pudo cargar el calendario global en este momento.',
+      diagnostic: `Sin datos (AniList: ${anilistError || 'error'} · ANN: ${annErr})`,
+      error: `No se pudo cargar el calendario (${anilistError || annErr}).`,
     };
   }
 }

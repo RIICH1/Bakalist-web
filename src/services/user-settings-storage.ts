@@ -8,6 +8,9 @@ export interface AppUserSettings {
   annUsername?: string;
   /** Stored only locally in this device; never uploaded to cloud sync. */
   annPassword?: string;
+  anilistClientId?: string;
+  /** Stored only locally in this device; never uploaded to cloud sync. */
+  anilistToken?: string;
   appMode: 'manga' | 'anime';
   syncedToCloud?: boolean;
 }
@@ -45,7 +48,20 @@ export function getStoredRegion(): string {
   return readStoredUserSettings().region || 'AR';
 }
 
-export function buildCloudSafeSettings(settings: AppUserSettings): Omit<AppUserSettings, 'annPassword' | 'syncedToCloud'> {
-  const { annPassword: _excludedPassword, syncedToCloud: _excludedSyncFlag, ...safe } = settings;
+export function getStoredAnilistToken(): string | null {
+  const token = readStoredUserSettings().anilistToken?.trim();
+  return token ? token : null;
+}
+
+export function buildCloudSafeSettings(
+  settings: AppUserSettings,
+): Omit<AppUserSettings, 'annPassword' | 'anilistToken' | 'syncedToCloud'> {
+  const {
+    annPassword: _excludedPassword,
+    anilistToken: _excludedAnilistToken,
+    syncedToCloud: _excludedSyncFlag,
+    ...safe
+  } = settings;
   return safe;
 }
+

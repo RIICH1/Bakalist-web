@@ -55,6 +55,7 @@ export function AnimeCalendar() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [diagnostic, setDiagnostic] = useState<string>('');
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [selectedModal, setSelectedModal] = useState<{
@@ -81,6 +82,7 @@ export function AnimeCalendar() {
       setWeekEntries(res.entries);
       setLoadedWeekKey(res.weekKey);
       setSource(res.source);
+      setDiagnostic(res.diagnostic);
       if (res.error) setError(res.error);
     } catch (err) {
       setWeekEntries([]);
@@ -267,6 +269,10 @@ export function AnimeCalendar() {
         <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
           {error}
         </div>
+      )}
+
+      {!loading && diagnostic && (
+        <p className="mb-3 text-[11px] text-[#8A93A6]">{diagnostic}</p>
       )}
 
       {loading ? (

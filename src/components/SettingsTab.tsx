@@ -1,14 +1,17 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
   CheckCircle2,
   Clapperboard,
+  Copy,
   ExternalLink,
   HardDrive,
   KeyRound,
+  LogOut,
   Save,
   Settings,
+  Tv,
 } from 'lucide-react';
 import { useSettings } from '../hooks/useSettings';
 import { ANN_LOGIN_HONEST_NOTE, getAnnMyAnimeUrl } from '../services/ann-auth';
@@ -22,8 +25,137 @@ const REGION_OPTIONS = [
 ];
 
 export function SettingsTab({ onBack }: { onBack?: () => void }) {
-  const { settings, update, save, loading, pending, savedNotice, error } = useSettings();
+  const { settings, update, save, saveImmediate, loading, pending, savedNotice, error } =
+    useSettings();
   const annProfileUrl = getAnnMyAnimeUrl(settings.annUsername || '');
+  const [connectingAnilist, setConnectingAnilist] = useState(false);
+  const [anilistNotice, setAnilistNotice] = useState<string | null>(null);
+  const [anilistError, setAnilistError] = useState<string | null>(null);
+  const [showManualToken, setShowManualToken] = useState(false);
+  const [manualToken, setManualToken] = useState('');
+  const [copiedUri, setCopiedUri] = useState(false);
+
+  const popupRef = useRef<Window | null>(null);
+  const pollRef = useRef<number | null>(null);
+
+  const callbackUri =
+    typeof window !== 'undefined' ? `${window.location.origin}/auth-callback.html` : '';
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (typeof window === 'undefined') return;
+      if (event.origin !== window.location.origin) return;
+      if (popupRef.current && event.source !== popupRef.current) return;
+
+      const data = event.data as { type?: string; token?: string; error?: string } | null;
+      if (!data?.type) return;
+
+      if (data.type === 'ANILIST_AUTH_SUCCESS' && typeof data.token === 'string' && data.token.trim()) {
+        if (pollRef.current !== null) {
+          window.clearInterval(pollRef.current);
+          pollRef.current = null;
+        }
+        popupRef.current = null;
+        setConnectingAnilist(false);
+        setAnilistError(null);
+        setAnilistNotice('Cuenta de AniList conectada y guardada localmente.');
+        saveImmediate(
+          { anilistToken: data.token.trim() },
+          'Conectado con AniList (token guardado solo en este dispositivo).',
+        );
+      } else if (data.type === 'ANILIST_AUTH_ERROR') {
+        if (pollRef.current !== null) {
+          window.clearInterval(pollRef.current);
+          pollRef.current = null;
+        }
+        popupRef.current = null;
+        setConnectingAnilist(false);
+        setAnilistError(data.error || 'No se pudo completar la autorización en AniList.');
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      if (pollRef.current !== null) {
+        window.clearInterval(pollRef.current);
+        pollRef.current = null;
+      }
+    };
+  }, [saveImmediate]);
+
+  function handleAnilistLogin() {
+    const clientId = settings.anilistClientId?.trim();
+    if (!clientId) {
+      setAnilistError('Primero ingresa tu AniList Client ID.');
+      return;
+    }
+
+    setAnilistError(null);
+    setAnilistNotice(null);
+    const authUrl = `https://anilist.co/api/v2/oauth/authorize?client_id=${encodeURIComponent(
+      clientId,
+    )}&response_type=token`;
+
+    const popup = window.open(authUrl, 'anilist_oauth', 'width=600,height=720');
+    if (!popup) {
+      setAnilistError(
+        'El navegador bloqueó la ventana emergente. Permite popups o usa la opción de pegar token manualmente.',
+      );
+      setShowManualToken(true);
+      return;
+    }
+
+    popupRef.current = popup;
+    setConnectingAnilist(true);
+
+    if (pollRef.current !== null) {
+      window.clearInterval(pollRef.current);
+    }
+    pollRef.current = window.setInterval(() => {
+      if (popup.closed) {
+        if (pollRef.current !== null) {
+          window.clearInterval(pollRef.current);
+          pollRef.current = null;
+        }
+        popupRef.current = null;
+        setConnectingAnilist(false);
+      }
+    }, 500);
+  }
+
+  function handleSaveManualToken() {
+    const clean = manualToken.trim();
+    if (!clean) {
+      setAnilistError('Pega un access token válido de AniList.');
+      return;
+    }
+    setManualToken('');
+    setShowManualToken(false);
+    setAnilistError(null);
+    setAnilistNotice('Token de AniList guardado localmente.');
+    saveImmediate(
+      { anilistToken: clean },
+      'Conectado con AniList (token guardado solo en este dispositivo).',
+    );
+  }
+
+  function handleDisconnectAnilist() {
+    setAnilistNotice(null);
+    setAnilistError(null);
+    saveImmediate({ anilistToken: undefined }, 'Sesión de AniList desconectada.');
+  }
+
+  async function handleCopyCallbackUri() {
+    if (!callbackUri) return;
+    try {
+      await navigator.clipboard.writeText(callbackUri);
+      setCopiedUri(true);
+      window.setTimeout(() => setCopiedUri(false), 2000);
+    } catch {
+      setAnilistError('No se pudo copiar la URL automáticamente.');
+    }
+  }
 
   return (
     <div className="mx-auto max-w-4xl pb-24">
@@ -52,9 +184,142 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
       <div className="space-y-4 px-4 pt-4">
         <section className="rounded-2xl border border-white/[0.06] bg-[#1A2233] p-4">
           <div className="mb-3 flex items-center gap-2">
+            <Tv className="h-4 w-4 text-[#6EA8FF]" />
+            <h2 className="text-xs font-bold uppercase tracking-wide text-[#6EA8FF]">
+              AniList (Lista personal · OAuth)
+            </h2>
+          </div>
+
+          <div className="mb-3">
+            <label
+              htmlFor="bakalist-anilist-client-id"
+              className="mb-1.5 block text-xs font-semibold text-[#CBD5E1]"
+            >
+              AniList Client ID
+            </label>
+            <input
+              id="bakalist-anilist-client-id"
+              type="text"
+              autoComplete="off"
+              value={settings.anilistClientId || ''}
+              onChange={(e) => update({ anilistClientId: e.target.value })}
+              className="w-full rounded-xl border border-white/10 bg-[#0B0F1A] px-3 py-2.5 font-mono text-xs text-white placeholder-[#5F6B80] focus:border-[#8B5CF6] focus:outline-none"
+              placeholder="Client ID de anilist.co/settings/developer"
+            />
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+              <a
+                href="https://anilist.co/settings/developer"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6EA8FF] hover:underline"
+              >
+                <KeyRound className="h-3 w-3" />
+                Crear app en AniList Developer
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          </div>
+
+          {callbackUri && (
+            <div className="mb-3 rounded-xl border border-white/[0.06] bg-[#0B0F1A] p-2.5">
+              <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#8A93A6]">
+                Redirect URI para registrar en AniList
+              </p>
+              <div className="flex items-center gap-2">
+                <code className="min-w-0 flex-1 truncate text-[11px] text-[#CBD5E1]">
+                  {callbackUri}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCallbackUri()}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#1A2233] px-2 py-1 text-[10px] font-semibold text-[#6EA8FF] hover:text-white"
+                >
+                  <Copy className="h-3 w-3" />
+                  {copiedUri ? 'Copiada' : 'Copiar'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {settings.anilistToken ? (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[#00D68F]/30 bg-[#00D68F]/10 p-3">
+              <div className="min-w-0">
+                <p className="inline-flex items-center gap-1.5 text-xs font-bold text-[#34D399]">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  Conectado con AniList
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#A3AFC4]">
+                  Token guardado solo en localStorage (nunca se sube a la nube).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleDisconnectAnilist}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#EF4444]/15 px-3 py-1.5 text-xs font-semibold text-[#FCA5A5] hover:bg-[#EF4444]/25"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Desconectar
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={handleAnilistLogin}
+                disabled={!settings.anilistClientId?.trim() || connectingAnilist}
+                className="w-full rounded-xl bg-[#2D5BFF] py-2.5 text-xs font-bold text-white transition hover:bg-[#254CE0] disabled:opacity-50"
+              >
+                {connectingAnilist ? 'Esperando autorización...' : 'Conectar con AniList'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowManualToken((v) => !v)}
+                className="w-full rounded-lg py-1.5 text-[11px] font-medium text-[#8A93A6] hover:text-white"
+              >
+                {showManualToken ? 'Ocultar pegado manual' : '¿Estás en APK Android? Pegar token manualmente'}
+              </button>
+
+              {showManualToken && (
+                <div className="space-y-2 rounded-xl border border-white/[0.06] bg-[#0B0F1A] p-3">
+                  <textarea
+                    value={manualToken}
+                    onChange={(e) => setManualToken(e.target.value)}
+                    placeholder="Pega aquí el access_token devuelto por AniList..."
+                    className="h-20 w-full resize-none rounded-lg border border-white/10 bg-[#1A2233] p-2 font-mono text-[11px] text-white placeholder-[#5F6B80] focus:border-[#8B5CF6] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveManualToken}
+                    className="w-full rounded-lg bg-[#8B5CF6] py-2 text-xs font-bold text-white hover:bg-[#7C3AED]"
+                  >
+                    Guardar token local
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {anilistError && (
+            <p className="mt-2.5 rounded-lg border border-[#EF4444]/30 bg-[#EF4444]/10 px-3 py-2 text-[11px] text-[#FCA5A5]">
+              {anilistError}
+            </p>
+          )}
+          {anilistNotice && (
+            <p className="mt-2.5 rounded-lg border border-[#00D68F]/30 bg-[#00D68F]/10 px-3 py-2 text-[11px] text-[#34D399]">
+              {anilistNotice}
+            </p>
+          )}
+          <p className="mt-2 text-[11px] leading-relaxed text-[#8A93A6]">
+            El calendario global funciona sin login. Conectar AniList solo se usa para tu lista personal y progreso en Added.
+          </p>
+        </section>
+
+        <section className="rounded-2xl border border-white/[0.06] bg-[#1A2233] p-4">
+          <div className="mb-3 flex items-center gap-2">
             <Clapperboard className="h-4 w-4 text-[#A78BFA]" />
             <h2 className="text-xs font-bold uppercase tracking-wide text-[#A78BFA]">
-              Modo Anime
+              Modo Anime (TMDB y ANN)
             </h2>
           </div>
 
@@ -193,7 +458,7 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
         <div className="flex items-center justify-center gap-1.5 text-center text-[11px] text-[#8A93A6]">
           <HardDrive className="h-3.5 w-3.5 shrink-0" />
           <span>
-            Guardado localmente en este dispositivo. La contraseña ANN nunca se sincroniza con la nube.
+            Guardado localmente. La contraseña ANN y el token de AniList nunca se sincronizan con la nube.
           </span>
         </div>
       </div>
