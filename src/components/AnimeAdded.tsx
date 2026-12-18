@@ -1,12 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Loader2, Plus, PlusCircle, Tv } from 'lucide-react';
+import { ExternalLink, Loader2, PlusCircle, Tv } from 'lucide-react';
 import { useSettings } from '../hooks/useSettings';
 import {
-  getUserAnimeList,
-  updateAnimeProgress,
-  type AniListMediaEntry,
-  type UserAnimeList,
-} from '../services/anilist-personal';
+  getPublicAnimeProfile,
+  type AniListPublicProfile,
+} from '../services/anilist-public';
 import {
   animeTypeBadgeClass,
   computeAiringState,
@@ -42,50 +40,49 @@ export function AnimeAdded({
   onGoToDiscover?: () => void;
 }) {
   const { settings } = useSettings();
-  const anilistToken = settings.anilistToken?.trim() || '';
-  const [anilistList, setAnilistList] = useState<UserAnimeList | null>(null);
+  const anilistUsername = settings.anilistUsername?.trim() || '';
+  const [anilistProfile, setAnilistProfile] = useState<AniListPublicProfile | null>(null);
   const [loadingAnilist, setLoadingAnilist] = useState(false);
   const [anilistError, setAnilistError] = useState<string | null>(null);
   const [activeAnilistGroup, setActiveAnilistGroup] = useState<string>('');
-  const [syncingEntryId, setSyncingEntryId] = useState<number | null>(null);
+  const [failedAnilistImgs, setFailedAnilistImgs] = useState<Set<number>>(() => new Set());
 
   const [cards, setCards] = useState<EnrichedTrackedAnime[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [selectedAnime, setSelectedAnime] = useState<AnnAnime | null>(null);
   const [typeFilter, setTypeFilter] = useState<'all' | 'TV' | 'OAV' | 'Movie'>('all');
-  const [failedAnilistImgs, setFailedAnilistImgs] = useState<Set<number>>(() => new Set());
   const region = getConfiguredRegion();
   const hasTmdbKey = Boolean(getTmdbKey());
 
   const loadAnilist = useCallback(async () => {
-    if (!anilistToken) {
-      setAnilistList(null);
+    if (!anilistUsername) {
+      setAnilistProfile(null);
       setAnilistError(null);
       return;
     }
     setLoadingAnilist(true);
     setAnilistError(null);
     try {
-      const data = await getUserAnimeList(anilistToken);
-      setAnilistList(data);
+      const data = await getPublicAnimeProfile(anilistUsername);
+      setAnilistProfile(data);
       setActiveAnilistGroup((prev) => {
         if (prev && data.lists.some((l) => l.name === prev)) return prev;
         const watching = data.lists.find((l) => l.status === 'CURRENT');
         return watching?.name || data.lists[0]?.name || '';
       });
     } catch (err) {
-      console.error('[AniList] Failed to load personal list:', err);
-      setAnilistList(null);
+      console.error('[AniList] Failed to load public list:', err);
+      setAnilistProfile(null);
       setAnilistError(
         err instanceof Error
           ? err.message
-          : 'No se pudo cargar tu lista personal de AniList.',
+          : 'No se pudo cargar tu lista pública de AniList.',
       );
     } finally {
       setLoadingAnilist(false);
     }
-  }, [anilistToken]);
+  }, [anilistUsername]);
 
   const loadCards = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -166,49 +163,15 @@ export function AnimeAdded({
     animeStore.toggleWatched(card.id, card.currentKey, card.currentEpisode);
   }
 
-  async function handleIncrementAnilist(entry: AniListMediaEntry) {
-    if (!anilistToken) return;
-    const nextEp = entry.episodes && entry.progress >= entry.episodes
-      ? entry.progress
-      : entry.progress + 1;
-    if (nextEp === entry.progress) return;
-
-    setSyncingEntryId(entry.entryId);
-    setAnilistError(null);
-    try {
-      const updated = await updateAnimeProgress(anilistToken, entry.mediaId, nextEp);
-      setAnilistList((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          lists: prev.lists.map((list) => ({
-            ...list,
-            entries: list.entries.map((item) =>
-              item.entryId === entry.entryId ? { ...item, progress: updated.progress } : item,
-            ),
-          })),
-        };
-      });
-    } catch (err) {
-      setAnilistError(
-        err instanceof Error
-          ? err.message
-          : 'No se pudo actualizar el progreso en AniList.',
-      );
-    } finally {
-      setSyncingEntryId(null);
-    }
-  }
-
   const filteredCards =
     typeFilter === 'all'
       ? cards
       : cards.filter((c) => normalizeAnimeType(c.type) === typeFilter);
 
   const activeGroupObj =
-    anilistList?.lists.find((l) => l.name === activeAnilistGroup) ?? anilistList?.lists[0];
+    anilistProfile?.lists.find((l) => l.name === activeAnilistGroup) ?? anilistProfile?.lists[0];
   const filteredAnilistEntries = (activeGroupObj?.entries ?? []).filter((entry) =>
-    typeFilter === 'all' ? true : normalizeAnimeType(entry.format) === typeFilter,
+    typeFilter === 'all' ? true : normalizeAnimeType(entry.type) === typeFilter,
   );
 
   return (
@@ -216,16 +179,16 @@ export function AnimeAdded({
       <AnimeModeHeader
         title="Added"
         subtitle={`${cards.length} ${cards.length === 1 ? 'serie local' : 'series locales'}${
-          anilistList ? ` · AniList: ${anilistList.statistics.anime.count}` : ''
+          anilistProfile ? ` · AniList: ${anilistProfile.entries.length}` : ''
         }${hasTmdbKey ? ` · Región ${region}` : ''}`}
         onRefresh={() => {
           void loadCards(true);
-          if (anilistToken) void loadAnilist();
+          if (anilistUsername) void loadAnilist();
         }}
         refreshing={refreshing || loadingAnilist}
       />
 
-      {(cards.length > 0 || (anilistList && anilistList.lists.length > 0)) && (
+      {(cards.length > 0 || (anilistProfile && anilistProfile.lists.length > 0)) && (
         <div className="mb-4 flex gap-2 overflow-x-auto pb-1">
           {(['all', 'TV', 'OAV', 'Movie'] as const).map((type) => (
             <button
@@ -244,37 +207,37 @@ export function AnimeAdded({
         </div>
       )}
 
-      {anilistToken && (
+      {anilistUsername && (
         <section className="mb-6 space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-[#A78BFA]">
-              Mi lista de AniList
-              {anilistList ? ` (${anilistList.statistics.anime.count})` : ''}
+              Mi lista AniList (@{anilistProfile?.name || anilistUsername})
+              {anilistProfile ? ` · ${anilistProfile.entries.length}` : ''}
             </h2>
-            {anilistList && (
+            {anilistProfile && (
               <span className="text-[11px] text-[#8A93A6]">
-                @{anilistList.name} · {anilistList.statistics.anime.episodesWatched} eps vistos
+                {anilistProfile.episodesWatched} eps vistos · Solo lectura
               </span>
             )}
           </div>
 
           {anilistError && (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+            <div className="rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/10 px-4 py-3 text-xs text-[#FCA5A5]">
               {anilistError}
             </div>
           )}
 
-          {loadingAnilist && !anilistList && (
+          {loadingAnilist && !anilistProfile && (
             <div className="flex items-center justify-center gap-2 rounded-2xl border border-white/[0.06] bg-[#1A2233]/60 py-8 text-xs text-[#A3AFC4]">
               <Loader2 className="h-4 w-4 animate-spin text-[#8B5CF6]" />
-              <span>Sincronizando tu lista de AniList...</span>
+              <span>Cargando lista pública de AniList...</span>
             </div>
           )}
 
-          {anilistList && anilistList.lists.length > 0 && (
+          {anilistProfile && anilistProfile.lists.length > 0 && (
             <>
               <div className="flex gap-1.5 overflow-x-auto pb-1">
-                {anilistList.lists.map((list) => (
+                {anilistProfile.lists.map((list) => (
                   <button
                     key={list.name}
                     type="button"
@@ -297,20 +260,22 @@ export function AnimeAdded({
               ) : (
                 <div className="space-y-2.5">
                   {filteredAnilistEntries.map((entry) => {
-                    const imgFailed = failedAnilistImgs.has(entry.entryId);
-                    const atEnd = entry.episodes !== null && entry.progress >= entry.episodes;
+                    const imgFailed = failedAnilistImgs.has(entry.mediaId);
                     return (
-                      <div
-                        key={entry.entryId}
-                        className="flex items-center gap-3 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-3"
+                      <a
+                        key={`${activeGroupObj?.name}-${entry.mediaId}`}
+                        href={`https://anilist.co/anime/${entry.mediaId}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-3 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-3 transition hover:border-[#8B5CF6]/40"
                       >
-                        {entry.coverUrl && !imgFailed ? (
+                        {entry.posterUrl && !imgFailed ? (
                           <img
-                            src={entry.coverUrl}
+                            src={entry.posterUrl}
                             alt={entry.title}
                             referrerPolicy="no-referrer"
                             onError={() =>
-                              setFailedAnilistImgs((prev) => new Set(prev).add(entry.entryId))
+                              setFailedAnilistImgs((prev) => new Set(prev).add(entry.mediaId))
                             }
                             className="h-20 w-14 shrink-0 rounded-lg bg-[#0B0F1A] object-cover"
                           />
@@ -320,13 +285,13 @@ export function AnimeAdded({
                           </div>
                         )}
                         <div className="min-w-0 flex-1">
-                          <div className="mb-1 flex items-center gap-1.5">
+                          <div className="mb-1 flex flex-wrap items-center gap-1.5">
                             <span
                               className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${animeTypeBadgeClass(
-                                entry.format,
+                                entry.type,
                               )}`}
                             >
-                              {normalizeAnimeType(entry.format)}
+                              {normalizeAnimeType(entry.type)}
                             </span>
                             {entry.score > 0 && (
                               <span className="text-[11px] font-semibold text-amber-300">
@@ -336,26 +301,12 @@ export function AnimeAdded({
                           </div>
                           <p className="truncate text-sm font-bold text-white">{entry.title}</p>
                           <p className="mt-0.5 text-xs text-[#A78BFA]">
-                            Progreso: {entry.progress}
+                            {entry.status} · Ep {entry.progress}
                             {entry.episodes ? ` / ${entry.episodes}` : ''}
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          disabled={atEnd || syncingEntryId === entry.entryId}
-                          onClick={() => void handleIncrementAnilist(entry)}
-                          aria-label="Sumar 1 episodio en AniList"
-                          className="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl bg-[#8B5CF6] px-3 text-xs font-bold text-white transition hover:bg-[#7C3AED] disabled:opacity-40"
-                        >
-                          {syncingEntryId === entry.entryId ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <>
-                              <Plus className="h-3.5 w-3.5" />1
-                            </>
-                          )}
-                        </button>
-                      </div>
+                        <ExternalLink className="h-4 w-4 shrink-0 text-[#64748B]" />
+                      </a>
                     );
                   })}
                 </div>
@@ -366,7 +317,7 @@ export function AnimeAdded({
       )}
 
       <section>
-        {anilistToken && (
+        {anilistUsername && (
           <h2 className="mb-3 text-sm font-bold text-[#6EA8FF]">
             Tracker local ({cards.length})
           </h2>

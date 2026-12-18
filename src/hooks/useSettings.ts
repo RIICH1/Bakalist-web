@@ -36,6 +36,7 @@ export function useSettings() {
       region: next.region || 'AR',
       annUsername: next.annUsername?.trim() || undefined,
       annPassword: next.annPassword || undefined,
+      anilistUsername: next.anilistUsername?.trim() || undefined,
       anilistClientId: next.anilistClientId?.trim() || undefined,
       // Stored strictly in localStorage; stripped by buildCloudSafeSettings().
       anilistToken: next.anilistToken?.trim() || undefined,

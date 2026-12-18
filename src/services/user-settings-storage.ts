@@ -8,6 +8,7 @@ export interface AppUserSettings {
   annUsername?: string;
   /** Stored only locally in this device; never uploaded to cloud sync. */
   annPassword?: string;
+  anilistUsername?: string;
   anilistClientId?: string;
   /** Stored only locally in this device; never uploaded to cloud sync. */
   anilistToken?: string;
