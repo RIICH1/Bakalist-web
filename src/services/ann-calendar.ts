@@ -46,7 +46,7 @@ export interface GlobalWeekSchedule {
   error?: string;
 }
 
-const WEEK_CACHE_PREFIX = 'bakalist-global-week-v2-';
+const WEEK_CACHE_PREFIX = 'bakalist-global-week-v3-';
 const SEASON_CACHE_PREFIX = 'bakalist-season-v1-';
 const CACHE_TTL_MS = 12 * 3600 * 1000;
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -190,9 +190,12 @@ query ($page: Int!, $perPage: Int!, $start: Int!, $end: Int!) {
 `;
 
 const ANILIST_PREMIERES_QUERY = `
-query ($startInt: FuzzyDateInt!, $endInt: FuzzyDateInt!) {
-  Page(page: 1, perPage: 30) {
-    media(type: ANIME, format_in: [MOVIE, OVA, SPECIAL], startDate_greater: $startInt, startDate_lesser: $endInt, sort: POPULARITY_DESC) {
+query ($page: Int!, $perPage: Int!, $startInt: FuzzyDateInt!, $endInt: FuzzyDateInt!) {
+  Page(page: $page, perPage: $perPage) {
+    pageInfo {
+      hasNextPage
+    }
+    media(type: ANIME, format_in: [TV, TV_SHORT, ONA, OVA, MOVIE, SPECIAL], startDate_greater: $startInt, startDate_lesser: $endInt, sort: POPULARITY_DESC) {
       id
       title { romaji english native }
       format
@@ -224,7 +227,7 @@ async function fetchAniListWeek(weekStart: Date): Promise<{ entries: CalendarEnt
 
   const entries: CalendarEntry[] = [];
   const seen = new Set<string>();
-  const maxPages = 4;
+  const maxPages = 10;
 
   for (let page = 1; page <= maxPages; page++) {
     const res = await requestJson<AniListAiringResponse>('https://graphql.anilist.co', {
@@ -301,27 +304,32 @@ async function fetchAniListWeek(weekStart: Date): Promise<{ entries: CalendarEnt
     if (!res?.data?.Page?.pageInfo?.hasNextPage) break;
   }
 
-  // Secondary isolated query for Movie/OVA/Special startDate premieres
+  // Secondary isolated query for startDate releases across ALL formats
+  // (ensures historical weeks like 2003 and Movie/OVA/Special premieres without airingSchedules appear)
   let premieresAdded = 0;
   try {
     const prevDay = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() - 1);
     const startInt = formatDateInt(prevDay);
     const endInt = formatDateInt(endDate);
-    const premRes = await requestJson<AniListPremieresResponse>('https://graphql.anilist.co', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: {
-        query: ANILIST_PREMIERES_QUERY,
-        variables: { startInt, endInt },
-      },
-      timeoutMs: 10000,
-    });
-    if (premRes?.errors?.length) {
-      console.warn('[AniList] Premieres query errors (non-fatal):', premRes.errors);
-    } else {
+    for (let page = 1; page <= 4; page++) {
+      const premRes = await requestJson<AniListPremieresResponse & {
+        data?: { Page?: { pageInfo?: { hasNextPage?: boolean } } };
+      }>('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: {
+          query: ANILIST_PREMIERES_QUERY,
+          variables: { page, perPage: 50, startInt, endInt },
+        },
+        timeoutMs: 12000,
+      });
+      if (premRes?.errors?.length) {
+        console.warn('[AniList] Premieres query errors (non-fatal):', premRes.errors);
+        break;
+      }
       const premieres = premRes?.data?.Page?.media ?? [];
       for (const media of premieres) {
         if (!media?.id || !media.startDate?.year || !media.startDate?.month || !media.startDate?.day) {
@@ -362,15 +370,16 @@ async function fetchAniListWeek(weekStart: Date): Promise<{ entries: CalendarEnt
         });
         premieresAdded += 1;
       }
-      console.log(`[AniList] Premieres added: ${premieresAdded}`);
+      if (!premRes?.data?.Page?.pageInfo?.hasNextPage) break;
     }
+    console.log(`[AniList] startDate releases added: ${premieresAdded}`);
   } catch (err) {
     console.warn('[AniList] Premieres query failed (non-fatal):', err);
   }
 
   return {
     entries,
-    diagnostic: `AniList cargó ${entries.length} eventos para la semana (${premieresAdded} estrenos Movie/OVA/Special).`,
+    diagnostic: `AniList cargó ${entries.length} eventos para la semana (${premieresAdded} estrenos por fecha).`,
   };
 }
 

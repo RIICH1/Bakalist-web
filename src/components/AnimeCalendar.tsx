@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CalendarDays, ChevronLeft, ChevronRight, Loader2, Star, Tv } from 'lucide-react';
+import {
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  Disc3,
+  Film,
+  Globe,
+  Loader2,
+  Music,
+  Star,
+  Tv,
+} from 'lucide-react';
 import { animeTypeBadgeClass, type AnnAnime } from '../services/ann-api';
 import {
   clearGlobalWeekCache,
@@ -12,7 +23,23 @@ import {
 import { AnimeDetailModal } from './AnimeDetailModal';
 import { AnimeModeHeader } from './AnimeModeHeader';
 
-type TypeFilter = 'all' | 'TV' | 'OAV' | 'Movie';
+type TypeGroupKey = 'TV' | 'TV Short' | 'ONA' | 'OVA' | 'Movie' | 'Special' | 'Music';
+type TypeFilter = 'all' | 'TV' | 'TV Short' | 'ONA' | 'OVA' | 'Movie' | 'Special';
+
+const TYPE_ORDER: TypeGroupKey[] = ['TV', 'TV Short', 'ONA', 'OVA', 'Movie', 'Special', 'Music'];
+
+const TYPE_META: Record<
+  TypeGroupKey,
+  { label: string; icon: React.ComponentType<{ className?: string }> }
+> = {
+  TV: { label: 'Series TV', icon: Tv },
+  'TV Short': { label: 'TV Short (episodios cortos)', icon: Tv },
+  ONA: { label: 'ONA (Online)', icon: Globe },
+  OVA: { label: 'OVA', icon: Disc3 },
+  Movie: { label: 'Películas', icon: Film },
+  Special: { label: 'Especiales', icon: Star },
+  Music: { label: 'Música', icon: Music },
+};
 
 function parseLocalDateKey(value: string): Date | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
@@ -30,12 +57,20 @@ function getWeekDays(anchor: Date): Date[] {
   });
 }
 
+function normalizeGroupKey(rawType: string): TypeGroupKey {
+  const t = (rawType || '').trim().toLowerCase();
+  if (t.includes('tv short') || t === 'tv_short') return 'TV Short';
+  if (t.includes('ona')) return 'ONA';
+  if (t.includes('ova') || t.includes('oav')) return 'OVA';
+  if (t.includes('movie') || t.includes('film')) return 'Movie';
+  if (t.includes('special')) return 'Special';
+  if (t.includes('music')) return 'Music';
+  return 'TV';
+}
+
 function matchesTypeFilter(rawType: string, filter: TypeFilter): boolean {
   if (filter === 'all') return true;
-  if (filter === 'TV') return /^tv/i.test(rawType);
-  if (filter === 'OAV') return /oav|ova|special/i.test(rawType);
-  if (filter === 'Movie') return /movie|film/i.test(rawType);
-  return true;
+  return normalizeGroupKey(rawType) === filter;
 }
 
 function eventBadgeClass(kind: CalendarEntry['kind']): string {
@@ -111,13 +146,21 @@ export function AnimeCalendar() {
     return counts;
   }, [weekEntries, typeFilter]);
 
-  const dayEntries = useMemo(() => {
-    return weekEntries
+  const groupedDayEntries = useMemo(() => {
+    const map: Partial<Record<TypeGroupKey, CalendarEntry[]>> = {};
+    const filtered = weekEntries
       .filter(
         (entry) =>
           entry.airDateKey === selectedKey && matchesTypeFilter(entry.type, typeFilter),
       )
       .sort((a, b) => (a.airTime || '99:99').localeCompare(b.airTime || '99:99'));
+
+    for (const entry of filtered) {
+      const key = normalizeGroupKey(entry.type);
+      if (!map[key]) map[key] = [];
+      map[key]!.push(entry);
+    }
+    return { map, total: filtered.length };
   }, [weekEntries, selectedKey, typeFilter]);
 
   const weekStart = weekDays[0];
@@ -249,12 +292,12 @@ export function AnimeCalendar() {
       </div>
 
       <div className="mb-4 flex gap-2 overflow-x-auto pb-1">
-        {(['all', 'TV', 'OAV', 'Movie'] as const).map((type) => (
+        {(['all', 'TV', 'TV Short', 'ONA', 'OVA', 'Movie', 'Special'] as const).map((type) => (
           <button
             key={type}
             type="button"
             onClick={() => setTypeFilter(type)}
-            className={`shrink-0 rounded-xl px-4 py-2 text-xs font-bold transition ${
+            className={`shrink-0 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
               typeFilter === type
                 ? 'bg-[#8B5CF6] text-white'
                 : 'bg-[#1A2233] text-[#8A93A6] hover:text-white'
@@ -280,7 +323,7 @@ export function AnimeCalendar() {
           <Loader2 className="h-6 w-6 animate-spin text-[#8B5CF6]" />
           <span>Cargando calendario global de la semana...</span>
         </div>
-      ) : dayEntries.length === 0 ? (
+      ) : groupedDayEntries.total === 0 ? (
         <div className="rounded-2xl border border-dashed border-white/10 bg-[#1A2233]/60 px-4 py-12 text-center">
           <CalendarDays className="mx-auto mb-2.5 h-8 w-8 text-[#8B5CF6]/70" />
           <p className="text-sm font-semibold text-white">Sin estrenos para este día</p>
@@ -289,79 +332,98 @@ export function AnimeCalendar() {
           </p>
         </div>
       ) : (
-        <div className="space-y-2.5">
-          {dayEntries.map((entry) => {
-            const imgFailed = failedImages.has(entry.key);
+        <div className="space-y-6">
+          {TYPE_ORDER.map((groupKey) => {
+            const typeEntries = groupedDayEntries.map[groupKey];
+            if (!typeEntries || typeEntries.length === 0) return null;
+            const meta = TYPE_META[groupKey];
+            const Icon = meta.icon;
             return (
-              <button
-                key={entry.key}
-                type="button"
-                onClick={() =>
-                  setSelectedModal({
-                    anime: {
-                      id: entry.animeId,
-                      title: entry.title,
-                      type: entry.type,
-                      precision: '',
-                      country: entry.country || 'JP',
-                      vintage: entry.airDateKey,
-                      coverUrl: entry.imageUrl,
-                      rating: entry.rating ?? null,
-                      genres: entry.genres,
-                      synopsis: entry.synopsis,
-                      episodes: entry.totalEpisodes ?? null,
-                    },
-                    skipAnnFetch: entry.source !== 'ann',
-                    externalUrl: entry.externalUrl,
-                  })
-                }
-                className="flex w-full items-center gap-3 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-3 text-left transition hover:border-[#8B5CF6]/40"
-              >
-                {entry.imageUrl && !imgFailed ? (
-                  <img
-                    src={entry.imageUrl}
-                    alt={entry.title}
-                    referrerPolicy="no-referrer"
-                    onError={() =>
-                      setFailedImages((prev) => new Set(prev).add(entry.key))
-                    }
-                    className="h-24 w-16 shrink-0 rounded-lg bg-[#0B0F1A] object-cover"
-                  />
-                ) : (
-                  <div className="flex h-24 w-16 shrink-0 items-center justify-center rounded-lg bg-[#0B0F1A] text-[#8B5CF6]">
-                    <Tv className="h-6 w-6 opacity-60" />
-                  </div>
-                )}
+              <section key={groupKey}>
+                <h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-[#A78BFA]">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{meta.label}</span>
+                  <span className="text-xs font-medium text-[#8A93A6]">
+                    ({typeEntries.length})
+                  </span>
+                </h2>
+                <div className="space-y-2.5">
+                  {typeEntries.map((entry) => {
+                    const imgFailed = failedImages.has(entry.key);
+                    return (
+                      <button
+                        key={entry.key}
+                        type="button"
+                        onClick={() =>
+                          setSelectedModal({
+                            anime: {
+                              id: entry.animeId,
+                              title: entry.title,
+                              type: entry.type,
+                              precision: '',
+                              country: entry.country || 'JP',
+                              vintage: entry.airDateKey,
+                              coverUrl: entry.imageUrl,
+                              rating: entry.rating ?? null,
+                              genres: entry.genres,
+                              synopsis: entry.synopsis,
+                              episodes: entry.totalEpisodes ?? null,
+                            },
+                            skipAnnFetch: entry.source !== 'ann',
+                            externalUrl: entry.externalUrl,
+                          })
+                        }
+                        className="flex w-full items-center gap-3 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-3 text-left transition hover:border-[#8B5CF6]/40"
+                      >
+                        {entry.imageUrl && !imgFailed ? (
+                          <img
+                            src={entry.imageUrl}
+                            alt={entry.title}
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setFailedImages((prev) => new Set(prev).add(entry.key))
+                            }
+                            className="h-24 w-16 shrink-0 rounded-lg bg-[#0B0F1A] object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-24 w-16 shrink-0 items-center justify-center rounded-lg bg-[#0B0F1A] text-[#8B5CF6]">
+                            <Tv className="h-6 w-6 opacity-60" />
+                          </div>
+                        )}
 
-                <div className="min-w-0 flex-1">
-                  <div className="mb-1 flex flex-wrap items-center gap-1.5">
-                    <span
-                      className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${animeTypeBadgeClass(
-                        entry.type,
-                      )}`}
-                    >
-                      {entry.type}
-                    </span>
-                    <span
-                      className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${eventBadgeClass(
-                        entry.kind,
-                      )}`}
-                    >
-                      {entry.label}
-                    </span>
-                  </div>
-                  <p className="truncate text-sm font-bold text-white">{entry.title}</p>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-2.5 text-[11px] text-[#8A93A6]">
-                    {entry.airTime && <span>{entry.airTime}</span>}
-                    {entry.rating != null && (
-                      <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
-                        <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
-                        {entry.rating.toFixed(1)}
-                      </span>
-                    )}
-                  </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="mb-1 flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${animeTypeBadgeClass(
+                                entry.type,
+                              )}`}
+                            >
+                              {groupKey}
+                            </span>
+                            <span
+                              className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${eventBadgeClass(
+                                entry.kind,
+                              )}`}
+                            >
+                              {entry.label}
+                            </span>
+                          </div>
+                          <p className="truncate text-sm font-bold text-white">{entry.title}</p>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 text-[11px] text-[#8A93A6]">
+                            {entry.airTime && <span>{entry.airTime}</span>}
+                            {entry.rating != null && (
+                              <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
+                                <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+                                {entry.rating.toFixed(1)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
-              </button>
+              </section>
             );
           })}
         </div>
