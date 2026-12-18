@@ -1,21 +1,26 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
+  CalendarDays,
   CheckCircle2,
   Clapperboard,
+  Download,
   ExternalLink,
   HardDrive,
   KeyRound,
   LogOut,
+  Pause,
   PlugZap,
   Save,
   Settings,
+  Trash2,
   Tv,
 } from 'lucide-react';
 import { useSettings } from '../hooks/useSettings';
 import { getViewerProfile } from '../services/anilist-token';
 import { ANN_LOGIN_HONEST_NOTE, getAnnMyAnimeUrl } from '../services/ann-auth';
+import { seasonIndexStore, type SeasonIndexState } from '../services/season-index';
 
 const REGION_OPTIONS = [
   { code: 'AR', label: 'Argentina (AR)' },
@@ -31,6 +36,16 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
   const annProfileUrl = getAnnMyAnimeUrl(settings.annUsername || '');
   const [testingAnilist, setTestingAnilist] = useState(false);
   const [anilistStatus, setAnilistStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [indexState, setIndexState] = useState<SeasonIndexState>(() =>
+    seasonIndexStore.getState(),
+  );
+
+  useEffect(() => {
+    void seasonIndexStore.refreshCounts();
+    return seasonIndexStore.subscribe(() => {
+      setIndexState(seasonIndexStore.getState());
+    });
+  }, []);
 
   async function handleTestAnilistToken() {
     const cleanToken = settings.anilistToken?.trim() || '';
@@ -269,6 +284,92 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
               </a>
             )}
           </div>
+        </section>
+
+        <section className="rounded-2xl border border-white/[0.06] bg-[#1A2233] p-4">
+          <div className="mb-2 flex items-center gap-2">
+            <CalendarDays className="h-4 w-4 text-[#A78BFA]" />
+            <h2 className="text-xs font-bold uppercase tracking-wide text-[#A78BFA]">
+              Índice histórico del calendario
+            </h2>
+          </div>
+          <p className="mb-3 text-[11px] leading-relaxed text-[#8A93A6]">
+            Descarga una sola vez el mapa ligero de temporadas (1917–hoy, solo fechas de inicio y fin en IndexedDB, sin episodios) para mostrar puntos morados en cualquier mes sin abrirlo. Los títulos de episodio siguen cargándose bajo demanda al tocar el día.
+          </p>
+
+          <div className="mb-2 flex items-center justify-between text-[11px] text-[#CBD5E1]">
+            <span>
+              {indexState.indexedSeasons} / {indexState.total} temporadas indexadas
+            </span>
+            {indexState.running && indexState.currentCode && (
+              <span className="font-mono text-[#A78BFA]">{indexState.currentCode}</span>
+            )}
+          </div>
+
+          <div className="mb-3 h-2 w-full overflow-hidden rounded-full bg-[#0B0F1A]">
+            <div
+              className="h-full rounded-full bg-[#8B5CF6] transition-all duration-300"
+              style={{
+                width: `${
+                  indexState.total > 0
+                    ? Math.min(100, Math.round((indexState.indexedSeasons / indexState.total) * 100))
+                    : 0
+                }%`,
+              }}
+            />
+          </div>
+
+          <div className="flex gap-2">
+            {indexState.running ? (
+              <button
+                type="button"
+                onClick={() => seasonIndexStore.stopDownload()}
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-amber-500/20 py-2.5 text-xs font-bold text-amber-200 transition hover:bg-amber-500/30"
+              >
+                <Pause className="h-4 w-4" />
+                Pausar ({indexState.done}/{indexState.total})
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void seasonIndexStore.startDownload(settings.anilistToken)}
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#8B5CF6] py-2.5 text-xs font-bold text-white transition hover:bg-[#7C3AED]"
+              >
+                <Download className="h-4 w-4" />
+                {indexState.indexedSeasons >= indexState.total
+                  ? 'Índice completo (verificar)'
+                  : indexState.indexedSeasons > 0
+                    ? 'Reanudar índice histórico (1917–hoy)'
+                    : 'Descargar índice histórico (1917–hoy)'}
+              </button>
+            )}
+            {!indexState.running && indexState.indexedSeasons > 0 && (
+              <button
+                type="button"
+                onClick={() => void seasonIndexStore.clearIndex()}
+                aria-label="Borrar índice histórico"
+                className="inline-flex shrink-0 items-center justify-center rounded-xl bg-[#EF4444]/15 px-3 py-2.5 text-xs font-semibold text-[#FCA5A5] transition hover:bg-[#EF4444]/25"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          <p className="mt-2 text-[11px] text-[#8A93A6]">
+            Corre en segundo plano (puedes navegar por la app). ~5–8 min la primera vez; usa tu token de AniList si está configurado para mayor límite.
+          </p>
+
+          {indexState.error && (
+            <p className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+              {indexState.error}
+            </p>
+          )}
+
+          {indexState.completedNotice && !indexState.running && (
+            <p className="mt-2 rounded-lg border border-[#00D68F]/30 bg-[#00D68F]/10 px-3 py-2 text-[11px] font-medium text-[#34D399]">
+              {indexState.completedNotice}
+            </p>
+          )}
         </section>
 
         <section className="rounded-2xl border border-white/[0.06] bg-[#1A2233]/70 p-4">

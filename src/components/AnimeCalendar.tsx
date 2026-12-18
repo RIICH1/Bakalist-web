@@ -25,6 +25,8 @@ import {
   type CalendarEntry,
   type CalendarSource,
 } from '../services/ann-calendar';
+import { getMonthActivityDots } from '../services/month-dots';
+import { seasonIndexStore } from '../services/season-index';
 import { AnimeDetailModal } from './AnimeDetailModal';
 import { AnimeModeHeader } from './AnimeModeHeader';
 import {
@@ -123,15 +125,43 @@ export function AnimeCalendar() {
     externalUrl?: string;
   } | null>(null);
   const [failedImages, setFailedImages] = useState<Set<string>>(() => new Set());
+  const [pickerView, setPickerView] = useState<{ year: number; month: number }>(() => ({
+    year: selectedDate.getFullYear(),
+    month: selectedDate.getMonth(),
+  }));
+  const [indexDots, setIndexDots] = useState<Set<string>>(() => new Set());
+  const [indexVersion, setIndexVersion] = useState(0);
   const [addedIds, setAddedIds] = useState<Set<string>>(
     () => new Set(animeStore.getAll().map((a) => a.id)),
   );
+
+  useEffect(() => {
+    return seasonIndexStore.subscribe(() => {
+      setIndexVersion((v) => v + 1);
+    });
+  }, []);
 
   useEffect(() => {
     return animeStore.subscribe(() => {
       setAddedIds(new Set(animeStore.getAll().map((a) => a.id)));
     });
   }, []);
+
+  const handlePickerMonthChange = useCallback((year: number, month: number) => {
+    setPickerView((prev) => (prev.year === year && prev.month === month ? prev : { year, month }));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const targetYear = showDatePicker ? pickerView.year : selectedDate.getFullYear();
+    const targetMonth = showDatePicker ? pickerView.month : selectedDate.getMonth();
+    void getMonthActivityDots(targetYear, targetMonth, typeFilter).then((dots) => {
+      if (!cancelled) setIndexDots(dots);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [showDatePicker, pickerView.year, pickerView.month, selectedDate, typeFilter, indexVersion]);
 
   const handleAddFromCalendar = useCallback((entry: CalendarEntry) => {
     animeStore.add({
@@ -253,7 +283,7 @@ export function AnimeCalendar() {
   }, [weekEntries, typeFilter]);
 
   const eventDates = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(indexDots);
     for (const entry of weekEntries) {
       if (entry.airDateKey && matchesTypeFilter(entry.type, typeFilter)) {
         set.add(entry.airDateKey);
@@ -265,7 +295,7 @@ export function AnimeCalendar() {
       }
     }
     return set;
-  }, [weekEntries, pastDayEntries, typeFilter]);
+  }, [indexDots, weekEntries, pastDayEntries, typeFilter]);
 
   const groupedDayEntries = useMemo(() => {
     const map: Partial<Record<TypeGroupKey, CalendarEntry[]>> = {};
@@ -380,6 +410,7 @@ export function AnimeCalendar() {
           onChange={setSelectedDate}
           onClose={() => setShowDatePicker(false)}
           eventDates={eventDates}
+          onViewMonthChange={handlePickerMonthChange}
           minYear={CALENDAR_MIN_YEAR}
           maxYear={maxYear}
         />

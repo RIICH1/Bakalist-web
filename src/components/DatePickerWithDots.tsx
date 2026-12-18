@@ -13,6 +13,8 @@ interface DatePickerWithDotsProps {
   onClose: () => void;
   /** Fechas con eventos (YYYY-MM-DD) para pintar puntos indicadores */
   eventDates: Set<string>;
+  /** Se llama al cambiar el mes/año visible en el selector */
+  onViewMonthChange?: (year: number, monthIndex0: number) => void;
   minYear?: number;
   maxYear?: number;
 }
@@ -24,6 +26,7 @@ export function DatePickerWithDots({
   onChange,
   onClose,
   eventDates,
+  onViewMonthChange,
   minYear = CALENDAR_MIN_YEAR,
   maxYear = getCalendarMaxYear(),
 }: DatePickerWithDotsProps) {
@@ -31,6 +34,10 @@ export function DatePickerWithDots({
 
   const [viewYear, setViewYear] = useState(() => clampYear(selectedDate.getFullYear()));
   const [viewMonth, setViewMonth] = useState(() => selectedDate.getMonth());
+
+  useEffect(() => {
+    onViewMonthChange?.(viewYear, viewMonth);
+  }, [viewYear, viewMonth, onViewMonthChange]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
