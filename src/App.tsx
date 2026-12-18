@@ -63,8 +63,11 @@ import type {
 } from './types';
 import { AccountScreen } from './components/AccountScreen';
 import { AgendaScreen } from './components/AgendaScreen';
-import { AnimeCalendarTab } from './components/AnimeCalendarTab';
-import { AnimeDataTab } from './components/AnimeDataTab';
+import { AnimeAdded } from './components/AnimeAdded';
+import { AnimeDiscover } from './components/AnimeDiscover';
+import { AnimeHistory } from './components/AnimeHistory';
+import { AnimeRecent } from './components/AnimeRecent';
+import { AnimeUpcoming } from './components/AnimeUpcoming';
 import { BackgroundSearchIndicator } from './components/BackgroundSearchIndicator';
 import { BottomNav, type AnimeTabId } from './components/BottomNav';
 import { ExploreScreen } from './components/ExploreScreen';
@@ -75,12 +78,14 @@ import { ReaderModal } from './components/ReaderModal';
 import { ReleasesScreen } from './components/ReleasesScreen';
 import { RpgScreen } from './components/RpgScreen';
 import { SeriesDetailModal } from './components/SeriesDetailModal';
+import { SettingsTab } from './components/SettingsTab';
 import { SourcesManagerModal } from './components/SourcesManagerModal';
 
 export function App() {
   const { mode, setMode } = useMode();
   const isAnimeMode = mode === 'anime';
-  const [animeTab, setAnimeTab] = useState<AnimeTabId>('calendar');
+  const [animeTab, setAnimeTab] = useState<AnimeTabId>('discover');
+  const [showAnimeSettings, setShowAnimeSettings] = useState(false);
 
   const [user, setUser] = useState<UserProfile | null>(() => {
     const token = getStoredToken();
@@ -909,19 +914,37 @@ export function App() {
   }
 
   if (isAnimeMode) {
+    const switchToManga = () => setMode('manga');
+    const openSettings = () => setShowAnimeSettings(true);
+
     return (
       <div className="min-h-screen bg-[#0B0F1A] text-white">
-        {animeTab === 'calendar' ? (
-          <AnimeCalendarTab onSwitchToManga={() => setMode('manga')} />
+        {showAnimeSettings ? (
+          <SettingsTab onBack={() => setShowAnimeSettings(false)} />
+        ) : animeTab === 'added' ? (
+          <AnimeAdded
+            onSwitchToManga={switchToManga}
+            onOpenSettings={openSettings}
+            onGoToDiscover={() => setAnimeTab('discover')}
+          />
+        ) : animeTab === 'history' ? (
+          <AnimeHistory onSwitchToManga={switchToManga} onOpenSettings={openSettings} />
+        ) : animeTab === 'upcoming' ? (
+          <AnimeUpcoming onSwitchToManga={switchToManga} onOpenSettings={openSettings} />
+        ) : animeTab === 'recent' ? (
+          <AnimeRecent onSwitchToManga={switchToManga} onOpenSettings={openSettings} />
         ) : (
-          <AnimeDataTab onSwitchToManga={() => setMode('manga')} />
+          <AnimeDiscover onSwitchToManga={switchToManga} onOpenSettings={openSettings} />
         )}
         <BottomNav
           mode="anime"
           current={dest}
           animeCurrent={animeTab}
           onSelect={setDest}
-          onSelectAnime={setAnimeTab}
+          onSelectAnime={(nextTab) => {
+            setShowAnimeSettings(false);
+            setAnimeTab(nextTab);
+          }}
         />
       </div>
     );

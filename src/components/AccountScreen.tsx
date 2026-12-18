@@ -54,6 +54,7 @@ import type {
 } from '../types';
 import { AppHeader } from './Common';
 import { DownloadManager } from './DownloadManager';
+import { SettingsTab } from './SettingsTab';
 import { SourcesWorkspace } from './SourcesWorkspace';
 
 export function AccountScreen({
@@ -79,11 +80,11 @@ export function AccountScreen({
   settings: AccountSettings;
   installedSources: CatalogSourceItem[];
   syncing: boolean;
-  section?: 'main' | 'fuentes';
+  section?: 'main' | 'fuentes' | 'settings';
   initialReleaseCheck?: ReleaseCheckResult | null;
   pendingExtUpdatesCount?: number;
   onReleaseChecked?: (result: ReleaseCheckResult | null) => void;
-  onSectionChange?: (section: 'main' | 'fuentes') => void;
+  onSectionChange?: (section: 'main' | 'fuentes' | 'settings') => void;
   onSync: () => void;
   onLogout: () => void;
   onUpdateSettings: (next: AccountSettings) => void;
@@ -355,6 +356,10 @@ export function AccountScreen({
     onUpdateSettings({ ...settings, genrePrefs: lockedPrefs });
   }
 
+  if (section === 'settings') {
+    return <SettingsTab onBack={() => onSectionChange?.('main')} />;
+  }
+
   if (section === 'fuentes') {
     return (
       <div className="mx-auto max-w-4xl pb-24">
@@ -454,9 +459,28 @@ export function AccountScreen({
           <p className="mt-2.5 text-[11px] text-[#8A93A6]">
             {mode === 'manga'
               ? 'Modo completo: RPG, releases, database, mylist, ranking, calendar y cuenta.'
-              : 'Modo anime: calendario de emisión y búsqueda con Anime News Network.'}
+              : 'Tracker anime: Discover, Added, History, Upcoming y Recent.'}
           </p>
         </div>
+
+        <button
+          type="button"
+          onClick={() => onSectionChange?.('settings')}
+          className="flex w-full items-center justify-between gap-3 rounded-2xl border border-white/[0.06] bg-[#1A2233] px-4 py-3.5 text-left transition hover:border-[#8B5CF6]/40 hover:bg-[#20293d]"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0B0F1A] text-[#A78BFA]">
+              <Settings className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-white">Settings</p>
+              <p className="truncate text-xs text-[#8A93A6]">
+                TMDB API Key, región de streaming y cuenta ANN
+              </p>
+            </div>
+          </div>
+          <ChevronRight className="h-4 w-4 shrink-0 text-[#8A93A6]" />
+        </button>
 
         <div className="rounded-2xl border border-white/[0.06] bg-[#1A2233] p-4">
           <div className="flex items-center gap-3.5">

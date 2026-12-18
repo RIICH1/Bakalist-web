@@ -48,7 +48,7 @@ export interface WorkspaceSelectionSnapshot {
 
 interface AppPersistedState {
   activeDest: TopDestination;
-  accountSection: 'main' | 'fuentes';
+  accountSection: 'main' | 'fuentes' | 'settings';
   rankingMode: string;
   exploreQuery: string;
   detailSeriesId: number | null;
@@ -69,7 +69,7 @@ interface AppPersistedState {
 
 interface AppStoreActions {
   setActiveDest: (dest: TopDestination) => void;
-  setAccountSection: (section: 'main' | 'fuentes') => void;
+  setAccountSection: (section: 'main' | 'fuentes' | 'settings') => void;
   setRankingMode: (mode: string) => void;
   setExploreQuery: (query: string) => void;
   setDetailState: (patch: {

@@ -13,12 +13,31 @@ export interface AnnAnime {
   title: string;
   type: string;
   precision: string;
+  country?: string;
   vintage?: string;
   coverUrl?: string | null;
   rating?: number | null;
   genres?: string[];
   synopsis?: string;
   episodes?: number | null;
+}
+
+export interface AnnEpisode {
+  season: number;
+  number: number;
+  title: string;
+  airdate: string;
+}
+
+export interface AiringState {
+  remaining: number;
+  currentKey: string;
+  currentEpisode: string;
+  episodeDate: string;
+  episodeIsoDate: string;
+  nextEpisode: AnnEpisode | null;
+  recentEpisodes: AnnEpisode[];
+  upcomingEpisodes: AnnEpisode[];
 }
 
 export interface AnnAnimeDetails extends AnnAnime {
@@ -150,6 +169,7 @@ function parseAnimeNode(el: Element): AnnAnimeDetails {
     title,
     type,
     precision,
+    country: 'JP',
     vintage: releaseDate,
     releaseDate,
     synopsis,
@@ -293,3 +313,140 @@ export async function getUpcomingAnime(forceRefresh = false): Promise<AnnUpcomin
     };
   }
 }
+
+export function formatEpisodeKey(season: number, number: number): string {
+  return `S${String(season).padStart(2, '0')}E${String(number).padStart(2, '0')}`;
+}
+
+function formatIsoDateEs(iso: string): string {
+  if (!iso) return '—';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toLocaleDateString('es-ES', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
+const EPISODES_CACHE_PREFIX = 'bakalist_ann_eps_v1_';
+const EPISODES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+export async function getAnimeEpisodes(id: string): Promise<AnnEpisode[]> {
+  const cleanId = id.trim();
+  if (!cleanId) return [];
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(`${EPISODES_CACHE_PREFIX}${cleanId}`);
+      if (raw) {
+        const cached = JSON.parse(raw) as { savedAt: number; episodes: AnnEpisode[] };
+        if (Array.isArray(cached?.episodes) && Date.now() - cached.savedAt < EPISODES_CACHE_TTL_MS) {
+          return cached.episodes;
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed cache
+  }
+
+  try {
+    const xml = await fetchAnnXml(`${ANN_API_BASE}?anime=${encodeURIComponent(cleanId)}`);
+    const doc = parseXmlDocument(xml);
+    if (!doc) return [];
+
+    const epNodes = Array.from(doc.querySelectorAll('episode'));
+    const episodes: AnnEpisode[] = epNodes
+      .map((ep, idx) => {
+        const rawSeason = ep.getAttribute('season') || '1';
+        const rawNum = ep.getAttribute('num') || ep.getAttribute('episode') || String(idx + 1);
+        const season = Number.parseInt(rawSeason, 10);
+        const number = Number.parseFloat(rawNum);
+        const titleEl =
+          ep.querySelector('title[lang="EN"]') ||
+          ep.querySelector('title') ||
+          null;
+        const airdate = ep.getAttribute('airdate') || '';
+        return {
+          season: Number.isFinite(season) && season > 0 ? season : 1,
+          number: Number.isFinite(number) && number > 0 ? number : idx + 1,
+          title: titleEl?.textContent?.trim() || '',
+          airdate,
+        };
+      })
+      .sort((a, b) => (a.season !== b.season ? a.season - b.season : a.number - b.number));
+
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(
+          `${EPISODES_CACHE_PREFIX}${cleanId}`,
+          JSON.stringify({ savedAt: Date.now(), episodes }),
+        );
+      }
+    } catch {
+      // Ignore quota errors
+    }
+    return episodes;
+  } catch {
+    return [];
+  }
+}
+
+export function computeAiringState(
+  episodes: AnnEpisode[],
+  fallbackVintage?: string,
+  watchedEpisodes: string[] = [],
+): AiringState {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const hasAnyDate = episodes.some((e) => Boolean(e.airdate));
+  if (episodes.length === 0) {
+    return {
+      remaining: 0,
+      currentKey: 'current',
+      currentEpisode: 'Sin episodios listados',
+      episodeDate: fallbackVintage || '—',
+      episodeIsoDate: '',
+      nextEpisode: null,
+      recentEpisodes: [],
+      upcomingEpisodes: [],
+    };
+  }
+
+  const aired = hasAnyDate
+    ? episodes.filter((e) => {
+        if (!e.airdate) return true;
+        const d = new Date(e.airdate);
+        return !Number.isNaN(d.getTime()) && d <= today;
+      })
+    : episodes;
+
+  const upcoming = hasAnyDate
+    ? episodes.filter((e) => {
+        if (!e.airdate) return false;
+        const d = new Date(e.airdate);
+        return !Number.isNaN(d.getTime()) && d > today;
+      })
+    : [];
+
+  const unwatchedAired = aired.filter(
+    (e) => !watchedEpisodes.includes(formatEpisodeKey(e.season, e.number)),
+  );
+  const current = unwatchedAired[0] ?? aired[aired.length - 1] ?? episodes[0];
+  const currentKey = formatEpisodeKey(current.season, current.number);
+  const epNumStr = String(current.number).padStart(2, '0');
+  const currentEpisode = `${current.season}x${epNumStr}${current.title ? ` ${current.title}` : ''}`;
+
+  return {
+    remaining: unwatchedAired.length + upcoming.length,
+    currentKey,
+    currentEpisode,
+    episodeDate: current.airdate ? formatIsoDateEs(current.airdate) : fallbackVintage || '—',
+    episodeIsoDate: current.airdate || '',
+    nextEpisode: upcoming[0] ?? null,
+    recentEpisodes: [...aired].reverse().slice(0, 5),
+    upcomingEpisodes: upcoming.slice(0, 5),
+  };
+}
+

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BookOpen, CalendarDays, Loader2, RefreshCw, Tv } from 'lucide-react';
+import { BookOpen, CalendarDays, Loader2, RefreshCw, Settings, Tv } from 'lucide-react';
 import {
   getCurrentSeasonLabel,
   getUpcomingAnime,
@@ -7,7 +7,13 @@ import {
 } from '../services/ann-api';
 import { AnimeDetailModal } from './AnimeDetailModal';
 
-export function AnimeCalendarTab({ onSwitchToManga }: { onSwitchToManga: () => void }) {
+export function AnimeCalendarTab({
+  onSwitchToManga,
+  onOpenSettings,
+}: {
+  onSwitchToManga: () => void;
+  onOpenSettings?: () => void;
+}) {
   const [upcoming, setUpcoming] = useState<AnnAnime[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -62,6 +68,16 @@ export function AnimeCalendarTab({ onSwitchToManga }: { onSwitchToManga: () => v
           >
             <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
           </button>
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              aria-label="Settings"
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-[#1A2233] text-[#CBD5E1] transition hover:bg-[#243047]"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onSwitchToManga}

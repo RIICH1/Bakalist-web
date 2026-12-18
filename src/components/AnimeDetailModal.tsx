@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Calendar, ExternalLink, Film, Loader2, Star, Tv, X } from 'lucide-react';
 import { getAnimeDetails, type AnnAnime, type AnnAnimeDetails } from '../services/ann-api';
+import {
+  getConfiguredRegion,
+  getStreamsInRegion,
+  getTmdbKey,
+  searchTmdbTvId,
+  type StreamProvider,
+} from '../services/tmdb-api';
+import { AnimeStreams } from './AnimeStreams';
 
 export function AnimeDetailModal({
   anime,
@@ -12,6 +20,9 @@ export function AnimeDetailModal({
   const [details, setDetails] = useState<AnnAnimeDetails | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [streams, setStreams] = useState<StreamProvider[]>([]);
+  const region = getConfiguredRegion();
+  const hasTmdbKey = Boolean(getTmdbKey());
 
   useEffect(() => {
     let active = true;
@@ -37,6 +48,31 @@ export function AnimeDetailModal({
       active = false;
     };
   }, [anime.id]);
+
+  useEffect(() => {
+    if (!hasTmdbKey) {
+      setStreams([]);
+      return;
+    }
+    const controller = new AbortController();
+    let active = true;
+    const lookupTitle = details?.title || anime.title;
+    searchTmdbTvId(lookupTitle, controller.signal)
+      .then((tmdbId) => {
+        if (!active || !tmdbId) return [];
+        return getStreamsInRegion(tmdbId, region, controller.signal);
+      })
+      .then((providers) => {
+        if (active) setStreams(providers);
+      })
+      .catch(() => {
+        if (active) setStreams([]);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [anime.title, details?.title, hasTmdbKey, region]);
 
   const title = details?.title || anime.title;
   const type = details?.type || anime.type;
@@ -158,6 +194,14 @@ export function AnimeDetailModal({
                 ))}
               </div>
             </div>
+          )}
+
+          {hasTmdbKey && streams.length > 0 && (
+            <AnimeStreams
+              providers={streams}
+              region={region}
+              hasTmdbKey={hasTmdbKey}
+            />
           )}
 
           {synopsis && (

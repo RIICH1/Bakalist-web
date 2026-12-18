@@ -1,9 +1,13 @@
 import React from 'react';
 import {
   CalendarDays,
+  Clock,
+  History,
+  Hourglass,
   LayoutGrid,
   List,
   Newspaper,
+  PlusCircle,
   Search,
   Swords,
   Trophy,
@@ -13,7 +17,7 @@ import type { AppMode } from '../hooks/useMode';
 import type { TopDestination } from '../types';
 import { SearchBadge } from './SearchBadge';
 
-export type AnimeTabId = 'calendar' | 'data';
+export type AnimeTabId = 'discover' | 'added' | 'history' | 'upcoming' | 'recent';
 
 const NAV_ITEMS: Array<{
   id: TopDestination;
@@ -34,14 +38,17 @@ const ANIME_NAV_ITEMS: Array<{
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'calendar', label: 'Calendar', icon: CalendarDays },
-  { id: 'data', label: 'Data', icon: Search },
+  { id: 'discover', label: 'Discover', icon: Search },
+  { id: 'added', label: 'Added', icon: PlusCircle },
+  { id: 'history', label: 'History', icon: History },
+  { id: 'upcoming', label: 'Upcoming', icon: Hourglass },
+  { id: 'recent', label: 'Recent', icon: Clock },
 ];
 
 export function BottomNav({
   mode = 'manga',
   current,
-  animeCurrent = 'calendar',
+  animeCurrent = 'discover',
   hasAppUpdate = false,
   pendingExtUpdatesCount = 0,
   activeSearchesCount = 0,
@@ -60,7 +67,7 @@ export function BottomNav({
   if (mode === 'anime') {
     return (
       <nav className="fixed right-0 bottom-0 left-0 z-40 border-t border-white/[0.06] bg-[#0B0F1A]/95 backdrop-blur-md">
-        <div className="mx-auto grid h-[70px] max-w-4xl grid-cols-2 items-center px-2">
+        <div className="mx-auto grid h-[70px] max-w-4xl grid-cols-5 items-center px-1">
           {ANIME_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = animeCurrent === item.id;
@@ -69,12 +76,12 @@ export function BottomNav({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectAnime?.(item.id)}
-                className={`flex flex-col items-center justify-center gap-1 rounded-lg py-2 transition ${
+                className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 transition ${
                   active ? 'text-[#8B5CF6]' : 'text-white/60 hover:text-white'
                 }`}
               >
                 <Icon className="h-5 w-5" />
-                <span className="text-[11px] font-medium">{item.label}</span>
+                <span className="text-[10px] font-medium">{item.label}</span>
               </button>
             );
           })}
