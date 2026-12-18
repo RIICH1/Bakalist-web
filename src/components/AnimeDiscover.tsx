@@ -11,13 +11,7 @@ import { getCountryFlag } from '../services/provider-logos';
 import { AnimeDetailModal } from './AnimeDetailModal';
 import { AnimeModeHeader } from './AnimeModeHeader';
 
-export function AnimeDiscover({
-  onSwitchToManga,
-  onOpenSettings,
-}: {
-  onSwitchToManga: () => void;
-  onOpenSettings?: () => void;
-}) {
+export function AnimeDiscover() {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<AnnAnime[]>([]);
   const [seasonal, setSeasonal] = useState<AnnAnime[]>([]);
@@ -104,8 +98,6 @@ export function AnimeDiscover({
             ? `Resultados para «${searchedQuery}»`
             : `Novedades ANN · ${getCurrentSeasonLabel()}`
         }
-        onSwitchToManga={onSwitchToManga}
-        onOpenSettings={onOpenSettings}
       />
 
       <form

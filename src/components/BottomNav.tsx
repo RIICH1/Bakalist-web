@@ -17,7 +17,7 @@ import type { AppMode } from '../hooks/useMode';
 import type { TopDestination } from '../types';
 import { SearchBadge } from './SearchBadge';
 
-export type AnimeTabId = 'discover' | 'added' | 'history' | 'upcoming' | 'recent';
+export type AnimeTabId = 'discover' | 'added' | 'history' | 'upcoming' | 'recent' | 'account';
 
 const NAV_ITEMS: Array<{
   id: TopDestination;
@@ -43,6 +43,7 @@ const ANIME_NAV_ITEMS: Array<{
   { id: 'history', label: 'History', icon: History },
   { id: 'upcoming', label: 'Upcoming', icon: Hourglass },
   { id: 'recent', label: 'Recent', icon: Clock },
+  { id: 'account', label: 'Account', icon: UserCircle2 },
 ];
 
 export function BottomNav({
@@ -67,10 +68,11 @@ export function BottomNav({
   if (mode === 'anime') {
     return (
       <nav className="fixed right-0 bottom-0 left-0 z-40 border-t border-white/[0.06] bg-[#0B0F1A]/95 backdrop-blur-md">
-        <div className="mx-auto grid h-[70px] max-w-4xl grid-cols-5 items-center px-1">
+        <div className="mx-auto grid h-[70px] max-w-4xl grid-cols-6 items-center px-1">
           {ANIME_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = animeCurrent === item.id;
+            const showBadge = item.id === 'account' && (hasAppUpdate || pendingExtUpdatesCount > 0);
             return (
               <button
                 key={item.id}
@@ -80,7 +82,23 @@ export function BottomNav({
                   active ? 'text-[#8B5CF6]' : 'text-white/60 hover:text-white'
                 }`}
               >
-                <Icon className="h-5 w-5" />
+                <div className="relative">
+                  <Icon className="h-5 w-5" />
+                  {item.id === 'account' && activeSearchesCount > 0 ? (
+                    <SearchBadge count={activeSearchesCount} />
+                  ) : (
+                    showBadge && (
+                      <span
+                        title={
+                          pendingExtUpdatesCount > 0
+                            ? `${pendingExtUpdatesCount} actualizaciones de extensiones pendientes`
+                            : 'Nueva actualización disponible'
+                        }
+                        className="absolute -top-0.5 -right-1 h-2 w-2 rounded-full bg-[#EF4444] ring-2 ring-[#0B0F1A]"
+                      />
+                    )
+                  )}
+                </div>
                 <span className="text-[10px] font-medium">{item.label}</span>
               </button>
             );

@@ -19,13 +19,7 @@ interface RecentRow {
   timestamp: number;
 }
 
-export function AnimeRecent({
-  onSwitchToManga,
-  onOpenSettings,
-}: {
-  onSwitchToManga: () => void;
-  onOpenSettings?: () => void;
-}) {
+export function AnimeRecent() {
   const [recentTracked, setRecentTracked] = useState<RecentRow[]>([]);
   const [recentAnn, setRecentAnn] = useState<AnnAnime[]>([]);
   const [loading, setLoading] = useState(true);
@@ -106,8 +100,6 @@ export function AnimeRecent({
       <AnimeModeHeader
         title="Recent"
         subtitle="Emitidos en los últimos 7 días y actualizaciones ANN"
-        onSwitchToManga={onSwitchToManga}
-        onOpenSettings={onOpenSettings}
         onRefresh={() => void loadData(true)}
         refreshing={refreshing}
       />

@@ -27,12 +27,8 @@ interface EnrichedTrackedAnime extends TrackedAnime {
 }
 
 export function AnimeAdded({
-  onSwitchToManga,
-  onOpenSettings,
   onGoToDiscover,
 }: {
-  onSwitchToManga: () => void;
-  onOpenSettings?: () => void;
   onGoToDiscover?: () => void;
 }) {
   const [cards, setCards] = useState<EnrichedTrackedAnime[]>([]);
@@ -113,8 +109,6 @@ export function AnimeAdded({
         subtitle={`${cards.length} ${cards.length === 1 ? 'serie seguida' : 'series seguidas'}${
           hasTmdbKey ? ` · Región ${region}` : ' · Configura TMDB Key en Settings para STREAMS'
         }`}
-        onSwitchToManga={onSwitchToManga}
-        onOpenSettings={onOpenSettings}
         onRefresh={() => void loadCards(true)}
         refreshing={refreshing}
       />

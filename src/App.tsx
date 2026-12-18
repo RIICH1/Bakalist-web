@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, X } from 'lucide-react';
+import { BookOpen, ChevronRight, Clapperboard, Download, Settings, X } from 'lucide-react';
 import {
   cacheExtensionIcon,
   clearSession,
@@ -85,7 +85,6 @@ export function App() {
   const { mode, setMode } = useMode();
   const isAnimeMode = mode === 'anime';
   const [animeTab, setAnimeTab] = useState<AnimeTabId>('discover');
-  const [showAnimeSettings, setShowAnimeSettings] = useState(false);
 
   const [user, setUser] = useState<UserProfile | null>(() => {
     const token = getStoredToken();
@@ -914,35 +913,108 @@ export function App() {
   }
 
   if (isAnimeMode) {
-    const switchToManga = () => setMode('manga');
-    const openSettings = () => setShowAnimeSettings(true);
-
     return (
       <div className="min-h-screen bg-[#0B0F1A] text-white">
-        {showAnimeSettings ? (
-          <SettingsTab onBack={() => setShowAnimeSettings(false)} />
+        {animeTab === 'account' ? (
+          user ? (
+            <AccountScreen
+              user={user}
+              settings={settings}
+              installedSources={installedSources}
+              syncing={syncingList}
+              section={accountSection}
+              initialReleaseCheck={releaseCheck}
+              pendingExtUpdatesCount={pendingExtUpdatesCount}
+              onReleaseChecked={setReleaseCheck}
+              onSectionChange={setAccountSection}
+              onSync={syncList}
+              onLogout={handleLogout}
+              onUpdateSettings={handleUpdateSettings}
+              onOpenSourcesManager={handleOpenSourcesManager}
+              onTogglePin={handleTogglePinSource}
+              onOpenReader={(payload) => setReaderState(payload)}
+              onBackupRestored={handleBackupRestored}
+              onNotify={showToast}
+            />
+          ) : accountSection === 'settings' ? (
+            <SettingsTab onBack={() => setAccountSection('main')} />
+          ) : (
+            <div className="mx-auto max-w-4xl px-4 pt-4 pb-24">
+              <div className="mb-4">
+                <h1 className="text-xl font-bold text-white sm:text-2xl">Cuenta y Preferencias</h1>
+                <p className="text-xs text-[#8A93A6]">Selector de modo y configuración personal</p>
+              </div>
+              <div className="space-y-4">
+                <div className="rounded-2xl border border-white/[0.06] bg-[#1A2233] p-4">
+                  <h2 className="mb-3 text-[11px] font-bold uppercase tracking-wide text-[#8A93A6]">
+                    Modo de app
+                  </h2>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMode('manga')}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B0F1A] py-3 text-sm font-bold text-[#8A93A6] transition hover:text-white"
+                    >
+                      <BookOpen className="h-4 w-4" />
+                      Manga
+                    </button>
+                    <button
+                      type="button"
+                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#8B5CF6] py-3 text-sm font-bold text-white transition"
+                    >
+                      <Clapperboard className="h-4 w-4" />
+                      Anime
+                    </button>
+                  </div>
+                  <p className="mt-2.5 text-[11px] text-[#8A93A6]">
+                    Tracker anime: Discover, Added, History, Upcoming y Recent.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setAccountSection('settings')}
+                  className="flex w-full items-center justify-between gap-3 rounded-2xl border border-white/[0.06] bg-[#1A2233] px-4 py-3.5 text-left transition hover:border-[#8B5CF6]/40 hover:bg-[#20293d]"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0B0F1A] text-[#A78BFA]">
+                      <Settings className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-white">Settings</p>
+                      <p className="truncate text-xs text-[#8A93A6]">
+                        TMDB API Key, región de streaming y cuenta ANN
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-[#8A93A6]" />
+                </button>
+              </div>
+            </div>
+          )
         ) : animeTab === 'added' ? (
-          <AnimeAdded
-            onSwitchToManga={switchToManga}
-            onOpenSettings={openSettings}
-            onGoToDiscover={() => setAnimeTab('discover')}
-          />
+          <AnimeAdded onGoToDiscover={() => setAnimeTab('discover')} />
         ) : animeTab === 'history' ? (
-          <AnimeHistory onSwitchToManga={switchToManga} onOpenSettings={openSettings} />
+          <AnimeHistory />
         ) : animeTab === 'upcoming' ? (
-          <AnimeUpcoming onSwitchToManga={switchToManga} onOpenSettings={openSettings} />
+          <AnimeUpcoming />
         ) : animeTab === 'recent' ? (
-          <AnimeRecent onSwitchToManga={switchToManga} onOpenSettings={openSettings} />
+          <AnimeRecent />
         ) : (
-          <AnimeDiscover onSwitchToManga={switchToManga} onOpenSettings={openSettings} />
+          <AnimeDiscover />
         )}
         <BottomNav
           mode="anime"
           current={dest}
           animeCurrent={animeTab}
+          hasAppUpdate={Boolean(releaseCheck?.hasUpdate)}
+          pendingExtUpdatesCount={pendingExtUpdatesCount}
+          activeSearchesCount={activeBgSearchCount}
           onSelect={setDest}
           onSelectAnime={(nextTab) => {
-            setShowAnimeSettings(false);
+            if (nextTab === 'account' && animeTab === 'account') {
+              setAccountSection('main');
+            }
             setAnimeTab(nextTab);
           }}
         />

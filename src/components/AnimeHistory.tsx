@@ -3,13 +3,7 @@ import { Film, History, RotateCcw } from 'lucide-react';
 import { animeStore, type WatchedEpisodeEntry } from '../services/anime-store';
 import { AnimeModeHeader } from './AnimeModeHeader';
 
-export function AnimeHistory({
-  onSwitchToManga,
-  onOpenSettings,
-}: {
-  onSwitchToManga: () => void;
-  onOpenSettings?: () => void;
-}) {
+export function AnimeHistory() {
   const [history, setHistory] = useState<WatchedEpisodeEntry[]>(() =>
     animeStore.getAllHistory(),
   );
@@ -25,8 +19,6 @@ export function AnimeHistory({
       <AnimeModeHeader
         title="History"
         subtitle={`${history.length} ${history.length === 1 ? 'episodio visto' : 'episodios vistos'}`}
-        onSwitchToManga={onSwitchToManga}
-        onOpenSettings={onOpenSettings}
       />
 
       {history.length === 0 ? (

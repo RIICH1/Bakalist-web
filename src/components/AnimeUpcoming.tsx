@@ -18,13 +18,7 @@ interface UpcomingRow {
   daysUntil: number;
 }
 
-export function AnimeUpcoming({
-  onSwitchToManga,
-  onOpenSettings,
-}: {
-  onSwitchToManga: () => void;
-  onOpenSettings?: () => void;
-}) {
+export function AnimeUpcoming() {
   const [trackedUpcoming, setTrackedUpcoming] = useState<UpcomingRow[]>([]);
   const [seasonal, setSeasonal] = useState<AnnAnime[]>([]);
   const [loading, setLoading] = useState(true);
@@ -94,8 +88,6 @@ export function AnimeUpcoming({
       <AnimeModeHeader
         title="Upcoming"
         subtitle={`Temporada actual: ${getCurrentSeasonLabel()}`}
-        onSwitchToManga={onSwitchToManga}
-        onOpenSettings={onOpenSettings}
         onRefresh={() => void loadData(true)}
         refreshing={refreshing}
       />
