@@ -1,17 +1,17 @@
-import React, { useEffect, useState } from 'react';
-import { Check, Film, Loader2, Plus, Search, Star, Tv } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Film, Loader2, Search } from 'lucide-react';
+import type { AnimeRecord } from '../types/anime';
+import { recordFromPartial, resolveAnimeBatch } from '../services/anime-resolver';
 import {
-  animeTypeBadgeClass,
   getAnimeDetails,
-  getAnimeDetailsBatch,
   getCurrentSeasonLabel,
   getUpcomingAnime,
-  normalizeAnimeType,
   searchAnime,
   type AnnAnime,
 } from '../services/ann-api';
 import { animeStore } from '../services/anime-store';
-import { getCountryFlag } from '../services/provider-logos';
+import { getConfiguredRegion } from '../services/tmdb-api';
+import { UnifiedAnimeCard } from './AnimeCard';
 import { AnimeDetailModal } from './AnimeDetailModal';
 import { AnimeModeHeader } from './AnimeModeHeader';
 
@@ -19,44 +19,53 @@ export function AnimeDiscover() {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<AnnAnime[]>([]);
   const [seasonal, setSeasonal] = useState<AnnAnime[]>([]);
+  const [resolvedMap, setResolvedMap] = useState<Map<string, AnimeRecord>>(() => new Map());
   const [searchedQuery, setSearchedQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadingSeasonal, setLoadingSeasonal] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedAnime, setSelectedAnime] = useState<AnnAnime | null>(null);
+  const [selected, setSelected] = useState<{ anime: AnnAnime; rec: AnimeRecord } | null>(null);
   const [addedIds, setAddedIds] = useState<Set<string>>(
     () => new Set(animeStore.getAll().map((a) => a.id)),
   );
   const [notice, setNotice] = useState<string | null>(null);
   const [addingId, setAddingId] = useState<string | null>(null);
-  const [failedImages, setFailedImages] = useState<Set<string>>(() => new Set());
+  const mountedRef = useRef(true);
+  const region = getConfiguredRegion();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const syncStore = () => setAddedIds(new Set(animeStore.getAll().map((a) => a.id)));
     return animeStore.subscribe(syncStore);
   }, []);
 
-  async function enrichCovers(
-    items: AnnAnime[],
-    setter: React.Dispatch<React.SetStateAction<AnnAnime[]>>,
-    isActive: () => boolean,
-  ) {
-    const missingIds = items.filter((a) => !a.coverUrl).map((a) => a.id);
-    if (missingIds.length === 0) return;
-    const detailsMap = await getAnimeDetailsBatch(missingIds);
-    if (!isActive() || Object.keys(detailsMap).length === 0) return;
-    setter((prev) =>
-      prev.map((item) => {
-        const det = detailsMap[item.id];
-        if (!det) return item;
-        return {
-          ...item,
-          coverUrl: item.coverUrl || det.posterUrl || det.coverUrl || null,
-          type: item.type || det.type,
-          rating: item.rating ?? det.rating,
-        };
-      }),
+  async function enrichWithCanonical(items: AnnAnime[]) {
+    if (items.length === 0) return;
+    const enriched = await resolveAnimeBatch(
+      items.map((a) => ({
+        annId: a.id,
+        title: a.title,
+        type: a.type,
+        country: a.country || 'JP',
+        cover: a.coverUrl ?? null,
+        score: a.rating ?? null,
+        startDate: a.vintage,
+      })),
+      region,
+      4,
     );
+    if (!mountedRef.current || enriched.size === 0) return;
+    setResolvedMap((prev) => {
+      const next = new Map(prev);
+      enriched.forEach((rec, key) => next.set(key, rec));
+      return next;
+    });
   }
 
   useEffect(() => {
@@ -68,7 +77,7 @@ export function AnimeDiscover() {
         const sliced = res.items.slice(0, 20);
         setSeasonal(sliced);
         setLoadingSeasonal(false);
-        void enrichCovers(sliced, setSeasonal, () => active);
+        void enrichWithCanonical(sliced);
       })
       .catch(() => {
         if (active) setLoadingSeasonal(false);
@@ -76,6 +85,7 @@ export function AnimeDiscover() {
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function showNotice(msg: string) {
@@ -93,7 +103,7 @@ export function AnimeDiscover() {
       const data = await searchAnime(clean);
       setResults(data);
       setLoading(false);
-      void enrichCovers(data, setResults, () => true);
+      void enrichWithCanonical(data);
     } catch (err) {
       setResults([]);
       setError(
@@ -105,18 +115,18 @@ export function AnimeDiscover() {
     }
   }
 
-  async function handleToggleTrack(anime: AnnAnime) {
+  async function handleToggleTrack(anime: AnnAnime, rec: AnimeRecord) {
     if (addedIds.has(anime.id)) {
       animeStore.remove(anime.id);
-      showNotice(`${anime.title} quitado de Added`);
+      showNotice(`${rec.title} quitado de Added`);
       return;
     }
 
     setAddingId(anime.id);
     try {
-      let posterUrl = anime.coverUrl ?? null;
-      let type = anime.type;
-      let country = anime.country || 'JP';
+      let posterUrl = rec.cover ?? anime.coverUrl ?? null;
+      let type: string = rec.type || anime.type;
+      let country = rec.country || anime.country || 'JP';
       if (!posterUrl) {
         const details = await getAnimeDetails(anime.id);
         if (details) {
@@ -127,23 +137,23 @@ export function AnimeDiscover() {
       }
       animeStore.add({
         id: anime.id,
-        title: anime.title,
+        title: rec.title || anime.title,
         posterUrl,
         country,
         type,
       });
       setAddedIds((prev) => new Set(prev).add(anime.id));
-      showNotice(`${anime.title} añadido a Added`);
+      showNotice(`${rec.title || anime.title} añadido a Added`);
     } catch {
       animeStore.add({
         id: anime.id,
-        title: anime.title,
-        posterUrl: anime.coverUrl ?? null,
-        country: anime.country || 'JP',
-        type: anime.type,
+        title: rec.title || anime.title,
+        posterUrl: rec.cover ?? anime.coverUrl ?? null,
+        country: rec.country || anime.country || 'JP',
+        type: rec.type || anime.type,
       });
       setAddedIds((prev) => new Set(prev).add(anime.id));
-      showNotice(`${anime.title} añadido a Added`);
+      showNotice(`${rec.title || anime.title} añadido a Added`);
     } finally {
       setAddingId(null);
     }
@@ -223,85 +233,26 @@ export function AnimeDiscover() {
       {!loading && !(loadingSeasonal && !searchedQuery) && (
         <div className="space-y-2.5">
           {displayedList.map((anime) => {
-            const isAdded = addedIds.has(anime.id);
-            const country = anime.country || 'JP';
+            const rec =
+              resolvedMap.get(anime.id) ??
+              recordFromPartial({
+                annId: anime.id,
+                title: anime.title,
+                type: anime.type,
+                country: anime.country || 'JP',
+                cover: anime.coverUrl ?? null,
+                score: anime.rating ?? null,
+                startDate: anime.vintage,
+              });
             return (
-              <div
+              <UnifiedAnimeCard
                 key={anime.id}
-                className="flex items-center gap-3 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-3"
-              >
-                <button
-                  type="button"
-                  onClick={() => setSelectedAnime(anime)}
-                  className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                >
-                  {anime.coverUrl && !failedImages.has(anime.id) ? (
-                    <img
-                      src={anime.coverUrl}
-                      alt={anime.title}
-                      referrerPolicy="no-referrer"
-                      onError={() =>
-                        setFailedImages((prev) => new Set(prev).add(anime.id))
-                      }
-                      className="h-20 w-14 shrink-0 rounded-lg bg-[#0B0F1A] object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-20 w-14 shrink-0 items-center justify-center rounded-lg bg-[#0B0F1A] text-[#8B5CF6]">
-                      <Tv className="h-5 w-5 opacity-70" />
-                    </div>
-                  )}
-
-                  <div className="min-w-0 flex-1">
-                    <h3 className="line-clamp-2 text-sm font-bold text-white">{anime.title}</h3>
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${animeTypeBadgeClass(
-                          anime.type,
-                        )}`}
-                      >
-                        {normalizeAnimeType(anime.type)}
-                      </span>
-                      <p className="text-xs text-[#A78BFA]">
-                        {getCountryFlag(country)} {country}
-                      </p>
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-2.5 text-[11px] text-[#8A93A6]">
-                      {anime.rating != null && (
-                        <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
-                          <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
-                          {anime.rating.toFixed(2)}
-                        </span>
-                      )}
-                      {anime.vintage && <span className="truncate">{anime.vintage}</span>}
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={addingId === anime.id}
-                  onClick={() => void handleToggleTrack(anime)}
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-xl px-3 py-2 text-xs font-bold transition disabled:opacity-60 ${
-                    isAdded
-                      ? 'bg-[#8B5CF6]/20 text-[#C4B5FD]'
-                      : 'bg-[#8B5CF6] text-white hover:bg-[#7C3AED]'
-                  }`}
-                >
-                  {addingId === anime.id ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : isAdded ? (
-                    <>
-                      <Check className="h-3.5 w-3.5" />
-                      En lista
-                    </>
-                  ) : (
-                    <>
-                      <Plus className="h-3.5 w-3.5" />
-                      Añadir
-                    </>
-                  )}
-                </button>
-              </div>
+                rec={rec}
+                added={addedIds.has(anime.id)}
+                adding={addingId === anime.id}
+                onAdd={() => void handleToggleTrack(anime, rec)}
+                onOpenDetails={() => setSelected({ anime, rec })}
+              />
             );
           })}
         </div>
@@ -313,8 +264,12 @@ export function AnimeDiscover() {
         </div>
       )}
 
-      {selectedAnime && (
-        <AnimeDetailModal anime={selectedAnime} onClose={() => setSelectedAnime(null)} />
+      {selected && (
+        <AnimeDetailModal
+          anime={selected.anime}
+          record={selected.rec}
+          onClose={() => setSelected(null)}
+        />
       )}
     </div>
   );

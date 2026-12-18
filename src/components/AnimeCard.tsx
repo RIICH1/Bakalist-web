@@ -1,9 +1,294 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Circle, Info, MoreVertical, Trash2, Tv } from 'lucide-react';
+import {
+  AlertTriangle,
+  CalendarDays,
+  Check,
+  CheckCircle2,
+  Circle,
+  Globe,
+  Info,
+  Loader2,
+  MoreVertical,
+  Plus,
+  Star,
+  Trash2,
+  Tv,
+} from 'lucide-react';
+import type { AnimeRecord, ReleaseConfidence } from '../types/anime';
+import { formatTypeBadgeClass, formatTypeLabel } from '../services/anime-resolver';
 import { animeTypeBadgeClass, normalizeAnimeType } from '../services/ann-api';
 import { getCountryFlag } from '../services/provider-logos';
 import type { StreamProvider } from '../services/tmdb-api';
 import { AnimeStreams } from './AnimeStreams';
+
+export interface UnifiedAnimeCardProps {
+  rec: AnimeRecord;
+  date?: string;
+  kind?: 'premiere' | 'episode' | 'finale';
+  epLabel?: string;
+  epTitle?: string;
+  time?: string;
+  confidence?: ReleaseConfidence;
+  conflict?: boolean;
+  daysUntil?: number;
+  originBadge?: 'anilist' | 'mal' | 'both';
+  progressText?: string;
+  onIncrement?: () => void;
+  incrementing?: boolean;
+  incrementDisabled?: boolean;
+  onAdd?: () => void;
+  added?: boolean;
+  adding?: boolean;
+  onOpenDetails?: () => void;
+  showStreams?: boolean;
+  region?: string;
+  hasTmdbKey?: boolean;
+}
+
+function eventBadgeClass(kind: 'premiere' | 'episode' | 'finale'): string {
+  if (kind === 'premiere') return 'bg-[#00D68F]/20 text-[#34D399]';
+  if (kind === 'finale') return 'bg-[#EF4444]/20 text-[#FCA5A5]';
+  return 'bg-[#2D5BFF]/20 text-[#6EA8FF]';
+}
+
+function formatDisplayDate(raw?: string): string {
+  if (!raw) return '';
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+  if (!match) return raw;
+  const parsed = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  if (Number.isNaN(parsed.getTime())) return raw;
+  return parsed.toLocaleDateString('es-ES', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function originBadgeMeta(origin: 'anilist' | 'mal' | 'both'): { label: string; cls: string } {
+  if (origin === 'both') return { label: 'Ambos', cls: 'bg-[#00D68F]/20 text-[#34D399]' };
+  if (origin === 'mal') return { label: 'MAL', cls: 'bg-[#2E51A2]/40 text-[#93C5FD]' };
+  return { label: 'AniList', cls: 'bg-[#02A9FF]/20 text-[#7DD3FC]' };
+}
+
+export function UnifiedAnimeCard({
+  rec,
+  date,
+  kind,
+  epLabel,
+  epTitle,
+  time,
+  confidence,
+  conflict,
+  daysUntil,
+  originBadge,
+  progressText,
+  onIncrement,
+  incrementing = false,
+  incrementDisabled = false,
+  onAdd,
+  added = false,
+  adding = false,
+  onOpenDetails,
+  showStreams = false,
+  region = 'AR',
+  hasTmdbKey = false,
+}: UnifiedAnimeCardProps) {
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [rec.cover]);
+
+  const typeLabel = formatTypeLabel(rec.type);
+  const country = (rec.country || 'JP').toUpperCase();
+  const displayDate = formatDisplayDate(date || rec.startDate);
+  const providers = rec.providers ?? [];
+  const originMeta = originBadge ? originBadgeMeta(originBadge) : null;
+
+  return (
+    <div className="rounded-2xl border border-white/[0.06] bg-[#1A2233] p-3 transition hover:border-[#8B5CF6]/40">
+      <div className="flex items-center gap-3">
+        <div
+          role={onOpenDetails ? 'button' : undefined}
+          tabIndex={onOpenDetails ? 0 : undefined}
+          onClick={onOpenDetails}
+          onKeyDown={(e) => {
+            if (onOpenDetails && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              onOpenDetails();
+            }
+          }}
+          className={`flex min-w-0 flex-1 items-center gap-3 text-left ${
+            onOpenDetails ? 'cursor-pointer' : ''
+          }`}
+        >
+          {rec.cover && !imgError ? (
+            <img
+              src={rec.cover}
+              alt={rec.title}
+              referrerPolicy="no-referrer"
+              onError={() => setImgError(true)}
+              className="h-24 w-16 shrink-0 rounded-lg bg-[#0B0F1A] object-cover"
+            />
+          ) : (
+            <div className="flex h-24 w-16 shrink-0 items-center justify-center rounded-lg bg-[#0B0F1A] text-[#8B5CF6]">
+              <Tv className="h-6 w-6 opacity-60" />
+            </div>
+          )}
+
+          <div className="min-w-0 flex-1">
+            <div className="mb-1 flex flex-wrap items-center gap-1.5">
+              <span
+                className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${formatTypeBadgeClass(
+                  rec.type,
+                )}`}
+              >
+                {typeLabel}
+              </span>
+              {epLabel && (
+                <span
+                  className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                    kind ? eventBadgeClass(kind) : 'bg-[#2D5BFF]/20 text-[#6EA8FF]'
+                  }`}
+                >
+                  {epLabel}
+                </span>
+              )}
+              {originMeta && (
+                <span
+                  className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${originMeta.cls}`}
+                >
+                  {originMeta.label}
+                </span>
+              )}
+              {confidence === 'inferred' && (
+                <span className="inline-block rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-300">
+                  Fecha estimada
+                </span>
+              )}
+              {conflict && (
+                <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-300">
+                  <AlertTriangle className="h-2.5 w-2.5" />
+                  JST
+                </span>
+              )}
+              <span className="text-[11px] font-medium text-[#8A93A6]">
+                {getCountryFlag(country)} {country}
+              </span>
+            </div>
+
+            <h3 className="line-clamp-2 text-sm font-bold leading-snug text-white">{rec.title}</h3>
+
+            {epTitle && (
+              <p className="mt-0.5 truncate text-xs text-[#A78BFA]">{epTitle}</p>
+            )}
+
+            {progressText && (
+              <p className="mt-0.5 text-xs font-semibold text-[#C4B5FD]">{progressText}</p>
+            )}
+
+            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[#A3AFC4]">
+              {displayDate && (
+                <span className="inline-flex items-center gap-1">
+                  <CalendarDays className="h-3 w-3 shrink-0 text-[#8A93A6]" />
+                  {displayDate}
+                </span>
+              )}
+              {time && <span className="text-[#8A93A6]">{time}</span>}
+              {rec.score > 0 && (
+                <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
+                  <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+                  {rec.score.toFixed(1)}
+                </span>
+              )}
+            </div>
+
+            {providers.length > 0 && !showStreams && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {providers.slice(0, 4).map((p) => (
+                  <span
+                    key={p.providerId}
+                    title={p.name}
+                    className="inline-flex items-center gap-1 rounded bg-[#0B0F1A] px-1.5 py-0.5 text-[10px] font-medium text-[#CBD5E1]"
+                  >
+                    {p.logoUrl && (
+                      <img src={p.logoUrl} alt={p.name} className="h-3.5 w-3.5 rounded object-cover" />
+                    )}
+                    <span className="max-w-[72px] truncate">{p.name}</span>
+                  </span>
+                ))}
+                {rec.latinDub === 'likely' && (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[#6EA8FF]">
+                    <Globe className="h-3 w-3" />
+                    Doblaje latino probable
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 flex-col items-end gap-1.5">
+          {daysUntil !== undefined && daysUntil < Number.MAX_SAFE_INTEGER && (
+            <span className="rounded-lg bg-[#8B5CF6] px-2 py-1 text-xs font-bold tabular-nums text-white">
+              {daysUntil}d
+            </span>
+          )}
+
+          {onIncrement && (
+            <button
+              type="button"
+              disabled={incrementDisabled || incrementing}
+              onClick={(e) => {
+                e.stopPropagation();
+                onIncrement();
+              }}
+              aria-label="Sumar 1 episodio"
+              className="inline-flex h-9 items-center gap-1 rounded-xl bg-[#8B5CF6] px-3 text-xs font-bold text-white transition hover:bg-[#7C3AED] disabled:opacity-40"
+            >
+              {incrementing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <>
+                  <Plus className="h-3.5 w-3.5" />1
+                </>
+              )}
+            </button>
+          )}
+
+          {onAdd && (
+            <button
+              type="button"
+              disabled={adding}
+              onClick={(e) => {
+                e.stopPropagation();
+                onAdd();
+              }}
+              aria-label={added ? 'Ya en Added' : 'Añadir a Added'}
+              className={`inline-flex h-9 items-center gap-1 rounded-xl px-2.5 text-xs font-bold transition disabled:opacity-60 ${
+                added
+                  ? 'bg-[#8B5CF6]/20 text-[#C4B5FD]'
+                  : 'bg-[#8B5CF6] text-white hover:bg-[#7C3AED]'
+              }`}
+            >
+              {adding ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : added ? (
+                <Check className="h-4 w-4" />
+              ) : (
+                <Plus className="h-4 w-4" />
+              )}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {showStreams && hasTmdbKey && (
+        <AnimeStreams providers={providers} region={region} hasTmdbKey={hasTmdbKey} />
+      )}
+    </div>
+  );
+}
 
 export interface AnimeCardData {
   id: string;

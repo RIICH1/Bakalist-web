@@ -1,7 +1,21 @@
 import express from 'express';
+import cookieParser from 'cookie-parser';
+import crypto from 'node:crypto';
 import { createServer as createViteServer } from 'vite';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  MAL_SESSION_COOKIE_NAME,
+  MAL_STATE_COOKIE_NAME,
+  consumeMalOAuthState,
+  createMalOAuthState,
+  deleteMalSession,
+  getMalSession,
+  getRedirectUri,
+  isAllowedRequestOrigin,
+  renderOAuthCallbackHtml,
+  saveMalSession,
+} from './server/oauthHelpers.ts';
 import { getOriginFlag } from './src/origin.ts';
 import { extractMuAgeVerification, extractMuAvatarUrl } from './src/sensitive.ts';
 import { extractCoverUrl } from './src/services/bakaupdates-covers.ts';
@@ -88,6 +102,7 @@ async function fetchUpstream(pathname: string, init?: RequestInit, timeoutMs = 8
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
 
   const allowedOriginRe =
     /^(?:https?:\/\/(?:localhost|127\.0\.0\.1)|(?:capacitor|ionic):\/\/localhost)(?::\d{1,5})?$/;
@@ -108,6 +123,7 @@ async function startServer() {
   });
 
   app.use(express.json());
+  app.use(cookieParser());
 
   startFlareSolverrKeepAlive();
 
@@ -208,6 +224,280 @@ async function startServer() {
       });
     } finally {
       clearTimeout(timer);
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // MyAnimeList OAuth 2.0 (PKCE plain) + list/progress server-side proxy
+  // --------------------------------------------------------------------------
+  const BASE_COOKIE_OPTIONS = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/',
+  };
+  const STATE_COOKIE_BASE = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/auth/callback',
+  };
+
+  app.get('/api/mal/auth/url', (_req, res) => {
+    const clientId = (process.env['MAL_CLIENT_ID'] || '').trim();
+    if (!clientId) {
+      res.status(503).json({
+        error: 'MAL_CLIENT_ID no está configurado en el servidor (Settings > Secrets).',
+      });
+      return;
+    }
+    const { state, nonce, codeVerifier } = createMalOAuthState();
+    res.cookie(MAL_STATE_COOKIE_NAME, nonce, { ...STATE_COOKIE_BASE, maxAge: 10 * 60 * 1000 });
+    const params = new URLSearchParams({
+      response_type: 'code',
+      client_id: clientId,
+      state,
+      redirect_uri: getRedirectUri('/auth/callback'),
+      code_challenge: codeVerifier,
+      code_challenge_method: 'plain',
+    });
+    res.json({ url: `https://myanimelist.net/v1/oauth2/authorize?${params.toString()}` });
+  });
+
+  const handleMalCallback = async (req: express.Request, res: express.Response) => {
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const errorParam = typeof req.query.error === 'string' ? req.query.error : '';
+    const cookieNonce = req.cookies?.[MAL_STATE_COOKIE_NAME] as string | undefined;
+    res.clearCookie(MAL_STATE_COOKIE_NAME, STATE_COOKIE_BASE);
+
+    if (errorParam || !code) {
+      res.status(400).type('html').send(renderOAuthCallbackHtml(false, errorParam || 'Missing code'));
+      return;
+    }
+
+    const check = consumeMalOAuthState(state, cookieNonce);
+    if (!check.valid || !check.codeVerifier) {
+      res.status(403).type('html').send(renderOAuthCallbackHtml(false, 'Invalid or expired state'));
+      return;
+    }
+
+    const clientId = (process.env['MAL_CLIENT_ID'] || '').trim();
+    const clientSecret = (process.env['MAL_CLIENT_SECRET'] || '').trim();
+    if (!clientId) {
+      res.status(500).type('html').send(renderOAuthCallbackHtml(false, 'MAL_CLIENT_ID missing'));
+      return;
+    }
+
+    try {
+      const form = new URLSearchParams({
+        client_id: clientId,
+        grant_type: 'authorization_code',
+        code,
+        code_verifier: check.codeVerifier,
+        redirect_uri: getRedirectUri('/auth/callback'),
+      });
+      if (clientSecret) {
+        form.set('client_secret', clientSecret);
+      }
+      const tokenRes = await fetch('https://myanimelist.net/v1/oauth2/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+      });
+      if (!tokenRes.ok) {
+        const errText = await tokenRes.text().catch(() => '');
+        console.warn('[MAL OAuth] Token exchange failed:', tokenRes.status, errText.slice(0, 200));
+        res.status(400).type('html').send(renderOAuthCallbackHtml(false, `HTTP ${tokenRes.status}`));
+        return;
+      }
+      const tokenData = (await tokenRes.json()) as {
+        access_token?: string;
+        refresh_token?: string;
+      };
+      if (!tokenData.access_token) {
+        res.status(500).type('html').send(renderOAuthCallbackHtml(false, 'No access token'));
+        return;
+      }
+
+      let username: string | undefined;
+      try {
+        const meRes = await fetch('https://api.myanimelist.net/v2/users/@me', {
+          headers: { Authorization: `Bearer ${tokenData.access_token}` },
+        });
+        if (meRes.ok) {
+          const me = (await meRes.json()) as { name?: string };
+          username = me.name;
+        }
+      } catch {
+        // Optional profile lookup
+      }
+
+      const sessionId = crypto.randomBytes(32).toString('hex');
+      saveMalSession(sessionId, {
+        accessToken: tokenData.access_token,
+        refreshToken: tokenData.refresh_token,
+        username,
+      });
+      res.cookie(MAL_SESSION_COOKIE_NAME, sessionId, {
+        ...BASE_COOKIE_OPTIONS,
+        maxAge: 30 * 24 * 60 * 60 * 1000,
+      });
+      res.type('html').send(renderOAuthCallbackHtml(true));
+    } catch (err) {
+      console.error('[MAL OAuth] Callback error:', err);
+      res.status(500).type('html').send(renderOAuthCallbackHtml(false, 'Token exchange error'));
+    }
+  };
+
+  app.get('/auth/callback', handleMalCallback);
+  app.get('/auth/callback/', handleMalCallback);
+
+  app.get('/api/mal/auth/status', (req, res) => {
+    const configured = Boolean((process.env['MAL_CLIENT_ID'] || '').trim());
+    const sessionId = req.cookies?.[MAL_SESSION_COOKIE_NAME] as string | undefined;
+    const session = getMalSession(sessionId);
+    res.json({
+      configured,
+      connected: Boolean(session),
+      username: session?.username || null,
+    });
+  });
+
+  app.post('/api/mal/auth/logout', (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Invalid origin' });
+      return;
+    }
+    const sessionId = req.cookies?.[MAL_SESSION_COOKIE_NAME] as string | undefined;
+    deleteMalSession(sessionId);
+    res.clearCookie(MAL_SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/mal/list', async (req, res) => {
+    const sessionId = req.cookies?.[MAL_SESSION_COOKIE_NAME] as string | undefined;
+    const session = getMalSession(sessionId);
+    if (!session) {
+      res.status(401).json({ error: 'MAL no conectado' });
+      return;
+    }
+    try {
+      const url =
+        'https://api.myanimelist.net/v2/users/@me/animelist?fields=list_status,num_episodes,media_type,mean,start_date,end_date&limit=500&nsfw=true';
+      const upstream = await fetch(url, {
+        headers: { Authorization: `Bearer ${session.accessToken}` },
+      });
+      if (!upstream.ok) {
+        const text = await upstream.text().catch(() => '');
+        res.status(upstream.status).json({ error: text.slice(0, 200) || `MAL HTTP ${upstream.status}` });
+        return;
+      }
+      const data = await upstream.json();
+      res.json({ username: session.username || null, data });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Error al consultar MAL',
+      });
+    }
+  });
+
+  app.patch('/api/mal/progress', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Invalid origin' });
+      return;
+    }
+    const sessionId = req.cookies?.[MAL_SESSION_COOKIE_NAME] as string | undefined;
+    const session = getMalSession(sessionId);
+    if (!session) {
+      res.status(401).json({ error: 'MAL no conectado' });
+      return;
+    }
+    const body = (req.body ?? {}) as { malId?: number; progress?: number };
+    const malId = Number(body.malId);
+    const progress = Number(body.progress);
+    if (!Number.isInteger(malId) || malId <= 0 || !Number.isInteger(progress) || progress < 0) {
+      res.status(400).json({ error: 'Invalid malId or progress' });
+      return;
+    }
+    try {
+      const form = new URLSearchParams({ num_watched_episodes: String(progress) });
+      const upstream = await fetch(
+        `https://api.myanimelist.net/v2/anime/${encodeURIComponent(String(malId))}/my_list_status`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${session.accessToken}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: form.toString(),
+        },
+      );
+      if (!upstream.ok) {
+        const text = await upstream.text().catch(() => '');
+        res.status(upstream.status).json({ error: text.slice(0, 200) || `MAL HTTP ${upstream.status}` });
+        return;
+      }
+      const data = await upstream.json();
+      res.json({ ok: true, data });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Error al actualizar MAL',
+      });
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // Optional AniDB HTTP API proxy (strictly on-demand, cached 7 days, no bulk)
+  // --------------------------------------------------------------------------
+  const anidbCache = new Map<string, { ts: number; episodes: Array<{ number: number; title: string; airdate: string }> }>();
+  const ANIDB_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+  app.get('/api/anidb/episodes', async (req, res) => {
+    const aid = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    if (!/^\d+$/.test(aid)) {
+      res.status(400).json({ error: 'Invalid AniDB id' });
+      return;
+    }
+    const client = (process.env['ANIDB_CLIENT'] || '').trim();
+    const clientver = (process.env['ANIDB_CLIENT_VER'] || '1').trim();
+    if (!client) {
+      res.json({ configured: false, episodes: [] });
+      return;
+    }
+    const hit = anidbCache.get(aid);
+    if (hit && Date.now() - hit.ts < ANIDB_TTL_MS) {
+      res.json({ configured: true, cached: true, episodes: hit.episodes });
+      return;
+    }
+    try {
+      const url = `http://api.anidb.net:9001/httpapi?request=anime&client=${encodeURIComponent(client)}&clientver=${encodeURIComponent(clientver)}&protover=1&aid=${encodeURIComponent(aid)}`;
+      const upstream = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      if (!upstream.ok) {
+        res.json({ configured: true, episodes: [] });
+        return;
+      }
+      const xml = await upstream.text();
+      const episodes: Array<{ number: number; title: string; airdate: string }> = [];
+      const epRegex = /<episode\b[^>]*>([\s\S]*?)<\/episode>/gi;
+      let match: RegExpExecArray | null;
+      while ((match = epRegex.exec(xml)) !== null) {
+        const block = match[1];
+        const numMatch = block.match(/<epno[^>]*type="1"[^>]*>(\d+)<\/epno>/i);
+        const dateMatch = block.match(/<airdate>(\d{4}-\d{2}-\d{2})<\/airdate>/i);
+        const titleMatch = block.match(/<title[^>]*xml:lang="en"[^>]*>([^<]+)<\/title>/i);
+        if (numMatch && dateMatch) {
+          episodes.push({
+            number: Number(numMatch[1]),
+            airdate: dateMatch[1],
+            title: titleMatch ? titleMatch[1].trim() : '',
+          });
+        }
+      }
+      anidbCache.set(aid, { ts: Date.now(), episodes });
+      res.json({ configured: true, cached: false, episodes });
+    } catch {
+      res.json({ configured: true, episodes: [] });
     }
   });
 

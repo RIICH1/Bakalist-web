@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CalendarDays,
-  Check,
   ChevronLeft,
   ChevronRight,
   Disc3,
@@ -9,12 +8,13 @@ import {
   Globe,
   Loader2,
   Music,
-  Plus,
   Star,
   Tv,
 } from 'lucide-react';
+import type { AnimeRecord } from '../types/anime';
+import { recordFromPartial } from '../services/anime-resolver';
 import { animeStore } from '../services/anime-store';
-import { animeTypeBadgeClass, type AnnAnime } from '../services/ann-api';
+import { type AnnAnime } from '../services/ann-api';
 import {
   clearGlobalWeekCache,
   clearPastDayCache,
@@ -27,6 +27,7 @@ import {
 } from '../services/ann-calendar';
 import { getMonthActivityDots } from '../services/month-dots';
 import { seasonIndexStore } from '../services/season-index';
+import { UnifiedAnimeCard } from './AnimeCard';
 import { AnimeDetailModal } from './AnimeDetailModal';
 import { AnimeModeHeader } from './AnimeModeHeader';
 import {
@@ -53,13 +54,6 @@ const TYPE_META: Record<
   Music: { label: 'Música', icon: Music },
 };
 
-function parseLocalDateKey(value: string): Date | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
-  if (!match) return null;
-  const parsed = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  if (Number.isNaN(parsed.getTime())) return null;
-  return parsed;
-}
 
 function getWeekDays(anchor: Date): Date[] {
   const start = getWeekStart(anchor);
@@ -85,21 +79,6 @@ function matchesTypeFilter(rawType: string, filter: TypeFilter): boolean {
   return normalizeGroupKey(rawType) === filter;
 }
 
-function formatEventDate(dateKey: string): string {
-  const parsed = parseLocalDateKey(dateKey);
-  if (!parsed) return '';
-  return parsed.toLocaleDateString('es-ES', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  });
-}
-
-function eventBadgeClass(kind: CalendarEntry['kind']): string {
-  if (kind === 'premiere') return 'bg-[#00D68F]/20 text-[#34D399]';
-  if (kind === 'finale') return 'bg-[#EF4444]/20 text-[#FCA5A5]';
-  return 'bg-[#2D5BFF]/20 text-[#6EA8FF]';
-}
 
 export function AnimeCalendar() {
   const [selectedDate, setSelectedDate] = useState<Date>(() => {
@@ -121,10 +100,10 @@ export function AnimeCalendar() {
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [selectedModal, setSelectedModal] = useState<{
     anime: AnnAnime;
+    record: AnimeRecord;
     skipAnnFetch: boolean;
     externalUrl?: string;
   } | null>(null);
-  const [failedImages, setFailedImages] = useState<Set<string>>(() => new Set());
   const [pickerView, setPickerView] = useState<{ year: number; month: number }>(() => ({
     year: selectedDate.getFullYear(),
     month: selectedDate.getMonth(),
@@ -518,9 +497,22 @@ export function AnimeCalendar() {
                 </h2>
                 <div className="space-y-2.5">
                   {typeEntries.map((entry) => {
-                    const imgFailed = failedImages.has(entry.key);
-                    const formattedDate = entry.airDateKey ? formatEventDate(entry.airDateKey) : '';
                     const isAdded = addedIds.has(entry.animeId);
+                    const isAniListId = /^\d+$/.test(entry.animeId);
+                    const rec = recordFromPartial({
+                      aniListId: isAniListId ? Number(entry.animeId) : 0,
+                      annId: isAniListId ? undefined : entry.animeId,
+                      title: entry.title,
+                      type: entry.type,
+                      country: entry.country || 'JP',
+                      cover: entry.imageUrl,
+                      score: entry.rating,
+                      synopsis: entry.synopsis,
+                      genres: entry.genres,
+                      startDate: entry.airDateKey,
+                      episodes: entry.totalEpisodes,
+                      externalUrl: entry.externalUrl,
+                    });
                     const openModal = () =>
                       setSelectedModal({
                         anime: {
@@ -536,98 +528,23 @@ export function AnimeCalendar() {
                           synopsis: entry.synopsis,
                           episodes: entry.totalEpisodes ?? null,
                         },
+                        record: rec,
                         skipAnnFetch: entry.source !== 'ann',
                         externalUrl: entry.externalUrl,
                       });
                     return (
-                      <div
+                      <UnifiedAnimeCard
                         key={entry.key}
-                        role="button"
-                        tabIndex={0}
-                        onClick={openModal}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            openModal();
-                          }
-                        }}
-                        className="flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-3 text-left transition hover:border-[#8B5CF6]/40"
-                      >
-                        {entry.imageUrl && !imgFailed ? (
-                          <img
-                            src={entry.imageUrl}
-                            alt={entry.title}
-                            referrerPolicy="no-referrer"
-                            onError={() =>
-                              setFailedImages((prev) => new Set(prev).add(entry.key))
-                            }
-                            className="h-24 w-16 shrink-0 rounded-lg bg-[#0B0F1A] object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-24 w-16 shrink-0 items-center justify-center rounded-lg bg-[#0B0F1A] text-[#8B5CF6]">
-                            <Tv className="h-6 w-6 opacity-60" />
-                          </div>
-                        )}
-
-                        <div className="min-w-0 flex-1">
-                          <div className="mb-1 flex flex-wrap items-center gap-1.5">
-                            <span
-                              className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${animeTypeBadgeClass(
-                                entry.type,
-                              )}`}
-                            >
-                              {groupKey}
-                            </span>
-                            <span
-                              className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${eventBadgeClass(
-                                entry.kind,
-                              )}`}
-                            >
-                              {entry.label}
-                            </span>
-                          </div>
-                          <p className="truncate text-sm font-bold text-white">{entry.title}</p>
-                          {entry.episodeTitle && (
-                            <p className="mt-0.5 truncate text-xs text-[#A78BFA]">
-                              {entry.episodeTitle}
-                            </p>
-                          )}
-                          {formattedDate && (
-                            <p className="mt-1 flex items-center gap-1 text-[11px] text-[#A3AFC4]">
-                              <CalendarDays className="h-3 w-3 shrink-0 text-[#8A93A6]" />
-                              <span>{formattedDate}</span>
-                            </p>
-                          )}
-                          {(entry.airTime || entry.rating != null) && (
-                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[11px] text-[#8A93A6]">
-                              {entry.airTime && <span>{entry.airTime}</span>}
-                              {entry.rating != null && (
-                                <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
-                                  <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
-                                  {entry.rating.toFixed(1)}
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-
-                        <button
-                          type="button"
-                          disabled={isAdded}
-                          aria-label={isAdded ? 'Ya añadido' : 'Añadir a Added'}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleAddFromCalendar(entry);
-                          }}
-                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition ${
-                            isAdded
-                              ? 'cursor-default bg-white/[0.06] text-[#8A93A6]'
-                              : 'bg-[#8B5CF6] text-white hover:bg-[#7C3AED]'
-                          }`}
-                        >
-                          {isAdded ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-                        </button>
-                      </div>
+                        rec={rec}
+                        date={entry.airDateKey}
+                        kind={entry.kind}
+                        epLabel={entry.label}
+                        epTitle={entry.episodeTitle}
+                        time={entry.airTime}
+                        added={isAdded}
+                        onAdd={isAdded ? undefined : () => handleAddFromCalendar(entry)}
+                        onOpenDetails={openModal}
+                      />
                     );
                   })}
                 </div>
@@ -640,6 +557,7 @@ export function AnimeCalendar() {
       {selectedModal && (
         <AnimeDetailModal
           anime={selectedModal.anime}
+          record={selectedModal.record}
           skipAnnFetch={selectedModal.skipAnnFetch}
           externalUrl={selectedModal.externalUrl}
           onClose={() => setSelectedModal(null)}

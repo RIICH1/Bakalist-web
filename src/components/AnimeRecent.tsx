@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Clock, Loader2, Tv } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2 } from 'lucide-react';
+import type { AnimeRecord } from '../types/anime';
+import { recordFromPartial, resolveAnimeBatch } from '../services/anime-resolver';
 import {
   computeAiringState,
   formatEpisodeKey,
@@ -8,6 +10,8 @@ import {
   type AnnAnime,
 } from '../services/ann-api';
 import { animeStore } from '../services/anime-store';
+import { getConfiguredRegion } from '../services/tmdb-api';
+import { UnifiedAnimeCard } from './AnimeCard';
 import { AnimeDetailModal } from './AnimeDetailModal';
 import { AnimeModeHeader } from './AnimeModeHeader';
 
@@ -22,78 +26,130 @@ interface RecentRow {
 export function AnimeRecent() {
   const [recentTracked, setRecentTracked] = useState<RecentRow[]>([]);
   const [recentAnn, setRecentAnn] = useState<AnnAnime[]>([]);
+  const [resolvedMap, setResolvedMap] = useState<Map<string, AnimeRecord>>(() => new Map());
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [selectedAnime, setSelectedAnime] = useState<AnnAnime | null>(null);
+  const [selected, setSelected] = useState<{ anime: AnnAnime; rec: AnimeRecord } | null>(null);
+  const mountedRef = useRef(true);
+  const region = getConfiguredRegion();
 
-  const loadData = useCallback(async (forceRefresh = false) => {
-    if (forceRefresh) setRefreshing(true);
-    else setLoading(true);
-    try {
-      const tracked = animeStore.getAll();
-      const now = Date.now();
-      const sevenDaysAgo = now - 7 * 86400000;
-      const [annRes, trackedGroups] = await Promise.all([
-        getUpcomingAnime(forceRefresh),
-        Promise.all(
-          tracked.map(async (t) => {
-            const eps = await getAnimeEpisodes(t.id);
-            const lastWeek = eps
-              .map((ep) => {
-                const ts = ep.airdate ? new Date(ep.airdate).getTime() : NaN;
-                return { ep, ts };
-              })
-              .filter(({ ts }) => Number.isFinite(ts) && ts >= sevenDaysAgo && ts <= now)
-              .sort((a, b) => b.ts - a.ts);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
-            const picked =
-              lastWeek.length > 0
-                ? lastWeek
-                : computeAiringState(eps, undefined, t.watchedEpisodes)
-                    .recentEpisodes.slice(0, 2)
-                    .map((ep) => ({
-                      ep,
-                      ts: ep.airdate ? new Date(ep.airdate).getTime() : 0,
-                    }));
+  const enrichItems = useCallback(
+    async (items: AnnAnime[]) => {
+      if (items.length === 0) return;
+      const map = await resolveAnimeBatch(
+        items.map((a) => ({
+          annId: a.id,
+          title: a.title,
+          type: a.type,
+          country: a.country || 'JP',
+          cover: a.coverUrl ?? null,
+          score: a.rating ?? null,
+          startDate: a.vintage,
+        })),
+        region,
+        4,
+      );
+      if (!mountedRef.current || map.size === 0) return;
+      setResolvedMap((prev) => {
+        const next = new Map(prev);
+        map.forEach((rec, key) => next.set(key, rec));
+        return next;
+      });
+    },
+    [region],
+  );
 
-            return picked.map(({ ep, ts }) => ({
-              anime: {
-                id: t.id,
-                title: t.title,
-                type: t.type || 'Anime',
-                precision: '',
-                country: t.country,
-                coverUrl: t.posterUrl,
-              },
-              epKey: formatEpisodeKey(ep.season, ep.number),
-              label: `${ep.season}x${String(ep.number).padStart(2, '0')} ${ep.title}`.trim(),
-              date: ep.airdate
-                ? new Date(ep.airdate).toLocaleDateString('es-ES', {
-                    day: 'numeric',
-                    month: 'short',
-                  })
-                : '',
-              timestamp: Number.isFinite(ts) ? ts : 0,
-            }));
-          }),
-        ),
-      ]);
-      setRecentTracked(
-        trackedGroups
+  const loadData = useCallback(
+    async (forceRefresh = false) => {
+      if (forceRefresh) setRefreshing(true);
+      else setLoading(true);
+      try {
+        const tracked = animeStore.getAll();
+        const now = Date.now();
+        const sevenDaysAgo = now - 7 * 86400000;
+        const [annRes, trackedGroups] = await Promise.all([
+          getUpcomingAnime(forceRefresh),
+          Promise.all(
+            tracked.map(async (t) => {
+              const eps = await getAnimeEpisodes(t.id);
+              const lastWeek = eps
+                .map((ep) => {
+                  const ts = ep.airdate ? new Date(ep.airdate).getTime() : NaN;
+                  return { ep, ts };
+                })
+                .filter(({ ts }) => Number.isFinite(ts) && ts >= sevenDaysAgo && ts <= now)
+                .sort((a, b) => b.ts - a.ts);
+
+              const picked =
+                lastWeek.length > 0
+                  ? lastWeek
+                  : computeAiringState(eps, undefined, t.watchedEpisodes)
+                      .recentEpisodes.slice(0, 2)
+                      .map((ep) => ({
+                        ep,
+                        ts: ep.airdate ? new Date(ep.airdate).getTime() : 0,
+                      }));
+
+              return picked.map(({ ep, ts }) => ({
+                anime: {
+                  id: t.id,
+                  title: t.title,
+                  type: t.type || 'TV',
+                  precision: '',
+                  country: t.country,
+                  coverUrl: t.posterUrl,
+                },
+                epKey: formatEpisodeKey(ep.season, ep.number),
+                label: `${ep.season}x${String(ep.number).padStart(2, '0')} ${ep.title}`.trim(),
+                date: ep.airdate || '',
+                timestamp: Number.isFinite(ts) ? ts : 0,
+              }));
+            }),
+          ),
+        ]);
+        const trackedFlat = trackedGroups
           .flat()
           .sort((a, b) => b.timestamp - a.timestamp)
-          .slice(0, 20),
-      );
-      setRecentAnn(annRes.items.slice(0, 20));
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+          .slice(0, 20);
+        const annSlice = annRes.items.slice(0, 20);
+
+        setRecentTracked(trackedFlat);
+        setRecentAnn(annSlice);
+
+        const uniqueToResolve = new Map<string, AnnAnime>();
+        for (const r of trackedFlat) uniqueToResolve.set(r.anime.id, r.anime);
+        for (const a of annSlice) uniqueToResolve.set(a.id, a);
+        void enrichItems(Array.from(uniqueToResolve.values()));
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [enrichItems],
+  );
 
   useEffect(() => {
     void loadData(false);
   }, [loadData]);
+
+  const toRecord = (anime: AnnAnime): AnimeRecord =>
+    resolvedMap.get(anime.id) ??
+    recordFromPartial({
+      annId: anime.id,
+      title: anime.title,
+      type: anime.type,
+      country: anime.country || 'JP',
+      cover: anime.coverUrl ?? null,
+      score: anime.rating ?? null,
+      startDate: anime.vintage,
+    });
 
   return (
     <div className="mx-auto max-w-4xl px-4 pt-4 pb-24">
@@ -112,31 +168,27 @@ export function AnimeRecent() {
       ) : (
         <div className="space-y-5">
           {recentTracked.length > 0 && (
-            <section className="space-y-2">
+            <section className="space-y-2.5">
               <h2 className="text-xs font-bold uppercase tracking-wide text-[#A78BFA]">
                 De tus series seguidas
               </h2>
-              {recentTracked.map((row) => (
-                <button
-                  key={`${row.anime.id}-${row.epKey}`}
-                  type="button"
-                  onClick={() => setSelectedAnime(row.anime)}
-                  className="flex w-full items-center gap-3 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-3 text-left transition hover:border-[#8B5CF6]/50"
-                >
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0B0F1A] text-[#A78BFA]">
-                    <Clock className="h-4.5 w-4.5" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <h3 className="truncate text-sm font-bold text-white">{row.anime.title}</h3>
-                    <p className="truncate text-xs text-[#E2E8F0]">{row.label}</p>
-                    {row.date && <p className="text-[11px] text-[#8A93A6]">{row.date}</p>}
-                  </div>
-                </button>
-              ))}
+              {recentTracked.map((row) => {
+                const rec = toRecord(row.anime);
+                return (
+                  <UnifiedAnimeCard
+                    key={`${row.anime.id}-${row.epKey}`}
+                    rec={rec}
+                    epLabel={row.epKey}
+                    epTitle={row.label}
+                    date={row.date}
+                    onOpenDetails={() => setSelected({ anime: row.anime, rec })}
+                  />
+                );
+              })}
             </section>
           )}
 
-          <section className="space-y-2">
+          <section className="space-y-2.5">
             <h2 className="text-xs font-bold uppercase tracking-wide text-[#8A93A6]">
               Actualizados en ANN
             </h2>
@@ -145,32 +197,27 @@ export function AnimeRecent() {
                 Sin elementos recientes por ahora.
               </div>
             ) : (
-              recentAnn.map((anime) => (
-                <button
-                  key={anime.id}
-                  type="button"
-                  onClick={() => setSelectedAnime(anime)}
-                  className="flex w-full items-center gap-3 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-3 text-left transition hover:border-[#8B5CF6]/50"
-                >
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0B0F1A] text-[#A78BFA]">
-                    <Tv className="h-4.5 w-4.5" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <h3 className="line-clamp-2 text-sm font-bold text-white">{anime.title}</h3>
-                    <p className="mt-0.5 text-xs text-[#8A93A6]">
-                      {anime.type}
-                      {anime.precision ? ` · ${anime.precision}` : ''}
-                    </p>
-                  </div>
-                </button>
-              ))
+              recentAnn.map((anime) => {
+                const rec = toRecord(anime);
+                return (
+                  <UnifiedAnimeCard
+                    key={anime.id}
+                    rec={rec}
+                    onOpenDetails={() => setSelected({ anime, rec })}
+                  />
+                );
+              })
             )}
           </section>
         </div>
       )}
 
-      {selectedAnime && (
-        <AnimeDetailModal anime={selectedAnime} onClose={() => setSelectedAnime(null)} />
+      {selected && (
+        <AnimeDetailModal
+          anime={selected.anime}
+          record={selected.rec}
+          onClose={() => setSelected(null)}
+        />
       )}
     </div>
   );

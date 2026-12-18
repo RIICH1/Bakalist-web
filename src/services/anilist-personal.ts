@@ -9,6 +9,7 @@ export interface AniListViewerStats {
 export interface AniListMediaEntry {
   entryId: number;
   mediaId: number;
+  idMal?: number;
   progress: number;
   score: number;
   status: string;
@@ -70,6 +71,7 @@ interface CollectionResponse {
           status?: string | null;
           media?: {
             id: number;
+            idMal?: number | null;
             title?: {
               romaji?: string | null;
               english?: string | null;
@@ -129,6 +131,7 @@ query ($userId: Int!) {
         status
         media {
           id
+          idMal
           title { romaji english native }
           format
           episodes
@@ -207,6 +210,7 @@ export async function getUserAnimeList(token: string): Promise<UserAnimeList> {
     entries: (list.entries ?? []).map((entry) => ({
       entryId: entry.id,
       mediaId: entry.mediaId,
+      idMal: entry.media?.idMal ?? undefined,
       progress: entry.progress ?? 0,
       score: entry.score ?? 0,
       status: entry.status || list.status || 'CURRENT',

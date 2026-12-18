@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Calendar, ExternalLink, Film, Loader2, Star, Tv, X } from 'lucide-react';
+import type { AnimeRecord } from '../types/anime';
+import { formatTypeLabel } from '../services/anime-resolver';
 import { getAnimeDetails, type AnnAnime, type AnnAnimeDetails } from '../services/ann-api';
 import {
   getConfiguredRegion,
@@ -12,11 +14,13 @@ import { AnimeStreams } from './AnimeStreams';
 
 export function AnimeDetailModal({
   anime,
+  record,
   onClose,
   skipAnnFetch = false,
   externalUrl,
 }: {
   anime: AnnAnime;
+  record?: AnimeRecord;
   onClose: () => void;
   skipAnnFetch?: boolean;
   externalUrl?: string;
@@ -84,21 +88,37 @@ export function AnimeDetailModal({
     };
   }, [anime.title, details?.title, hasTmdbKey, region]);
 
-  const title = details?.title || anime.title;
-  const type = details?.type || anime.type;
-  const precision = details?.precision || anime.precision;
-  const coverUrl = details?.coverUrl ?? anime.coverUrl ?? null;
-  const rating = details?.rating ?? anime.rating ?? null;
-  const episodes = details?.episodes ?? anime.episodes ?? null;
-  const releaseDate = details?.releaseDate || anime.vintage;
-  const genres = details?.genres?.length ? details.genres : (anime.genres ?? []);
-  const synopsis = details?.synopsis || anime.synopsis;
+  const title = record?.title || details?.title || anime.title;
+  const rawType = record?.type || details?.type || anime.type;
+  const typeLabel = formatTypeLabel(rawType);
+  const rawPrecision = (details?.precision || anime.precision || '').trim();
+  const showPrecision =
+    rawPrecision &&
+    rawPrecision.toLowerCase() !== rawType.toLowerCase() &&
+    rawPrecision.toLowerCase() !== typeLabel.toLowerCase() &&
+    !(rawPrecision.toLowerCase() === 'oav' && typeLabel === 'OVA');
+  const coverUrl = record?.cover ?? details?.coverUrl ?? anime.coverUrl ?? null;
+  const rating = (record?.score && record.score > 0 ? record.score : null) ?? details?.rating ?? anime.rating ?? null;
+  const episodes = record?.episodes ?? details?.episodes ?? anime.episodes ?? null;
+  const releaseDate = record?.startDate || details?.releaseDate || anime.vintage;
+  const genres = record?.genres?.length
+    ? record.genres
+    : details?.genres?.length
+      ? details.genres
+      : (anime.genres ?? []);
+  const synopsis = record?.synopsis || details?.synopsis || anime.synopsis;
+  const effectiveStreams = streams.length > 0 ? streams : (record?.providers ?? []);
   const detailUrl =
     externalUrl ||
+    record?.externalUrl ||
     (!skipAnnFetch && anime.id
       ? `https://www.animenewsnetwork.com/encyclopedia/anime.php?id=${encodeURIComponent(anime.id)}`
       : null);
-  const detailLinkLabel = externalUrl?.includes('anilist.co') ? 'Ver en AniList' : 'Ver en ANN';
+  const detailLinkLabel = detailUrl?.includes('myanimelist.net')
+    ? 'Ver en MAL'
+    : detailUrl?.includes('anilist.co')
+      ? 'Ver en AniList'
+      : 'Ver en ANN';
 
   return (
     <div
@@ -113,8 +133,8 @@ export function AnimeDetailModal({
           <div className="min-w-0 flex-1">
             <h2 className="text-base font-bold leading-snug text-white">{title}</h2>
             <p className="mt-0.5 text-xs text-[#A78BFA]">
-              {type}
-              {precision ? ` · ${precision}` : ''}
+              {typeLabel}
+              {showPrecision ? ` · ${rawPrecision}` : ''}
             </p>
           </div>
           <button
@@ -209,9 +229,9 @@ export function AnimeDetailModal({
             </div>
           )}
 
-          {hasTmdbKey && streams.length > 0 && (
+          {hasTmdbKey && effectiveStreams.length > 0 && (
             <AnimeStreams
-              providers={streams}
+              providers={effectiveStreams}
               region={region}
               hasTmdbKey={hasTmdbKey}
             />

@@ -20,6 +20,12 @@ import {
 import { useSettings } from '../hooks/useSettings';
 import { getViewerProfile } from '../services/anilist-token';
 import { ANN_LOGIN_HONEST_NOTE, getAnnMyAnimeUrl } from '../services/ann-auth';
+import {
+  getMalAuthStatus,
+  logoutMal,
+  startMalOAuthPopup,
+  type MalAuthStatus,
+} from '../services/mal-auth';
 import { seasonIndexStore, type SeasonIndexState } from '../services/season-index';
 
 const REGION_OPTIONS = [
@@ -36,16 +42,56 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
   const annProfileUrl = getAnnMyAnimeUrl(settings.annUsername || '');
   const [testingAnilist, setTestingAnilist] = useState(false);
   const [anilistStatus, setAnilistStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [malAuth, setMalAuth] = useState<MalAuthStatus>({
+    configured: false,
+    connected: false,
+    username: null,
+  });
+  const [connectingMal, setConnectingMal] = useState(false);
+  const [malNotice, setMalNotice] = useState<{ ok: boolean; msg: string } | null>(null);
   const [indexState, setIndexState] = useState<SeasonIndexState>(() =>
     seasonIndexStore.getState(),
   );
 
   useEffect(() => {
     void seasonIndexStore.refreshCounts();
+    void getMalAuthStatus().then(setMalAuth);
     return seasonIndexStore.subscribe(() => {
       setIndexState(seasonIndexStore.getState());
     });
   }, []);
+
+  async function handleConnectMal() {
+    setConnectingMal(true);
+    setMalNotice(null);
+    try {
+      const result = await startMalOAuthPopup();
+      if (result.ok) {
+        const status = await getMalAuthStatus();
+        setMalAuth(status);
+        setMalNotice({
+          ok: true,
+          msg: status.username
+            ? `Conectado con MyAnimeList como ${status.username}.`
+            : 'Conectado con MyAnimeList.',
+        });
+      } else {
+        setMalNotice({
+          ok: false,
+          msg: result.error || 'No se pudo conectar con MyAnimeList.',
+        });
+      }
+    } finally {
+      setConnectingMal(false);
+    }
+  }
+
+  async function handleDisconnectMal() {
+    await logoutMal();
+    const status = await getMalAuthStatus();
+    setMalAuth(status);
+    setMalNotice({ ok: true, msg: 'Sesión de MyAnimeList cerrada.' });
+  }
 
   async function handleTestAnilistToken() {
     const cleanToken = settings.anilistToken?.trim() || '';
@@ -177,6 +223,83 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
               }`}
             >
               {anilistStatus.msg}
+            </p>
+          )}
+        </section>
+
+        <section className="rounded-2xl border border-white/[0.06] bg-[#1A2233] p-4">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Tv className="h-4 w-4 text-[#6EA8FF]" />
+              <h2 className="text-xs font-bold uppercase tracking-wide text-[#6EA8FF]">
+                MyAnimeList (OAuth 2.0)
+              </h2>
+            </div>
+            <span
+              className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                malAuth.connected
+                  ? 'bg-[#00D68F]/20 text-[#34D399]'
+                  : malAuth.configured
+                    ? 'bg-[#2D5BFF]/20 text-[#6EA8FF]'
+                    : 'bg-amber-500/20 text-amber-300'
+              }`}
+            >
+              {malAuth.connected
+                ? malAuth.username
+                  ? `@${malAuth.username}`
+                  : 'Conectado'
+                : malAuth.configured
+                  ? 'Listo para conectar'
+                  : 'Falta MAL_CLIENT_ID'}
+            </span>
+          </div>
+
+          <p className="mb-3 text-[11px] leading-relaxed text-[#8A93A6]">
+            Conecta tu cuenta de MyAnimeList para fusionar tu lista con AniList en Added y sincronizar +1 episodio en ambas cuentas. Las claves <code className="font-mono text-[#CBD5E1]">MAL_CLIENT_ID</code> y <code className="font-mono text-[#CBD5E1]">MAL_CLIENT_SECRET</code> viven únicamente en el servidor (nunca en el navegador).
+          </p>
+
+          <div className="mb-3 rounded-xl border border-white/[0.06] bg-[#0B0F1A] px-3 py-2 text-[11px]">
+            <p className="mb-0.5 font-semibold text-[#CBD5E1]">Redirect URI para registrar en MAL:</p>
+            <p className="break-all font-mono text-[#A78BFA]">
+              {`${typeof window !== 'undefined' ? window.location.origin : ''}/auth/callback`}
+            </p>
+          </div>
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => void handleConnectMal()}
+              disabled={connectingMal || !malAuth.configured}
+              className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#2E51A2] py-2.5 text-xs font-bold text-white transition hover:bg-[#3A63C4] disabled:opacity-50"
+            >
+              <PlugZap className="h-4 w-4" />
+              {connectingMal
+                ? 'Esperando autorización...'
+                : malAuth.connected
+                  ? 'Reconectar con MAL'
+                  : 'Conectar con MAL'}
+            </button>
+            {malAuth.connected && (
+              <button
+                type="button"
+                onClick={() => void handleDisconnectMal()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#EF4444]/15 px-3 py-2.5 text-xs font-semibold text-[#FCA5A5] hover:bg-[#EF4444]/25"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Desconectar
+              </button>
+            )}
+          </div>
+
+          {malNotice && (
+            <p
+              className={`mt-2.5 rounded-lg border px-3 py-2 text-[11px] font-medium ${
+                malNotice.ok
+                  ? 'border-[#00D68F]/30 bg-[#00D68F]/10 text-[#34D399]'
+                  : 'border-[#EF4444]/30 bg-[#EF4444]/10 text-[#FCA5A5]'
+              }`}
+            >
+              {malNotice.msg}
             </p>
           )}
         </section>
