@@ -3640,7 +3640,7 @@ interface CachedImageEntry {
 }
 const imageProxyCache = new Map<string, CachedImageEntry>();
 const IMAGE_CACHE_MAX = 360;
-const IMAGE_CACHE_TTL_MS = 60 * 60 * 1000;
+const IMAGE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 export async function proxyRemoteImage(params: {
   url: string;
@@ -3668,7 +3668,19 @@ export async function proxyRemoteImage(params: {
     };
   }
 
-  const cleanRefererParam = sanitizeHeaderValue(params.referer);
+  const rawRefererParam = sanitizeHeaderValue(params.referer);
+  const cleanRefererParam = (() => {
+    if (!rawRefererParam) return '';
+    try {
+      const parsed = new URL(rawRefererParam);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.toString();
+      }
+    } catch {
+      // Ignore malformed referer
+    }
+    return '';
+  })();
   const custom = getEphemeralHeaders(params.hkey);
   const cacheKey = !custom ? `${params.url}|${cleanRefererParam || ''}` : null;
   if (cacheKey) {

@@ -28,6 +28,7 @@ import {
 } from '../services/chapter-downloader';
 import { getChapterStateKey, useAppStore } from '../store/appStore';
 import type { SourceCustomHeaders } from '../types';
+import { getRefererForSource, ProxyImage } from './ProxyImage';
 
 export function ReaderModal({
   seriesId,
@@ -245,11 +246,13 @@ export function ReaderModal({
 
   function getPageSrc(rawSrc: string, idx: number): string {
     if (nativeImageFallbacks[idx]) return nativeImageFallbacks[idx];
-    if (rawSrc.startsWith('blob:') || rawSrc.startsWith('data:')) return rawSrc;
-    const attempt = pageRetries[idx] ?? 0;
-    if (attempt === 0) return rawSrc;
-    const sep = rawSrc.includes('?') ? '&' : '?';
-    return `${rawSrc}${sep}_r=${attempt}`;
+    return rawSrc;
+  }
+
+  function getPageReferer(rawSrc: string): string | undefined {
+    const customRef = customHeaders?.referer?.trim();
+    if (customRef) return customRef;
+    return getRefererForSource(resolvedSourceName, baseUrl, rawSrc);
   }
 
   async function handlePageError(rawSrc: string, idx: number) {
@@ -272,7 +275,11 @@ export function ReaderModal({
       const nativeHeaders: Record<string, string> = {
         ...extensionHeadersRef.current,
       };
-      const ref = customHeaders?.referer?.trim() || nativeHeaders.Referer || (baseUrl ? `${baseUrl.replace(/\/+$/, '')}/` : '');
+      const ref =
+        customHeaders?.referer?.trim() ||
+        nativeHeaders.Referer ||
+        getRefererForSource(resolvedSourceName, baseUrl, rawSrc) ||
+        '';
       if (ref) nativeHeaders.Referer = ref;
       const ua = customHeaders?.userAgent?.trim() || cfSession?.userAgent || nativeHeaders['User-Agent'];
       if (ua) nativeHeaders['User-Agent'] = ua;
@@ -487,11 +494,13 @@ export function ReaderModal({
                     </button>
                   </div>
                 ) : (
-                  <img
+                  <ProxyImage
                     src={getPageSrc(rawSrc, idx)}
+                    referer={getPageReferer(rawSrc)}
+                    sourceName={resolvedSourceName}
                     alt={`Página ${idx + 1}`}
                     loading={idx < 3 ? 'eager' : 'lazy'}
-                    referrerPolicy="no-referrer"
+                    retryCount={pageRetries[idx] ?? 0}
                     onError={() => void handlePageError(rawSrc, idx)}
                     className="mx-auto block w-full"
                   />
@@ -517,10 +526,13 @@ export function ReaderModal({
                 </button>
               </div>
             ) : (
-              <img
+              <ProxyImage
                 src={getPageSrc(pages[currentPage], currentPage)}
+                referer={getPageReferer(pages[currentPage])}
+                sourceName={resolvedSourceName}
                 alt={`Página ${currentPage + 1}`}
-                referrerPolicy="no-referrer"
+                loading="eager"
+                retryCount={pageRetries[currentPage] ?? 0}
                 onError={() => void handlePageError(pages[currentPage], currentPage)}
                 className="max-h-[78vh] w-auto rounded-lg object-contain"
               />

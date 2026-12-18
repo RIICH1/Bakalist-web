@@ -40,11 +40,7 @@ import {
   setFavoriteSource,
   sortSourcesForManga,
 } from '../services/manga-sources';
-import {
-  AUTO_DISABLED_MESSAGE,
-  reactivateSource,
-  useSourceReliability,
-} from '../services/source-reliability';
+import { useSourceReliability } from '../services/source-reliability';
 import {
   DEFAULT_CHAPTER_FILTER_PREFS,
   getChapterStateKey,
@@ -716,13 +712,6 @@ export function SourcesWorkspace({
     }
   }
 
-  function handleReactivateSource(src: CatalogSourceItem) {
-    reactivateSource(src.id);
-    if ((submittedQuery || query).trim()) {
-      void retrySingleSource(src);
-    }
-  }
-
   function handleStopSearch() {
     cancelBgSearch();
   }
@@ -751,10 +740,7 @@ export function SourcesWorkspace({
   const completedCount = useMemo(
     () =>
       scopedSources.filter(
-        (s) =>
-          Boolean(groupsById[s.id]) &&
-          !loadingIds[s.id] &&
-          groupsById[s.id]?.error !== AUTO_DISABLED_MESSAGE,
+        (s) => Boolean(groupsById[s.id]) && !loadingIds[s.id],
       ).length,
     [scopedSources, groupsById, loadingIds],
   );
@@ -765,15 +751,10 @@ export function SourcesWorkspace({
   const errorSourcesCount = useMemo(
     () =>
       scopedSources.filter((s) => {
-        if (reliabilityMap[s.id]?.disabled) return true;
         const st = groupsById[s.id]?.status;
         return st === 'cloudflare' || st === 'dns' || st === 'parse' || st === 'error';
       }).length,
-    [scopedSources, groupsById, reliabilityMap],
-  );
-  const autoDisabledCount = useMemo(
-    () => scopedSources.filter((s) => Boolean(reliabilityMap[s.id]?.disabled)).length,
-    [scopedSources, reliabilityMap],
+    [scopedSources, groupsById],
   );
   const pinnedCount = useMemo(
     () => scopedSources.filter((s) => Boolean(s.pinned)).length,
@@ -789,13 +770,12 @@ export function SourcesWorkspace({
       if (resultFilterTab === 'PINNED') return Boolean(src.pinned);
       if (resultFilterTab === 'WITH_RESULTS') return (groupsById[src.id]?.results.length ?? 0) > 0;
       if (resultFilterTab === 'ERRORS') {
-        if (reliabilityMap[src.id]?.disabled) return true;
         const st = groupsById[src.id]?.status;
         return st === 'cloudflare' || st === 'dns' || st === 'parse' || st === 'error';
       }
       return true;
     });
-  }, [scopedSources, resultFilterTab, groupsById, reliabilityMap]);
+  }, [scopedSources, resultFilterTab, groupsById]);
 
   // Real client-side chapter enrichment, language/Mihon filtering, and sorting
   const chapterLangCounts = useMemo(() => {
@@ -1210,7 +1190,6 @@ export function SourcesWorkspace({
                 <span className="font-semibold tabular-nums text-[#B8C0D2]">
                   Consultadas {completedCount}/{searchTotalCount || completedCount} fuentes · {totalFoundResults} resultados en {withResultsCount} fuentes
                   {errorSourcesCount > 0 ? ` · ${errorSourcesCount} con error` : ''}
-                  {autoDisabledCount > 0 ? ` · ${autoDisabledCount} desactivadas` : ''}
                   {bgJob?.fromCache ? ' · En caché (<1h)' : ''}
                 </span>
                 {bgJob?.refreshingInBackground && (
@@ -1321,7 +1300,6 @@ export function SourcesWorkspace({
                   linkedMangaUrl={linkedManga?.url}
                   isFavorite={favoriteSourceId === src.id}
                   isNativeLoaded={isSourceMatchedInBridgeState(bridgeState, src)}
-                  reliability={reliabilityMap[src.id]}
                   isSolvingCf={solvingCfId === src.id}
                   cfProgress={cfProgress}
                   canUseNativeCfSolver={canUseNativeCfSolver}
@@ -1329,7 +1307,6 @@ export function SourcesWorkspace({
                   onTogglePin={onTogglePin}
                   onSelectManga={handleSelectResultManga}
                   onRetry={(s) => void retrySingleSource(s)}
-                  onReactivate={handleReactivateSource}
                   onSolveCloudflare={(s) => void handleSolveCloudflare(s, 'search')}
                   onOpenSourcesManager={onOpenSourcesManager}
                 />

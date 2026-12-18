@@ -5,7 +5,7 @@ import type {
   SourceCustomHeaders,
   SourceMangaResult,
 } from '../types';
-import { getSourcePriorityScore, isSourceAutoDisabled } from './source-reliability';
+import { getSourcePriorityScore } from './source-reliability';
 
 export interface MangaKeyInput {
   seriesId?: number;
@@ -102,10 +102,6 @@ export function sortSourcesForManga(
       const bFav = b.id === favoriteId ? 1 : 0;
       if (bFav !== aFav) return bFav - aFav;
     }
-    const aDisabled = isSourceAutoDisabled(a.id) ? 1 : 0;
-    const bDisabled = isSourceAutoDisabled(b.id) ? 1 : 0;
-    if (aDisabled !== bDisabled) return aDisabled - bDisabled;
-
     const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
     if (pinDiff !== 0) return pinDiff;
 

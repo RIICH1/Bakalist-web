@@ -49,9 +49,7 @@ import {
 } from './services/extension-runtime';
 import { scrapeLocally, shouldPreferLocalWebView } from './services/local-scraper';
 import {
-  AUTO_DISABLED_MESSAGE,
   getSourcePriorityScore,
-  isSourceAutoDisabled,
   recordSourceFailure,
   recordSourceSuccess,
 } from './services/source-reliability';
@@ -2662,9 +2660,6 @@ export async function globalSearchSourcesDirect(params: {
   }
 
   const ordered = [...params.sources].sort((a, b) => {
-    const aDisabled = isSourceAutoDisabled(a.id) ? 1 : 0;
-    const bDisabled = isSourceAutoDisabled(b.id) ? 1 : 0;
-    if (aDisabled !== bDisabled) return aDisabled - bDisabled;
     const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
     if (pinDiff !== 0) return pinDiff;
     const nativeDiff = Number(Boolean(b.hasNativeApk)) - Number(Boolean(a.hasNativeApk));
@@ -2672,30 +2667,12 @@ export async function globalSearchSourcesDirect(params: {
     return getSourcePriorityScore(b.id) - getSourcePriorityScore(a.id);
   });
 
-  const activeSources = ordered.filter((src) => !isSourceAutoDisabled(src.id));
-  const disabledSources = ordered.filter((src) => isSourceAutoDisabled(src.id));
   const chunkSize = Math.min(6, Math.max(1, params.concurrency ?? 6));
   const timeoutMs = Math.max(1000, params.timeoutMs ?? JS_SEARCH_TIMEOUT_MS);
   const groupsById: Record<string, GlobalSourceSearchGroup> = {};
 
-  for (const disabledSrc of disabledSources) {
-    groupsById[disabledSrc.id] = {
-      sourceId: disabledSrc.id,
-      sourceName: disabledSrc.name,
-      lang: disabledSrc.lang,
-      baseUrl: disabledSrc.baseUrl,
-      iconUrl: disabledSrc.iconUrl ?? null,
-      status: 'error',
-      results: [],
-      testedQueries: titleBatch,
-      error: AUTO_DISABLED_MESSAGE,
-      durationMs: 0,
-      runtime: 'js',
-    };
-  }
-
-  for (let i = 0; i < activeSources.length; i += chunkSize) {
-    const chunk = activeSources.slice(i, i + chunkSize);
+  for (let i = 0; i < ordered.length; i += chunkSize) {
+    const chunk = ordered.slice(i, i + chunkSize);
     await Promise.all(
       chunk.map(async (src) => {
         const started = Date.now();
@@ -2775,7 +2752,7 @@ export async function globalSearchSourcesDirect(params: {
   const validGroups = ordered.map((src) => groupsById[src.id]).filter(Boolean);
   const totalResults = validGroups.reduce((acc, g) => acc + g.results.length, 0);
   console.log(
-    `[Extension] Global search "${cleanQuery}" completada en ${Date.now() - startedAll}ms (${activeSources.length} activas, ${disabledSources.length} omitidas, ${totalResults} resultados)`,
+    `[Extension] Global search "${cleanQuery}" completada en ${Date.now() - startedAll}ms (${ordered.length} fuentes, ${totalResults} resultados)`,
   );
 
   return {

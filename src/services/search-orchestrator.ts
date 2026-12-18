@@ -6,9 +6,7 @@ import type {
   SourceCustomHeaders,
 } from '../types';
 import {
-  AUTO_DISABLED_MESSAGE,
   getSourcePriorityScore,
-  isSourceAutoDisabled,
   recordSourceFailure,
   recordSourceSuccess,
 } from './source-reliability';
@@ -35,7 +33,6 @@ export interface SearchMangaWithFallbackParams {
   concurrency?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
-  skipDisabled?: boolean;
   nativeMatchedIds?: Set<string>;
   searchFn?: SourceSearchExecutor;
   onSourceStart?: (source: CatalogSourceItem) => void;
@@ -47,7 +44,6 @@ export interface SearchMangaWithFallbackResult {
   query: string;
   groups: GlobalSourceSearchGroup[];
   groupsById: Record<string, GlobalSourceSearchGroup>;
-  skippedDisabledIds: string[];
   totalResults: number;
   completed: number;
   total: number;
@@ -120,15 +116,14 @@ export function chunkArray<T>(items: T[], chunkSize: number): T[][] {
 
 /**
  * Queries multiple manga sources conservatively in parallel (up to 6 workers) with a 25s timeout
- * per source, reliability-based ordering, automatic skipping of broken sources (>=3 failures),
- * and real-time partial result streaming.
+ * per source, reliability-based ordering, and real-time partial result streaming.
+ * Every source is always attempted (no circuit breaker).
  */
 export async function searchMangaWithFallback(
   params: SearchMangaWithFallbackParams,
 ): Promise<SearchMangaWithFallbackResult> {
   const startedAll = Date.now();
   const cleanQuery = params.query.trim();
-  const skipDisabled = params.skipDisabled ?? true;
   const concurrency = Math.min(
     MAX_SEARCH_CONCURRENCY,
     Math.max(1, Math.floor(params.concurrency ?? DEFAULT_SEARCH_CONCURRENCY)),
@@ -141,7 +136,6 @@ export async function searchMangaWithFallback(
       query: cleanQuery,
       groups: [],
       groupsById: {},
-      skippedDisabledIds: [],
       totalResults: 0,
       completed: 0,
       total: 0,
@@ -150,17 +144,7 @@ export async function searchMangaWithFallback(
     };
   }
 
-  const skippedDisabledIds: string[] = [];
-  const activeSources: CatalogSourceItem[] = [];
-  for (const src of params.sources) {
-    if (skipDisabled && isSourceAutoDisabled(src.id)) {
-      skippedDisabledIds.push(src.id);
-    } else {
-      activeSources.push(src);
-    }
-  }
-
-  const orderedActive = [...activeSources].sort((a, b) => {
+  const orderedSources = [...params.sources].sort((a, b) => {
     const aNative = params.nativeMatchedIds?.has(a.id) ? 1 : 0;
     const bNative = params.nativeMatchedIds?.has(b.id) ? 1 : 0;
     if (bNative !== aNative) return bNative - aNative;
@@ -172,40 +156,22 @@ export async function searchMangaWithFallback(
   });
 
   const groupsById: Record<string, GlobalSourceSearchGroup> = {};
-
-  for (const disabledId of skippedDisabledIds) {
-    const src = params.sources.find((s) => s.id === disabledId);
-    if (!src) continue;
-    groupsById[disabledId] = {
-      sourceId: src.id,
-      sourceName: src.name,
-      lang: src.lang,
-      baseUrl: src.baseUrl,
-      iconUrl: src.iconUrl ?? null,
-      status: 'error',
-      results: [],
-      error: AUTO_DISABLED_MESSAGE,
-      durationMs: 0,
-      runtime: params.nativeMatchedIds?.has(src.id) ? 'native' : 'js',
-    };
-  }
-
-  const total = orderedActive.length;
+  const total = orderedSources.length;
   let completed = 0;
   let failed = 0;
 
   const workerCount = Math.min(concurrency, total);
   console.log(
-    `[SearchFallback] Iniciando búsqueda "${cleanQuery}" en ${total} fuentes activas (pool de ${workerCount} workers, timeout ${timeoutMs}ms, omitidas: ${skippedDisabledIds.length})`,
+    `[SearchFallback] Iniciando búsqueda "${cleanQuery}" en ${total} fuentes (pool de ${workerCount} workers, timeout ${timeoutMs}ms)`,
   );
 
   let nextIndex = 0;
   const runWorker = async (): Promise<void> => {
     while (!params.signal?.aborted) {
       const idx = nextIndex;
-      if (idx >= orderedActive.length) break;
+      if (idx >= orderedSources.length) break;
       nextIndex += 1;
-      const src = orderedActive[idx];
+      const src = orderedSources[idx];
       if (!src || params.signal?.aborted) break;
 
       params.onSourceStart?.(src);
@@ -353,7 +319,6 @@ export async function searchMangaWithFallback(
     query: cleanQuery,
     groups: orderedGroups,
     groupsById,
-    skippedDisabledIds,
     totalResults,
     completed,
     total,

@@ -19,9 +19,6 @@ import {
   searchMangaWithFallback,
 } from './search-orchestrator';
 import {
-  AUTO_DISABLED_MESSAGE,
-  isSourceAutoDisabled,
-  reactivateSource,
   recordSourceFailure,
   recordSourceSuccess,
 } from './source-reliability';
@@ -55,7 +52,6 @@ export interface SearchJob {
   resolvingAlts: boolean;
   fromCache?: boolean;
   refreshingInBackground?: boolean;
-  skippedDisabledCount?: number;
   cachedAt?: number;
   error?: string;
   createdAt: number;
@@ -108,24 +104,6 @@ function computeFailedCount(groupsById: Record<string, GlobalSourceSearchGroup>)
     }
   }
   return failed;
-}
-
-function buildDisabledGroup(
-  src: CatalogSourceItem,
-  _isNativeLoaded: boolean,
-): GlobalSourceSearchGroup {
-  return {
-    sourceId: src.id,
-    sourceName: src.name,
-    lang: src.lang,
-    baseUrl: src.baseUrl,
-    iconUrl: src.iconUrl ?? null,
-    status: 'error',
-    results: [],
-    error: AUTO_DISABLED_MESSAGE,
-    durationMs: 0,
-    runtime: 'js',
-  };
 }
 
 export class BackgroundSearchService {
@@ -332,23 +310,12 @@ export class BackgroundSearchService {
       .filter((t) => Boolean(t && t.trim()) && t.trim().toLowerCase() !== cleanQuery.toLowerCase())
       .slice(0, 8);
 
-    const activeSources = targetSources.filter((src) => !isSourceAutoDisabled(src.id));
-    const disabledSources = targetSources.filter((src) => isSourceAutoDisabled(src.id));
-    const bridgeState = getBakalistBridgeState();
-
     // 1. Check 1h search cache first: show immediately AND refresh silently in background
     if (!params.forceRefresh && targetSources.length > 0 && cleanQuery) {
       const cached = searchCache.getCachedSearch(params.mangaId, cleanQuery, targetSources);
       if (cached) {
         const scopedGroups: Record<string, GlobalSourceSearchGroup> = {};
         for (const src of targetSources) {
-          if (isSourceAutoDisabled(src.id)) {
-            scopedGroups[src.id] = buildDisabledGroup(
-              src,
-              isSourceMatchedInBridgeState(bridgeState, src),
-            );
-            continue;
-          }
           const g = cached.groupsById[src.id];
           if (g) {
             scopedGroups[src.id] = g;
@@ -368,8 +335,8 @@ export class BackgroundSearchService {
           scopedSourceIds: targetSources.map((s) => s.id),
           status: 'completed',
           progress: {
-            total: activeSources.length,
-            completed: activeSources.filter((s) => Boolean(scopedGroups[s.id])).length,
+            total: targetSources.length,
+            completed: targetSources.filter((s) => Boolean(scopedGroups[s.id])).length,
             failed: computeFailedCount(scopedGroups),
           },
           groupsById: scopedGroups,
@@ -377,8 +344,7 @@ export class BackgroundSearchService {
           totalResults: computeTotalResults(scopedGroups),
           resolvingAlts: false,
           fromCache: true,
-          refreshingInBackground: activeSources.length > 0,
-          skippedDisabledCount: disabledSources.length,
+          refreshingInBackground: targetSources.length > 0,
           cachedAt: cached.cachedAt,
           createdAt: now,
           startedAt: now,
@@ -388,7 +354,7 @@ export class BackgroundSearchService {
         this.jobs.set(jobId, cachedJob);
         this.notify();
 
-        if (activeSources.length > 0) {
+        if (targetSources.length > 0) {
           void this.refreshCachedJobInBackground(cachedJob, targetSources, params);
         } else {
           this.scheduleCleanup(jobId);
@@ -398,16 +364,8 @@ export class BackgroundSearchService {
     }
 
     const loadingIds: Record<string, boolean> = {};
-    const initialGroups: Record<string, GlobalSourceSearchGroup> = {};
-    for (const src of activeSources) {
+    for (const src of targetSources) {
       loadingIds[src.id] = true;
-    }
-    for (const disabledSrc of disabledSources) {
-      loadingIds[disabledSrc.id] = false;
-      initialGroups[disabledSrc.id] = buildDisabledGroup(
-        disabledSrc,
-        isSourceMatchedInBridgeState(bridgeState, disabledSrc),
-      );
     }
 
     const job: SearchJob = {
@@ -417,19 +375,18 @@ export class BackgroundSearchService {
       query: cleanQuery,
       alternativeTitles: initialAlts,
       scopedSourceIds: targetSources.map((s) => s.id),
-      status: activeSources.length === 0 || !cleanQuery ? 'completed' : 'running',
+      status: targetSources.length === 0 || !cleanQuery ? 'completed' : 'running',
       progress: {
-        total: activeSources.length,
+        total: targetSources.length,
         completed: 0,
-        failed: disabledSources.length,
+        failed: 0,
       },
-      groupsById: initialGroups,
+      groupsById: {},
       loadingIds,
       totalResults: 0,
       resolvingAlts: false,
       fromCache: false,
       refreshingInBackground: false,
-      skippedDisabledCount: disabledSources.length,
       createdAt: Date.now(),
       startedAt: Date.now(),
       abortController: controller,
@@ -438,7 +395,7 @@ export class BackgroundSearchService {
     this.jobs.set(jobId, job);
     this.notify();
 
-    if (activeSources.length > 0 && cleanQuery) {
+    if (targetSources.length > 0 && cleanQuery) {
       void this.executeSearchJob(job, targetSources, params);
     } else {
       job.completedAt = Date.now();
@@ -474,7 +431,6 @@ export class BackgroundSearchService {
         concurrency: DEFAULT_SEARCH_CONCURRENCY,
         timeoutMs: DEFAULT_SOURCE_TIMEOUT_MS,
         signal: controller.signal,
-        skipDisabled: true,
         nativeMatchedIds,
         searchFn,
         onPartialResult: ({ group }) => {
@@ -535,7 +491,6 @@ export class BackgroundSearchService {
       const { activeAlts, nativeMatchedIds } = await this.prepareBridgeAndAlts(job, params);
       if (controller.signal.aborted) return;
 
-      const activeCount = targetSources.filter((s) => !isSourceAutoDisabled(s.id)).length;
       const totalTitleCount = activeAlts.length + 1;
       addSearchDiagnosticLog(
         'info',
@@ -543,7 +498,7 @@ export class BackgroundSearchService {
       );
       addSearchDiagnosticLog(
         'info',
-        `Fuentes totales: ${activeCount} activas (${job.skippedDisabledCount ?? 0} desactivadas) | Requests potenciales máx: ${activeCount * totalTitleCount} (concurrencia=${DEFAULT_SEARCH_CONCURRENCY}, timeouts=20s nativo / 25s JS)`,
+        `Fuentes totales: ${targetSources.length} | Requests potenciales máx: ${targetSources.length * totalTitleCount} (concurrencia=${DEFAULT_SEARCH_CONCURRENCY}, timeouts=20s nativo / 25s JS)`,
       );
 
       const orchestratorResult = await searchMangaWithFallback({
@@ -555,7 +510,6 @@ export class BackgroundSearchService {
         concurrency: DEFAULT_SEARCH_CONCURRENCY,
         timeoutMs: DEFAULT_SOURCE_TIMEOUT_MS,
         signal: controller.signal,
-        skipDisabled: true,
         nativeMatchedIds,
         searchFn,
         onSourceStart: (src) => {
@@ -591,7 +545,7 @@ export class BackgroundSearchService {
             ...job.progress,
             total,
             completed,
-            failed: failed + (job.skippedDisabledCount ?? 0),
+            failed,
           };
           job.totalResults = computeTotalResults(job.groupsById);
 
@@ -639,7 +593,7 @@ export class BackgroundSearchService {
           ...job.progress,
           total: orchestratorResult.total,
           completed: orchestratorResult.completed,
-          failed: orchestratorResult.failed + orchestratorResult.skippedDisabledIds.length,
+          failed: orchestratorResult.failed,
           currentSource: undefined,
           currentAttempt: undefined,
         };
@@ -693,9 +647,6 @@ export class BackgroundSearchService {
   async retrySingleSource(params: RetrySingleSourceParams): Promise<GlobalSourceSearchGroup | null> {
     const clean = params.query.trim();
     if (!clean) return null;
-
-    // Manual retry/reactivation clears the 3-failure auto-disable state
-    reactivateSource(params.source.id);
 
     const searchFn = params.searchFn ?? searchInSource;
     let job = this.getJobByManga(params.mangaId);

@@ -141,8 +141,12 @@ async function startServer() {
   app.get('/api/cover', handleMuCoverProxy);
   app.get('/api/proxy/cover', handleMuCoverProxy);
 
-  app.get('/api/image-proxy', async (req, res) => {
-    const url = typeof req.query.url === 'string' ? req.query.url : '';
+  const handleImageProxy = async (req: express.Request, res: express.Response) => {
+    const url = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!url) {
+      res.status(400).json({ error: 'Missing url parameter' });
+      return;
+    }
     const referer = typeof req.query.referer === 'string' ? req.query.referer : undefined;
     const hkey = typeof req.query.hkey === 'string' ? req.query.hkey : undefined;
     const result = await proxyRemoteImage({ url, referer, hkey });
@@ -156,7 +160,10 @@ async function startServer() {
     res.setHeader('Content-Type', result.contentType || 'image/jpeg');
     res.setHeader('Cache-Control', hkey ? 'private, max-age=1800' : 'public, max-age=86400');
     res.send(result.buffer);
-  });
+  };
+
+  app.get('/api/image-proxy', handleImageProxy);
+  app.get('/api/proxy/image', handleImageProxy);
 
   app.get('/api/sources/catalog', async (req, res) => {
     const repoUrl = typeof req.query.repo === 'string' ? req.query.repo : undefined;
