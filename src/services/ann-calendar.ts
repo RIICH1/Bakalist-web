@@ -1,10 +1,11 @@
 import { requestJson } from '../nativeHttp';
 import { getAnimeDetailsBatch, getUpcomingAnime } from './ann-api';
 
-export type CalendarSource = 'anilist' | 'ann';
+export type CalendarSource = 'anilist' | 'ann' | 'kitsu';
 
 export interface SeasonAnime {
   id: string;
+  idMal?: number | null;
   title: string;
   type: string;
   premiered: string;
@@ -25,6 +26,7 @@ export interface CalendarEntry {
   type: string;
   kind: 'premiere' | 'episode' | 'finale';
   label: string;
+  episodeTitle?: string;
   airDateKey: string;
   airTime?: string;
   imageUrl: string | null;
@@ -37,6 +39,22 @@ export interface CalendarEntry {
   externalUrl?: string;
 }
 
+export interface PastCandidate {
+  id: string;
+  idMal?: number | null;
+  title: string;
+  type: string;
+  episodes: number;
+  startDateKey: string;
+  endDateKey: string;
+  imageUrl: string | null;
+  country?: string;
+  genres?: string[];
+  rating?: number | null;
+  synopsis?: string;
+  popularity: number;
+}
+
 export interface GlobalWeekSchedule {
   weekKey: string;
   entries: CalendarEntry[];
@@ -46,7 +64,7 @@ export interface GlobalWeekSchedule {
   error?: string;
 }
 
-const WEEK_CACHE_PREFIX = 'bakalist-global-week-v3-';
+const WEEK_CACHE_PREFIX = 'bakalist-global-week-v4-';
 const SEASON_CACHE_PREFIX = 'bakalist-season-v1-';
 const CACHE_TTL_MS = 12 * 3600 * 1000;
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -125,6 +143,7 @@ interface GraphQlErrorItem {
 
 interface AniListMediaNode {
   id: number;
+  idMal?: number | null;
   title?: {
     romaji?: string | null;
     english?: string | null;
@@ -132,8 +151,10 @@ interface AniListMediaNode {
   } | null;
   format?: string | null;
   episodes?: number | null;
+  popularity?: number | null;
   countryOfOrigin?: string | null;
   startDate?: { year?: number | null; month?: number | null; day?: number | null } | null;
+  endDate?: { year?: number | null; month?: number | null; day?: number | null } | null;
   coverImage?: { large?: string | null; medium?: string | null } | null;
   genres?: string[] | null;
   averageScore?: number | null;
@@ -195,13 +216,94 @@ query ($page: Int!, $perPage: Int!, $startInt: FuzzyDateInt!, $endInt: FuzzyDate
     pageInfo {
       hasNextPage
     }
-    media(type: ANIME, format_in: [TV, TV_SHORT, ONA, OVA, MOVIE, SPECIAL], startDate_greater: $startInt, startDate_lesser: $endInt, sort: POPULARITY_DESC) {
+    media(type: ANIME, format_in: [TV, TV_SHORT, ONA, OVA, MOVIE, SPECIAL, MUSIC], startDate_greater: $startInt, startDate_lesser: $endInt, sort: POPULARITY_DESC) {
       id
       title { romaji english native }
       format
       episodes
       countryOfOrigin
       startDate { year month day }
+      endDate { year month day }
+      coverImage { large medium }
+      genres
+      averageScore
+      description(asHtml: false)
+    }
+  }
+}
+`;
+
+const ANILIST_FINALES_QUERY = `
+query ($page: Int!, $perPage: Int!, $startInt: FuzzyDateInt!, $endInt: FuzzyDateInt!) {
+  Page(page: $page, perPage: $perPage) {
+    pageInfo {
+      hasNextPage
+    }
+    media(type: ANIME, format_in: [TV, TV_SHORT, ONA], endDate_greater: $startInt, endDate_lesser: $endInt, sort: POPULARITY_DESC) {
+      id
+      idMal
+      title { romaji english native }
+      format
+      episodes
+      countryOfOrigin
+      startDate { year month day }
+      endDate { year month day }
+      coverImage { large medium }
+      genres
+      averageScore
+      description(asHtml: false)
+    }
+  }
+}
+`;
+
+const ANILIST_PAST_ACTIVE_QUERY = `
+query ($page: Int!, $perPage: Int!, $startLess: FuzzyDateInt!, $endGreater: FuzzyDateInt!) {
+  Page(page: $page, perPage: $perPage) {
+    media(
+      type: ANIME
+      format_in: [TV, TV_SHORT, ONA, OVA]
+      startDate_lesser: $startLess
+      endDate_greater: $endGreater
+      sort: POPULARITY_DESC
+    ) {
+      id
+      idMal
+      title { romaji english native }
+      format
+      episodes
+      popularity
+      countryOfOrigin
+      startDate { year month day }
+      endDate { year month day }
+      coverImage { large medium }
+      genres
+      averageScore
+      description(asHtml: false)
+    }
+  }
+}
+`;
+
+const ANILIST_PAST_ONGOING_QUERY = `
+query ($perPage: Int!, $startLess: FuzzyDateInt!) {
+  Page(page: 1, perPage: $perPage) {
+    media(
+      type: ANIME
+      format_in: [TV, TV_SHORT, ONA]
+      status: RELEASING
+      startDate_lesser: $startLess
+      sort: POPULARITY_DESC
+    ) {
+      id
+      idMal
+      title { romaji english native }
+      format
+      episodes
+      popularity
+      countryOfOrigin
+      startDate { year month day }
+      endDate { year month day }
       coverImage { large medium }
       genres
       averageScore
@@ -304,13 +406,14 @@ async function fetchAniListWeek(weekStart: Date): Promise<{ entries: CalendarEnt
     if (!res?.data?.Page?.pageInfo?.hasNextPage) break;
   }
 
-  // Secondary isolated query for startDate releases across ALL formats
-  // (ensures historical weeks like 2003 and Movie/OVA/Special premieres without airingSchedules appear)
+  // Secondary isolated query for startDate premieres across ALL formats (TV, TV_SHORT, ONA, OVA, MOVIE, SPECIAL, MUSIC)
   let premieresAdded = 0;
+  let finalesAdded = 0;
+  const prevDay = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() - 1);
+  const startInt = formatDateInt(prevDay);
+  const endInt = formatDateInt(endDate);
+
   try {
-    const prevDay = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() - 1);
-    const startInt = formatDateInt(prevDay);
-    const endInt = formatDateInt(endDate);
     for (let page = 1; page <= 4; page++) {
       const premRes = await requestJson<AniListPremieresResponse & {
         data?: { Page?: { pageInfo?: { hasNextPage?: boolean } } };
@@ -372,14 +475,82 @@ async function fetchAniListWeek(weekStart: Date): Promise<{ entries: CalendarEnt
       }
       if (!premRes?.data?.Page?.pageInfo?.hasNextPage) break;
     }
-    console.log(`[AniList] startDate releases added: ${premieresAdded}`);
+    console.log(`[AniList] startDate premieres added: ${premieresAdded}`);
   } catch (err) {
     console.warn('[AniList] Premieres query failed (non-fatal):', err);
   }
 
+  // Tertiary isolated query for endDate finales (TV, TV_SHORT, ONA)
+  try {
+    for (let page = 1; page <= 2; page++) {
+      const finRes = await requestJson<AniListPremieresResponse & {
+        data?: { Page?: { pageInfo?: { hasNextPage?: boolean } } };
+      }>('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: {
+          query: ANILIST_FINALES_QUERY,
+          variables: { page, perPage: 50, startInt, endInt },
+        },
+        timeoutMs: 12000,
+      });
+      if (finRes?.errors?.length) {
+        console.warn('[AniList] Finales query errors (non-fatal):', finRes.errors);
+        break;
+      }
+      const finales = finRes?.data?.Page?.media ?? [];
+      for (const media of finales) {
+        if (!media?.id || !media.endDate?.year || !media.endDate?.month || !media.endDate?.day) {
+          continue;
+        }
+        const y = media.endDate.year;
+        const m = String(media.endDate.month).padStart(2, '0');
+        const d = String(media.endDate.day).padStart(2, '0');
+        const airDateKey = `${y}-${m}-${d}`;
+        if (entries.some((e) => e.animeId === String(media.id) && e.airDateKey === airDateKey)) {
+          continue;
+        }
+        const type = mapAniListFormat(media.format);
+        const title =
+          media.title?.english?.trim() ||
+          media.title?.romaji?.trim() ||
+          media.title?.native?.trim() ||
+          'Sin título';
+        entries.push({
+          key: `anilist-fin-${media.id}-${airDateKey}`,
+          animeId: String(media.id),
+          title,
+          type,
+          kind: 'finale',
+          label: 'Final',
+          airDateKey,
+          imageUrl: media.coverImage?.large || media.coverImage?.medium || null,
+          country: media.countryOfOrigin || 'JP',
+          genres: Array.isArray(media.genres) ? media.genres : [],
+          rating:
+            typeof media.averageScore === 'number'
+              ? Math.round((media.averageScore / 10) * 100) / 100
+              : null,
+          synopsis: stripHtml(media.description),
+          totalEpisodes: media.episodes ?? null,
+          source: 'anilist',
+          externalUrl: `https://anilist.co/anime/${media.id}`,
+        });
+        finalesAdded += 1;
+      }
+      if (!finRes?.data?.Page?.pageInfo?.hasNextPage) break;
+    }
+    console.log(`[AniList] endDate finales added: ${finalesAdded}`);
+  } catch (err) {
+    console.warn('[AniList] Finales query failed (non-fatal):', err);
+  }
+
   return {
     entries,
-    diagnostic: `AniList cargó ${entries.length} eventos para la semana (${premieresAdded} estrenos por fecha).`,
+    diagnostic: `${entries.length} eventos en la semana (${premieresAdded} estrenos · ${finalesAdded} finales)`,
   };
 }
 
@@ -629,3 +800,522 @@ export async function loadGlobalWeekSchedule(
     };
   }
 }
+
+// ============================================================================
+// Historical exact-episode lookup (Past dates < today)
+// AniList airingSchedules does not retain old broadcasts (e.g. 2007 returns []),
+// and ANN api.xml does not expose a per-episode airdate XML endpoint.
+// Strategy: AniList active candidates (with idMal + cover + score) -> Kitsu API
+// exact episode airdate lookup with 7-day caching and window-offset probing.
+// ============================================================================
+
+const KITSU_ID_CACHE_KEY = 'bakalist-kitsu-id-v1';
+const KITSU_EPS_CACHE_KEY = 'bakalist-kitsu-eps-v1';
+const PAST_DAY_CACHE_PREFIX = 'bakalist-past-day-v1-';
+const PAST_CACHE_TTL_MS = 7 * 86400 * 1000;
+const MAX_PAST_CANDIDATES = 40;
+const KITSU_PAGE_LIMIT = 20;
+
+interface CachedKitsuEp {
+  n: number;
+  d: string;
+  t: string;
+}
+
+interface CachedKitsuAnimeEps {
+  ts: number;
+  count: number;
+  complete?: boolean;
+  eps: CachedKitsuEp[];
+  ranges: Array<[string, string]>;
+}
+
+interface KitsuMappingsResponse {
+  data?: Array<{
+    relationships?: {
+      item?: {
+        data?: { id?: string } | null;
+      };
+    };
+  }>;
+}
+
+interface KitsuAnimeSearchResponse {
+  data?: Array<{
+    id?: string;
+    attributes?: {
+      canonicalTitle?: string;
+      slug?: string;
+    };
+  }>;
+}
+
+interface KitsuEpisodesResponse {
+  meta?: { count?: number };
+  data?: Array<{
+    attributes?: {
+      number?: number | null;
+      airdate?: string | null;
+      canonicalTitle?: string | null;
+      titles?: {
+        en_us?: string | null;
+        en?: string | null;
+        en_jp?: string | null;
+      } | null;
+    };
+  }>;
+}
+
+function readJsonStorage<T>(key: string, fallback: T): T {
+  try {
+    if (typeof localStorage === 'undefined') return fallback;
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonStorage(key: string, value: unknown): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, JSON.stringify(value));
+    }
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function normalizeTitleForMatch(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function parseLocalYMD(ymd: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function fuzzyDateToKey(fd?: { year?: number | null; month?: number | null; day?: number | null } | null): string {
+  if (!fd?.year || !fd?.month || !fd?.day) return '';
+  return `${fd.year}-${String(fd.month).padStart(2, '0')}-${String(fd.day).padStart(2, '0')}`;
+}
+
+export async function resolveKitsuAnimeId(
+  title: string,
+  idMal?: number | null,
+): Promise<string | null> {
+  const cache = readJsonStorage<Record<string, string>>(KITSU_ID_CACHE_KEY, {});
+  const malKey = idMal && idMal > 0 ? `mal:${idMal}` : '';
+  const titleKey = `title:${normalizeTitleForMatch(title)}`;
+
+  if (malKey && cache[malKey] !== undefined) {
+    return cache[malKey] || null;
+  }
+  if (!malKey && cache[titleKey] !== undefined) {
+    return cache[titleKey] || null;
+  }
+
+  let resolved: string | null = null;
+
+  if (idMal && idMal > 0) {
+    try {
+      const url = `https://kitsu.io/api/edge/mappings?filter[externalSite]=myanimelist/anime&filter[externalId]=${encodeURIComponent(String(idMal))}&include=item&fields[anime]=slug`;
+      const res = await requestJson<KitsuMappingsResponse>(url, {
+        method: 'GET',
+        headers: { Accept: 'application/vnd.api+json' },
+        timeoutMs: 9000,
+      });
+      const id = res?.data?.[0]?.relationships?.item?.data?.id;
+      if (id) resolved = String(id);
+    } catch {
+      // Fall through to title lookup
+    }
+  }
+
+  if (!resolved && title.trim()) {
+    try {
+      const url = `https://kitsu.io/api/edge/anime?filter[text]=${encodeURIComponent(title.trim())}&page[limit]=3&fields[anime]=canonicalTitle,slug`;
+      const res = await requestJson<KitsuAnimeSearchResponse>(url, {
+        method: 'GET',
+        headers: { Accept: 'application/vnd.api+json' },
+        timeoutMs: 9000,
+      });
+      const targetNorm = normalizeTitleForMatch(title);
+      const candidates = res?.data ?? [];
+      const exact = candidates.find((c) => {
+        const cn = normalizeTitleForMatch(c.attributes?.canonicalTitle || '');
+        return cn && (cn === targetNorm || cn.includes(targetNorm) || targetNorm.includes(cn));
+      });
+      const picked = exact || candidates[0];
+      if (picked?.id) resolved = String(picked.id);
+    } catch {
+      // Omit gracefully
+    }
+  }
+
+  if (malKey) cache[malKey] = resolved || '';
+  if (titleKey !== 'title:') cache[titleKey] = resolved || '';
+  writeJsonStorage(KITSU_ID_CACHE_KEY, cache);
+  return resolved;
+}
+
+function mergeKitsuEps(existing: CachedKitsuEp[], incoming: CachedKitsuEp[]): CachedKitsuEp[] {
+  const byNum = new Map<number, CachedKitsuEp>();
+  for (const e of existing) byNum.set(e.n, e);
+  for (const e of incoming) byNum.set(e.n, e);
+  return Array.from(byNum.values()).sort((a, b) => a.n - b.n);
+}
+
+function parseKitsuPage(res: KitsuEpisodesResponse): {
+  eps: CachedKitsuEp[];
+  count: number;
+  minDate: string;
+  maxDate: string;
+} {
+  const count = Number(res?.meta?.count ?? 0) || 0;
+  const eps: CachedKitsuEp[] = [];
+  for (const item of res?.data ?? []) {
+    const attrs = item.attributes;
+    if (!attrs) continue;
+    const d = (attrs.airdate || '').slice(0, 10);
+    const n = Number(attrs.number ?? 0) || 0;
+    if (!d || n <= 0) continue;
+    const t = (
+      attrs.titles?.en_us ||
+      attrs.titles?.en ||
+      attrs.canonicalTitle ||
+      attrs.titles?.en_jp ||
+      ''
+    ).trim();
+    eps.push({ n, d, t });
+  }
+  const dates = eps.map((e) => e.d).sort();
+  return {
+    eps,
+    count,
+    minDate: dates[0] || '',
+    maxDate: dates[dates.length - 1] || '',
+  };
+}
+
+async function fetchKitsuEpisodePage(kitsuId: string, offset: number): Promise<KitsuEpisodesResponse> {
+  const url = `https://kitsu.io/api/edge/anime/${encodeURIComponent(kitsuId)}/episodes?page[limit]=${KITSU_PAGE_LIMIT}&page[offset]=${offset}&sort=number&fields[episodes]=number,airdate,canonicalTitle,titles`;
+  return requestJson<KitsuEpisodesResponse>(url, {
+    method: 'GET',
+    headers: { Accept: 'application/vnd.api+json' },
+    timeoutMs: 9000,
+  });
+}
+
+function saveKitsuEpsCacheEntry(kitsuId: string, entry: CachedKitsuAnimeEps): void {
+  const all = readJsonStorage<Record<string, CachedKitsuAnimeEps>>(KITSU_EPS_CACHE_KEY, {});
+  const keys = Object.keys(all);
+  if (keys.length > 120) {
+    keys
+      .sort((a, b) => (all[a]?.ts || 0) - (all[b]?.ts || 0))
+      .slice(0, 40)
+      .forEach((k) => delete all[k]);
+  }
+  all[kitsuId] = entry;
+  writeJsonStorage(KITSU_EPS_CACHE_KEY, all);
+}
+
+export async function findKitsuEpisodesForDate(
+  kitsuId: string,
+  targetYMD: string,
+  startYMD: string,
+  totalEpisodes: number,
+): Promise<CachedKitsuEp[]> {
+  const allCache = readJsonStorage<Record<string, CachedKitsuAnimeEps>>(KITSU_EPS_CACHE_KEY, {});
+  const hit = allCache[kitsuId];
+  const isFresh = hit && Date.now() - hit.ts < PAST_CACHE_TTL_MS;
+
+  let entry: CachedKitsuAnimeEps = isFresh
+    ? hit
+    : { ts: Date.now(), count: 0, eps: [], ranges: [] };
+
+  // Fast cache hit: whole series cached or date falls strictly inside a fetched range
+  if (
+    isFresh &&
+    (entry.complete || entry.ranges.some(([minD, maxD]) => minD < targetYMD && maxD > targetYMD))
+  ) {
+    return entry.eps.filter((e) => e.d === targetYMD);
+  }
+
+  // Estimate starting offset from weeks elapsed since start date
+  let offset = 0;
+  const targetDt = parseLocalYMD(targetYMD);
+  const startDt = parseLocalYMD(startYMD);
+  if (targetDt && startDt && targetDt >= startDt) {
+    const estWeeks = Math.floor((targetDt.getTime() - startDt.getTime()) / (7 * 86400 * 1000));
+    offset = Math.max(0, estWeeks - 8);
+  }
+  if (totalEpisodes > 0) {
+    offset = Math.min(offset, Math.max(0, totalEpisodes - KITSU_PAGE_LIMIT));
+  }
+
+  const visitedOffsets = new Set<number>();
+  let totalCount = entry.count;
+  let dirty = false;
+
+  const probe = async (off: number) => {
+    const safeOff = Math.max(0, totalCount > 0 ? Math.min(off, Math.max(0, totalCount - 1)) : off);
+    if (visitedOffsets.has(safeOff)) return null;
+    visitedOffsets.add(safeOff);
+    const raw = await fetchKitsuEpisodePage(kitsuId, safeOff);
+    const parsed = parseKitsuPage(raw);
+    if (parsed.count > 0) totalCount = parsed.count;
+    if (parsed.eps.length > 0) {
+      entry.eps = mergeKitsuEps(entry.eps, parsed.eps);
+      entry.count = totalCount;
+      if (parsed.minDate && parsed.maxDate) {
+        entry.ranges.push([parsed.minDate, parsed.maxDate]);
+      }
+      if (totalCount > 0 && totalCount <= KITSU_PAGE_LIMIT && safeOff === 0) {
+        entry.complete = true;
+      }
+      dirty = true;
+    }
+    return { safeOff, ...parsed };
+  };
+
+  try {
+    let cur = await probe(offset);
+    for (let step = 0; step < 5 && cur; step++) {
+      if (cur.eps.length === 0) break;
+
+      // Handle double-header broadcasts straddling a page boundary
+      if (cur.maxDate === targetYMD && totalCount > cur.safeOff + KITSU_PAGE_LIMIT) {
+        await probe(cur.safeOff + KITSU_PAGE_LIMIT);
+      }
+      if (cur.minDate === targetYMD && cur.safeOff > 0) {
+        await probe(Math.max(0, cur.safeOff - KITSU_PAGE_LIMIT));
+      }
+
+      if (cur.minDate <= targetYMD && cur.maxDate >= targetYMD) {
+        break;
+      }
+      if (cur.maxDate < targetYMD) {
+        if (totalCount > 0 && cur.safeOff + KITSU_PAGE_LIMIT >= totalCount) break;
+        const nextOff = cur.safeOff + KITSU_PAGE_LIMIT;
+        const prevMax = cur.maxDate;
+        cur = await probe(nextOff);
+        // Jump larger if very far away (e.g. recap breaks/hiatuses)
+        if (cur && cur.minDate > targetYMD && prevMax < targetYMD) break;
+      } else if (cur.minDate > targetYMD) {
+        if (cur.safeOff === 0) break;
+        const nextOff = Math.max(0, cur.safeOff - KITSU_PAGE_LIMIT);
+        const prevMin = cur.minDate;
+        cur = await probe(nextOff);
+        if (cur && cur.maxDate < targetYMD && prevMin > targetYMD) break;
+      }
+    }
+  } catch {
+    // Keep any partial episodes already collected
+  }
+
+  if (dirty) {
+    entry.ts = Date.now();
+    saveKitsuEpsCacheEntry(kitsuId, entry);
+  }
+
+  return entry.eps.filter((e) => e.d === targetYMD);
+}
+
+async function fetchPastCandidatesForDate(targetYMD: string): Promise<PastCandidate[]> {
+  const targetDt = parseLocalYMD(targetYMD);
+  if (!targetDt) return [];
+  const startLess = formatDateInt(
+    new Date(targetDt.getFullYear(), targetDt.getMonth(), targetDt.getDate() + 1),
+  );
+  const endGreater = formatDateInt(
+    new Date(targetDt.getFullYear(), targetDt.getMonth(), targetDt.getDate() - 1),
+  );
+
+  const byId = new Map<string, PastCandidate>();
+
+  const ingest = (nodes: AniListMediaNode[] = []) => {
+    for (const media of nodes) {
+      if (!media?.id) continue;
+      const startDateKey = fuzzyDateToKey(media.startDate);
+      if (!startDateKey || startDateKey > targetYMD) continue;
+      const endDateKey = fuzzyDateToKey(media.endDate);
+      if (endDateKey && endDateKey < targetYMD) continue;
+
+      const totalEps = media.episodes ?? 0;
+      // Single-episode movies/specials/OVAs are already emitted via startDate premieres
+      if (totalEps === 1) continue;
+
+      const id = String(media.id);
+      if (byId.has(id)) continue;
+
+      const title =
+        media.title?.english?.trim() ||
+        media.title?.romaji?.trim() ||
+        media.title?.native?.trim() ||
+        'Sin título';
+
+      byId.set(id, {
+        id,
+        idMal: media.idMal ?? null,
+        title,
+        type: mapAniListFormat(media.format),
+        episodes: totalEps,
+        startDateKey,
+        endDateKey,
+        imageUrl: media.coverImage?.large || media.coverImage?.medium || null,
+        country: media.countryOfOrigin || 'JP',
+        genres: Array.isArray(media.genres) ? media.genres : [],
+        rating:
+          typeof media.averageScore === 'number'
+            ? Math.round((media.averageScore / 10) * 100) / 100
+            : null,
+        synopsis: stripHtml(media.description),
+        popularity: media.popularity ?? 0,
+      });
+    }
+  };
+
+  try {
+    const activeRes = await requestJson<AniListPremieresResponse>('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: {
+        query: ANILIST_PAST_ACTIVE_QUERY,
+        variables: { page: 1, perPage: 45, startLess, endGreater },
+      },
+      timeoutMs: 12000,
+    });
+    if (!activeRes?.errors?.length) {
+      ingest(activeRes?.data?.Page?.media ?? []);
+    }
+  } catch (err) {
+    console.warn('[PastCalendar] AniList active candidates query failed:', err);
+  }
+
+  try {
+    const ongoingRes = await requestJson<AniListPremieresResponse>('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: {
+        query: ANILIST_PAST_ONGOING_QUERY,
+        variables: { perPage: 15, startLess },
+      },
+      timeoutMs: 12000,
+    });
+    if (!ongoingRes?.errors?.length) {
+      ingest(ongoingRes?.data?.Page?.media ?? []);
+    }
+  } catch (err) {
+    console.warn('[PastCalendar] AniList ongoing candidates query failed:', err);
+  }
+
+  return Array.from(byId.values())
+    .sort((a, b) => b.popularity - a.popularity)
+    .slice(0, MAX_PAST_CANDIDATES);
+}
+
+export function clearPastDayCache(date: Date): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(`${PAST_DAY_CACHE_PREFIX}${toLocalDateKey(date)}`);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export async function loadPastDayEpisodes(
+  targetDate: Date,
+  forceRefresh = false,
+): Promise<{ entries: CalendarEntry[]; fromCache: boolean; candidatesChecked: number }> {
+  const targetYMD = toLocalDateKey(targetDate);
+  const cacheKey = `${PAST_DAY_CACHE_PREFIX}${targetYMD}`;
+
+  if (forceRefresh) {
+    clearPastDayCache(targetDate);
+  } else {
+    const cached = readJsonStorage<{
+      ts: number;
+      entries: CalendarEntry[];
+      candidatesChecked: number;
+    } | null>(cacheKey, null);
+    if (cached && Array.isArray(cached.entries) && Date.now() - cached.ts < PAST_CACHE_TTL_MS) {
+      return {
+        entries: cached.entries,
+        fromCache: true,
+        candidatesChecked: cached.candidatesChecked ?? 0,
+      };
+    }
+  }
+
+  const candidates = await fetchPastCandidatesForDate(targetYMD);
+  const out: CalendarEntry[] = [];
+  const batchSize = 6;
+
+  for (let i = 0; i < candidates.length; i += batchSize) {
+    const batch = candidates.slice(i, i + batchSize);
+    await Promise.all(
+      batch.map(async (a) => {
+        const kitsuId = await resolveKitsuAnimeId(a.title, a.idMal);
+        if (!kitsuId) return;
+        const eps = await findKitsuEpisodesForDate(kitsuId, targetYMD, a.startDateKey, a.episodes);
+        for (const ep of eps) {
+          const isPremiere = ep.n === 1;
+          const isFinale = a.episodes > 0 && ep.n === a.episodes;
+          const kind: CalendarEntry['kind'] = isPremiere
+            ? 'premiere'
+            : isFinale
+              ? 'finale'
+              : 'episode';
+          const label = isPremiere
+            ? 'Estreno'
+            : isFinale
+              ? 'Final'
+              : `Episodio ${ep.n}`;
+          out.push({
+            key: `kitsu-${a.id}-${targetYMD}-${ep.n}`,
+            animeId: a.id,
+            title: a.title,
+            type: a.type,
+            kind,
+            label,
+            episodeTitle: ep.t || undefined,
+            airDateKey: targetYMD,
+            imageUrl: a.imageUrl,
+            country: a.country,
+            genres: a.genres,
+            rating: a.rating,
+            synopsis: a.synopsis,
+            totalEpisodes: a.episodes || null,
+            source: 'kitsu',
+            externalUrl: `https://anilist.co/anime/${a.id}`,
+          });
+        }
+      }),
+    );
+  }
+
+  out.sort((a, b) => a.title.localeCompare(b.title));
+
+  if (candidates.length > 0) {
+    writeJsonStorage(cacheKey, {
+      ts: Date.now(),
+      entries: out,
+      candidatesChecked: candidates.length,
+    });
+  }
+
+  return {
+    entries: out,
+    fromCache: false,
+    candidatesChecked: candidates.length,
+  };
+}
+

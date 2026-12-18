@@ -14,8 +14,10 @@ import {
 import { animeTypeBadgeClass, type AnnAnime } from '../services/ann-api';
 import {
   clearGlobalWeekCache,
+  clearPastDayCache,
   getWeekStart,
   loadGlobalWeekSchedule,
+  loadPastDayEpisodes,
   toLocalDateKey,
   type CalendarEntry,
   type CalendarSource,
@@ -86,6 +88,10 @@ export function AnimeCalendar() {
   });
   const [weekEntries, setWeekEntries] = useState<CalendarEntry[]>([]);
   const [loadedWeekKey, setLoadedWeekKey] = useState<string>('');
+  const [pastDayEntries, setPastDayEntries] = useState<CalendarEntry[]>([]);
+  const [pastLoadedKey, setPastLoadedKey] = useState<string>('');
+  const [pastInfo, setPastInfo] = useState<string>('');
+  const [loadingPast, setLoadingPast] = useState(false);
   const [source, setSource] = useState<CalendarSource>('anilist');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -103,6 +109,8 @@ export function AnimeCalendar() {
   const weekDays = useMemo(() => getWeekDays(selectedDate), [selectedDate]);
   const currentWeekKey = useMemo(() => toLocalDateKey(weekDays[0]), [weekDays]);
   const selectedKey = useMemo(() => toLocalDateKey(selectedDate), [selectedDate]);
+  const todayKey = useMemo(() => toLocalDateKey(new Date()), []);
+  const isPast = selectedKey < todayKey;
 
   const fetchWeek = useCallback(async (date: Date, forceRefresh = false) => {
     if (forceRefresh) {
@@ -132,10 +140,65 @@ export function AnimeCalendar() {
     }
   }, []);
 
+  const fetchPastDay = useCallback(async (date: Date, forceRefresh = false) => {
+    const key = toLocalDateKey(date);
+    if (forceRefresh) {
+      clearPastDayCache(date);
+    }
+    setLoadingPast(true);
+    setPastInfo('');
+    try {
+      const res = await loadPastDayEpisodes(date, forceRefresh);
+      setPastDayEntries(res.entries);
+      setPastLoadedKey(key);
+      setPastInfo(
+        `${res.entries.length} ep. exactos (${res.candidatesChecked} series activas${res.fromCache ? ' · caché' : ''})`,
+      );
+    } catch {
+      setPastDayEntries([]);
+      setPastLoadedKey(key);
+    } finally {
+      setLoadingPast(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (loadedWeekKey === currentWeekKey) return;
     void fetchWeek(selectedDate, false);
   }, [currentWeekKey, loadedWeekKey, selectedDate, fetchWeek]);
+
+  useEffect(() => {
+    if (!isPast) {
+      setLoadingPast(false);
+      setPastInfo('');
+      return;
+    }
+    if (pastLoadedKey === selectedKey) return;
+    let cancelled = false;
+    setLoadingPast(true);
+    setPastInfo('');
+    setPastDayEntries([]);
+    void loadPastDayEpisodes(selectedDate, false)
+      .then((res) => {
+        if (cancelled) return;
+        setPastDayEntries(res.entries);
+        setPastLoadedKey(selectedKey);
+        setPastInfo(
+          `${res.entries.length} ep. exactos (${res.candidatesChecked} series activas${res.fromCache ? ' · caché' : ''})`,
+        );
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setPastDayEntries([]);
+        setPastLoadedKey(selectedKey);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPast(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isPast, selectedKey, selectedDate, pastLoadedKey]);
 
   const countsByDay = useMemo(() => {
     const counts = new Map<string, number>();
@@ -148,12 +211,26 @@ export function AnimeCalendar() {
 
   const groupedDayEntries = useMemo(() => {
     const map: Partial<Record<TypeGroupKey, CalendarEntry[]>> = {};
-    const filtered = weekEntries
-      .filter(
-        (entry) =>
-          entry.airDateKey === selectedKey && matchesTypeFilter(entry.type, typeFilter),
-      )
-      .sort((a, b) => (a.airTime || '99:99').localeCompare(b.airTime || '99:99'));
+    const weekDayItems = weekEntries.filter((entry) => entry.airDateKey === selectedKey);
+
+    let combined: CalendarEntry[];
+    if (isPast && pastLoadedKey === selectedKey) {
+      const coveredAnimeIds = new Set(pastDayEntries.map((e) => e.animeId));
+      const extras = weekDayItems.filter((e) => !coveredAnimeIds.has(e.animeId));
+      combined = [...pastDayEntries, ...extras];
+    } else {
+      combined = weekDayItems;
+    }
+
+    const filtered = combined
+      .filter((entry) => matchesTypeFilter(entry.type, typeFilter))
+      .sort((a, b) => {
+        const tCmp = (a.airTime || '99:99').localeCompare(b.airTime || '99:99');
+        if (tCmp !== 0) return tCmp;
+        const titleCmp = a.title.localeCompare(b.title);
+        if (titleCmp !== 0) return titleCmp;
+        return a.key.localeCompare(b.key);
+      });
 
     for (const entry of filtered) {
       const key = normalizeGroupKey(entry.type);
@@ -161,11 +238,11 @@ export function AnimeCalendar() {
       map[key]!.push(entry);
     }
     return { map, total: filtered.length };
-  }, [weekEntries, selectedKey, typeFilter]);
+  }, [weekEntries, pastDayEntries, pastLoadedKey, isPast, selectedKey, typeFilter]);
 
   const weekStart = weekDays[0];
   const weekEnd = weekDays[6];
-  const sourceLabel = source === 'anilist' ? 'AniList' : 'ANN';
+  const sourceLabel = isPast ? 'AniList + Kitsu' : source === 'anilist' ? 'AniList' : 'ANN';
   const weekLabel = `Semana del ${weekStart.toLocaleDateString('es-ES', {
     day: 'numeric',
     month: 'short',
@@ -194,8 +271,11 @@ export function AnimeCalendar() {
       <AnimeModeHeader
         title="Calendar"
         subtitle={weekLabel}
-        onRefresh={() => void fetchWeek(selectedDate, true)}
-        refreshing={refreshing || loading}
+        onRefresh={() => {
+          void fetchWeek(selectedDate, true);
+          if (isPast) void fetchPastDay(selectedDate, true);
+        }}
+        refreshing={refreshing || loading || loadingPast}
       />
 
       <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-2">
@@ -314,8 +394,19 @@ export function AnimeCalendar() {
         </div>
       )}
 
-      {!loading && diagnostic && (
-        <p className="mb-3 text-[11px] text-[#8A93A6]">{diagnostic}</p>
+      {!loading && (
+        <p className="mb-3 text-[11px] text-[#8A93A6]">
+          {diagnostic ? `${diagnostic} · ` : ''}
+          {groupedDayEntries.total} {groupedDayEntries.total === 1 ? 'evento' : 'eventos'} este día
+          {isPast && pastInfo ? ` · ${pastInfo}` : ''}
+        </p>
+      )}
+
+      {isPast && loadingPast && (
+        <div className="mb-3 flex items-center gap-2 rounded-xl border border-[#8B5CF6]/30 bg-[#8B5CF6]/10 px-3 py-2 text-xs text-[#C4B5FD]">
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+          <span>Consultando fechas exactas de episodios históricos…</span>
+        </div>
       )}
 
       {loading ? (
@@ -323,7 +414,7 @@ export function AnimeCalendar() {
           <Loader2 className="h-6 w-6 animate-spin text-[#8B5CF6]" />
           <span>Cargando calendario global de la semana...</span>
         </div>
-      ) : groupedDayEntries.total === 0 ? (
+      ) : groupedDayEntries.total === 0 && !loadingPast ? (
         <div className="rounded-2xl border border-dashed border-white/10 bg-[#1A2233]/60 px-4 py-12 text-center">
           <CalendarDays className="mx-auto mb-2.5 h-8 w-8 text-[#8B5CF6]/70" />
           <p className="text-sm font-semibold text-white">Sin estrenos para este día</p>
@@ -331,7 +422,7 @@ export function AnimeCalendar() {
             Prueba otro día de la semana o cambia el filtro de tipo.
           </p>
         </div>
-      ) : (
+      ) : groupedDayEntries.total === 0 ? null : (
         <div className="space-y-6">
           {TYPE_ORDER.map((groupKey) => {
             const typeEntries = groupedDayEntries.map[groupKey];
@@ -409,6 +500,11 @@ export function AnimeCalendar() {
                             </span>
                           </div>
                           <p className="truncate text-sm font-bold text-white">{entry.title}</p>
+                          {entry.episodeTitle && (
+                            <p className="mt-0.5 truncate text-xs text-[#A78BFA]">
+                              {entry.episodeTitle}
+                            </p>
+                          )}
                           <div className="mt-1 flex flex-wrap items-center gap-x-2.5 text-[11px] text-[#8A93A6]">
                             {entry.airTime && <span>{entry.airTime}</span>}
                             {entry.rating != null && (
