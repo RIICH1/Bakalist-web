@@ -13,18 +13,28 @@ import { AnimeStreams } from './AnimeStreams';
 export function AnimeDetailModal({
   anime,
   onClose,
+  skipAnnFetch = false,
+  externalUrl,
 }: {
   anime: AnnAnime;
   onClose: () => void;
+  skipAnnFetch?: boolean;
+  externalUrl?: string;
 }) {
   const [details, setDetails] = useState<AnnAnimeDetails | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!skipAnnFetch);
   const [error, setError] = useState<string | null>(null);
   const [streams, setStreams] = useState<StreamProvider[]>([]);
   const region = getConfiguredRegion();
   const hasTmdbKey = Boolean(getTmdbKey());
 
   useEffect(() => {
+    if (skipAnnFetch) {
+      setDetails(null);
+      setLoading(false);
+      setError(null);
+      return;
+    }
     let active = true;
     setLoading(true);
     setError(null);
@@ -47,7 +57,7 @@ export function AnimeDetailModal({
     return () => {
       active = false;
     };
-  }, [anime.id]);
+  }, [anime.id, skipAnnFetch]);
 
   useEffect(() => {
     if (!hasTmdbKey) {
@@ -83,9 +93,12 @@ export function AnimeDetailModal({
   const releaseDate = details?.releaseDate || anime.vintage;
   const genres = details?.genres?.length ? details.genres : (anime.genres ?? []);
   const synopsis = details?.synopsis || anime.synopsis;
-  const annPageUrl = anime.id
-    ? `https://www.animenewsnetwork.com/encyclopedia/anime.php?id=${encodeURIComponent(anime.id)}`
-    : null;
+  const detailUrl =
+    externalUrl ||
+    (!skipAnnFetch && anime.id
+      ? `https://www.animenewsnetwork.com/encyclopedia/anime.php?id=${encodeURIComponent(anime.id)}`
+      : null);
+  const detailLinkLabel = externalUrl?.includes('anilist.co') ? 'Ver en AniList' : 'Ver en ANN';
 
   return (
     <div
@@ -151,14 +164,14 @@ export function AnimeDetailModal({
                   <span>{releaseDate}</span>
                 </div>
               )}
-              {annPageUrl && (
+              {detailUrl && (
                 <a
-                  href={annPageUrl}
+                  href={detailUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="mt-1 inline-flex w-fit items-center gap-1.5 rounded-lg bg-[#8B5CF6]/20 px-2.5 py-1.5 text-[11px] font-semibold text-[#C4B5FD] hover:bg-[#8B5CF6]/30"
                 >
-                  Ver en ANN
+                  {detailLinkLabel}
                   <ExternalLink className="h-3 w-3" />
                 </a>
               )}

@@ -1,0 +1,550 @@
+import { requestJson } from '../nativeHttp';
+import { getAnimeDetailsBatch, getUpcomingAnime } from './ann-api';
+
+export type CalendarSource = 'anilist' | 'ann';
+
+export interface SeasonAnime {
+  id: string;
+  title: string;
+  type: string;
+  premiered: string;
+  released: string;
+  episodes: number;
+  day: string;
+  imageUrl: string | null;
+  country?: string;
+  genres?: string[];
+  rating?: number | null;
+  synopsis?: string;
+}
+
+export interface CalendarEntry {
+  key: string;
+  animeId: string;
+  title: string;
+  type: string;
+  kind: 'premiere' | 'episode' | 'finale';
+  label: string;
+  airDateKey: string;
+  airTime?: string;
+  imageUrl: string | null;
+  country?: string;
+  genres?: string[];
+  rating?: number | null;
+  synopsis?: string;
+  totalEpisodes?: number | null;
+  source: CalendarSource;
+  externalUrl?: string;
+}
+
+export interface GlobalWeekSchedule {
+  weekKey: string;
+  entries: CalendarEntry[];
+  source: CalendarSource;
+  fromCache: boolean;
+  error?: string;
+}
+
+const WEEK_CACHE_PREFIX = 'bakalist-global-week-v1-';
+const SEASON_CACHE_PREFIX = 'bakalist-season-v1-';
+const CACHE_TTL_MS = 12 * 3600 * 1000;
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const DAY_INDEX: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+export function toLocalDateKey(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getWeekStart(date: Date): Date {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  d.setDate(d.getDate() - d.getDay());
+  return d;
+}
+
+export function seasonCode(date: Date): string {
+  const y = date.getFullYear();
+  const m = date.getMonth() + 1;
+  const start = m <= 3 ? '01' : m <= 6 ? '04' : m <= 9 ? '07' : '10';
+  return `${y}-${start}`;
+}
+
+function formatDateInt(date: Date): number {
+  return date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
+}
+
+function stripHtml(raw?: string | null): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .trim();
+  return cleaned || undefined;
+}
+
+function mapAniListFormat(format?: string | null): string {
+  switch ((format || '').toUpperCase()) {
+    case 'TV':
+      return 'TV';
+    case 'TV_SHORT':
+      return 'TV Short';
+    case 'MOVIE':
+      return 'Movie';
+    case 'SPECIAL':
+      return 'Special';
+    case 'OVA':
+      return 'OVA';
+    case 'ONA':
+      return 'ONA';
+    case 'MUSIC':
+      return 'Music';
+    default:
+      return 'TV';
+  }
+}
+
+interface AniListMediaNode {
+  id: number;
+  title?: {
+    romaji?: string | null;
+    english?: string | null;
+    native?: string | null;
+  } | null;
+  format?: string | null;
+  episodes?: number | null;
+  countryOfOrigin?: string | null;
+  startDate?: { year?: number | null; month?: number | null; day?: number | null } | null;
+  coverImage?: { large?: string | null; medium?: string | null } | null;
+  genres?: string[] | null;
+  averageScore?: number | null;
+  description?: string | null;
+}
+
+interface AniListWeekResponse {
+  data?: {
+    Page?: {
+      pageInfo?: { hasNextPage?: boolean };
+      airingSchedules?: Array<{
+        airingAt: number;
+        episode: number;
+        media?: AniListMediaNode | null;
+      }>;
+    };
+    premieres?: {
+      media?: AniListMediaNode[];
+    };
+  };
+}
+
+const ANILIST_WEEK_QUERY = `
+query ($page: Int!, $start: Int!, $end: Int!, $startInt: FuzzyDateInt!, $endInt: FuzzyDateInt!) {
+  Page(page: $page, perPage: 50) {
+    pageInfo {
+      hasNextPage
+    }
+    airingSchedules(airingAt_greater: $start, airingAt_lesser: $end, sort: TIME) {
+      airingAt
+      episode
+      media {
+        id
+        title { romaji english native }
+        format
+        episodes
+        countryOfOrigin
+        startDate { year month day }
+        coverImage { large medium }
+        genres
+        averageScore
+        description(asHtml: false)
+      }
+    }
+  }
+  premieres: Page(page: 1, perPage: 30) {
+    media(type: ANIME, format_in: [MOVIE, OVA, SPECIAL], startDate_greater: $startInt, startDate_lesser: $endInt, sort: POPULARITY_DESC) {
+      id
+      title { romaji english native }
+      format
+      episodes
+      countryOfOrigin
+      startDate { year month day }
+      coverImage { large medium }
+      genres
+      averageScore
+      description(asHtml: false)
+    }
+  }
+}
+`;
+
+async function fetchAniListWeek(weekStart: Date): Promise<CalendarEntry[]> {
+  const startDate = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate(), 0, 0, 0);
+  const endDate = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + 7, 0, 0, 0);
+  const startSec = Math.floor(startDate.getTime() / 1000);
+  const endSec = Math.floor(endDate.getTime() / 1000) - 1;
+  // FuzzyDateInt bounds for startDate_greater / startDate_lesser are exclusive in AniList
+  const prevDay = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() - 1);
+  const startInt = formatDateInt(prevDay);
+  const endInt = formatDateInt(endDate);
+
+  const entries: CalendarEntry[] = [];
+  const seen = new Set<string>();
+  const maxPages = 4;
+
+  for (let page = 1; page <= maxPages; page++) {
+    const res = await requestJson<AniListWeekResponse>('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: {
+        query: ANILIST_WEEK_QUERY,
+        variables: { page, start: startSec, end: endSec, startInt, endInt },
+      },
+      timeoutMs: 12000,
+    });
+
+    const schedules = res?.data?.Page?.airingSchedules ?? [];
+    for (const s of schedules) {
+      const media = s.media;
+      if (!media?.id) continue;
+      const dt = new Date(s.airingAt * 1000);
+      const airDateKey = toLocalDateKey(dt);
+      const dedupeKey = `${media.id}-${airDateKey}-${s.episode}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      const type = mapAniListFormat(media.format);
+      const isOneOff = /movie|special|ova/i.test(type);
+      const totalEps = media.episodes ?? null;
+      const isFinale = !isOneOff && totalEps !== null && totalEps > 0 && s.episode === totalEps;
+      const isPremiere = s.episode <= 1 || isOneOff;
+      const kind: CalendarEntry['kind'] = isPremiere ? 'premiere' : isFinale ? 'finale' : 'episode';
+      const label =
+        kind === 'premiere'
+          ? 'Estreno'
+          : kind === 'finale'
+            ? 'Final'
+            : `Episodio ${s.episode}`;
+      const title =
+        media.title?.english?.trim() ||
+        media.title?.romaji?.trim() ||
+        media.title?.native?.trim() ||
+        'Sin título';
+
+      entries.push({
+        key: `anilist-${dedupeKey}`,
+        animeId: String(media.id),
+        title,
+        type,
+        kind,
+        label,
+        airDateKey,
+        airTime: dt.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }),
+        imageUrl: media.coverImage?.large || media.coverImage?.medium || null,
+        country: media.countryOfOrigin || 'JP',
+        genres: Array.isArray(media.genres) ? media.genres : [],
+        rating:
+          typeof media.averageScore === 'number'
+            ? Math.round((media.averageScore / 10) * 100) / 100
+            : null,
+        synopsis: stripHtml(media.description),
+        totalEpisodes: totalEps,
+        source: 'anilist',
+        externalUrl: `https://anilist.co/anime/${media.id}`,
+      });
+    }
+
+    if (page === 1) {
+      const premieres = res?.data?.premieres?.media ?? [];
+      for (const media of premieres) {
+        if (!media?.id || !media.startDate?.year || !media.startDate?.month || !media.startDate?.day) {
+          continue;
+        }
+        const y = media.startDate.year;
+        const m = String(media.startDate.month).padStart(2, '0');
+        const d = String(media.startDate.day).padStart(2, '0');
+        const airDateKey = `${y}-${m}-${d}`;
+        const hasSameMediaDay = entries.some(
+          (e) => e.animeId === String(media.id) && e.airDateKey === airDateKey,
+        );
+        if (hasSameMediaDay) continue;
+
+        const type = mapAniListFormat(media.format);
+        const title =
+          media.title?.english?.trim() ||
+          media.title?.romaji?.trim() ||
+          media.title?.native?.trim() ||
+          'Sin título';
+
+        entries.push({
+          key: `anilist-prem-${media.id}-${airDateKey}`,
+          animeId: String(media.id),
+          title,
+          type,
+          kind: 'premiere',
+          label: 'Estreno',
+          airDateKey,
+          imageUrl: media.coverImage?.large || media.coverImage?.medium || null,
+          country: media.countryOfOrigin || 'JP',
+          genres: Array.isArray(media.genres) ? media.genres : [],
+          rating:
+            typeof media.averageScore === 'number'
+              ? Math.round((media.averageScore / 10) * 100) / 100
+              : null,
+          synopsis: stripHtml(media.description),
+          totalEpisodes: media.episodes ?? null,
+          source: 'anilist',
+          externalUrl: `https://anilist.co/anime/${media.id}`,
+        });
+      }
+    }
+
+    if (!res?.data?.Page?.pageInfo?.hasNextPage) break;
+  }
+
+  return entries;
+}
+
+function parseVintageDates(raw?: string): { premiered: string; released: string; day: string } {
+  if (!raw) return { premiered: '', released: '', day: '' };
+  const matches = raw.match(/\d{4}-\d{2}-\d{2}/g);
+  if (!matches || matches.length === 0) return { premiered: '', released: '', day: '' };
+  const premiered = matches[0];
+  const released = matches.length > 1 ? matches[1] : '';
+  const [y, m, d] = premiered.split('-').map(Number);
+  const startDt = new Date(y, m - 1, d);
+  const day = Number.isNaN(startDt.getTime()) ? '' : DAY_NAMES[startDt.getDay()];
+  return { premiered, released, day };
+}
+
+export async function loadSeason(date: Date, forceRefresh = false): Promise<SeasonAnime[]> {
+  const code = seasonCode(date);
+  const cacheKey = `${SEASON_CACHE_PREFIX}${code}`;
+
+  if (!forceRefresh) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(cacheKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { data: SeasonAnime[]; ts: number };
+          if (Array.isArray(parsed?.data) && Date.now() - parsed.ts < CACHE_TTL_MS) {
+            return parsed.data;
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed cache
+    }
+  }
+
+  // ANN Encyclopedia API does not provide a ?season= endpoint; use real reports.xml + batched details
+  const report = await getUpcomingAnime(forceRefresh);
+  const ids = report.items.slice(0, 40).map((item) => item.id);
+  const detailsMap = ids.length > 0 ? await getAnimeDetailsBatch(ids, 10) : {};
+
+  const list: SeasonAnime[] = report.items.slice(0, 40).map((item) => {
+    const det = detailsMap[item.id];
+    const vintage = det?.releaseDate || det?.vintage || item.vintage;
+    const { premiered, released, day } = parseVintageDates(vintage);
+    return {
+      id: item.id,
+      title: det?.title || item.title,
+      type: det?.type || item.type || 'TV',
+      premiered,
+      released,
+      episodes: det?.episodes ?? 0,
+      day,
+      imageUrl: det?.posterUrl ?? det?.coverUrl ?? item.coverUrl ?? null,
+      country: det?.country || item.country || 'JP',
+      genres: det?.genres,
+      rating: det?.rating ?? item.rating ?? null,
+      synopsis: det?.synopsis,
+    };
+  });
+
+  try {
+    if (typeof localStorage !== 'undefined' && list.length > 0) {
+      localStorage.setItem(cacheKey, JSON.stringify({ data: list, ts: Date.now() }));
+    }
+  } catch {
+    // Ignore quota errors
+  }
+  return list;
+}
+
+export function getReleasesForDate(season: SeasonAnime[], targetDate: Date): CalendarEntry[] {
+  const target = toLocalDateKey(targetDate);
+  const targetMid = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate());
+  const targetDow = targetMid.getDay();
+  const out: CalendarEntry[] = [];
+
+  for (const a of season) {
+    if (!a.premiered) continue;
+    const isOneOff = /movie|special|ova|oav|ona/i.test(a.type);
+
+    if (a.premiered === target) {
+      out.push({
+        key: `ann-prem-${a.id}-${target}`,
+        animeId: a.id,
+        title: a.title,
+        type: a.type,
+        kind: 'premiere',
+        label: 'Estreno',
+        airDateKey: target,
+        imageUrl: a.imageUrl,
+        country: a.country,
+        genres: a.genres,
+        rating: a.rating,
+        synopsis: a.synopsis,
+        totalEpisodes: a.episodes || null,
+        source: 'ann',
+        externalUrl: `https://www.animenewsnetwork.com/encyclopedia/anime.php?id=${encodeURIComponent(a.id)}`,
+      });
+      continue;
+    }
+
+    if (isOneOff) continue;
+
+    if (a.day) {
+      const dow = DAY_INDEX[a.day];
+      const [sy, sm, sd] = a.premiered.split('-').map(Number);
+      const start = new Date(sy, sm - 1, sd);
+      let end: Date | null = null;
+      if (a.released) {
+        const [ey, em, ed] = a.released.split('-').map(Number);
+        end = new Date(ey, em - 1, ed);
+      }
+
+      if (dow === targetDow && start <= targetMid && (!end || end >= targetMid)) {
+        const diffDays = Math.floor((targetMid.getTime() - start.getTime()) / 86400000);
+        const epNum = Math.floor(diffDays / 7) + 1;
+        if (epNum >= 1 && (a.episodes === 0 || epNum <= a.episodes)) {
+          const isFinale = a.episodes > 0 && epNum === a.episodes;
+          out.push({
+            key: `ann-ep-${a.id}-${target}-${epNum}`,
+            animeId: a.id,
+            title: a.title,
+            type: a.type,
+            kind: isFinale ? 'finale' : 'episode',
+            label: isFinale ? 'Final' : `Episodio ${epNum}`,
+            airDateKey: target,
+            imageUrl: a.imageUrl,
+            country: a.country,
+            genres: a.genres,
+            rating: a.rating,
+            synopsis: a.synopsis,
+            totalEpisodes: a.episodes || null,
+            source: 'ann',
+            externalUrl: `https://www.animenewsnetwork.com/encyclopedia/anime.php?id=${encodeURIComponent(a.id)}`,
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export function clearGlobalWeekCache(date: Date): void {
+  const weekStart = getWeekStart(date);
+  const weekKey = toLocalDateKey(weekStart);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(`${WEEK_CACHE_PREFIX}${weekKey}`);
+      localStorage.removeItem(`${SEASON_CACHE_PREFIX}${seasonCode(date)}`);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export async function loadGlobalWeekSchedule(
+  anchorDate: Date,
+  forceRefresh = false,
+): Promise<GlobalWeekSchedule> {
+  const weekStart = getWeekStart(anchorDate);
+  const weekKey = toLocalDateKey(weekStart);
+  const cacheKey = `${WEEK_CACHE_PREFIX}${weekKey}`;
+
+  if (forceRefresh) {
+    clearGlobalWeekCache(anchorDate);
+  } else {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(cacheKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as {
+            ts: number;
+            entries: CalendarEntry[];
+            source: CalendarSource;
+          };
+          if (Array.isArray(parsed?.entries) && Date.now() - parsed.ts < CACHE_TTL_MS) {
+            return {
+              weekKey,
+              entries: parsed.entries,
+              source: parsed.source || 'anilist',
+              fromCache: true,
+            };
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed cache
+    }
+  }
+
+  try {
+    const entries = await fetchAniListWeek(weekStart);
+    if (entries.length > 0) {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(
+            cacheKey,
+            JSON.stringify({ ts: Date.now(), entries, source: 'anilist' as const }),
+          );
+        }
+      } catch {
+        // Ignore quota errors
+      }
+      return { weekKey, entries, source: 'anilist', fromCache: false };
+    }
+  } catch {
+    // Fall back to real ANN endpoints below
+  }
+
+  try {
+    const season = await loadSeason(anchorDate, forceRefresh);
+    const entries: CalendarEntry[] = [];
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + i);
+      entries.push(...getReleasesForDate(season, d));
+    }
+    return { weekKey, entries, source: 'ann', fromCache: false };
+  } catch (err) {
+    return {
+      weekKey,
+      entries: [],
+      source: 'ann',
+      fromCache: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'No se pudo cargar el calendario global en este momento.',
+    };
+  }
+}

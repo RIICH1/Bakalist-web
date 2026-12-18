@@ -1,54 +1,47 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CalendarDays, ChevronLeft, ChevronRight, Loader2, Tv } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, Loader2, Star, Tv } from 'lucide-react';
+import { animeTypeBadgeClass, type AnnAnime } from '../services/ann-api';
 import {
-  animeTypeBadgeClass,
-  getAnimeDetailsBatch,
-  getAnimeEpisodes,
-  normalizeAnimeType,
-  type AnnAnime,
-  type AnnEpisode,
-} from '../services/ann-api';
-import { animeStore, type TrackedAnime } from '../services/anime-store';
+  clearGlobalWeekCache,
+  getWeekStart,
+  loadGlobalWeekSchedule,
+  toLocalDateKey,
+  type CalendarEntry,
+  type CalendarSource,
+} from '../services/ann-calendar';
 import { AnimeDetailModal } from './AnimeDetailModal';
 import { AnimeModeHeader } from './AnimeModeHeader';
 
 type TypeFilter = 'all' | 'TV' | 'OAV' | 'Movie';
 
-interface CalendarEntry {
-  key: string;
-  anime: TrackedAnime;
-  animeType: string;
-  episodeTitle: string;
-  airdate: string;
-  posterUrl: string | null;
-}
-
-function toLocalDateKey(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
 function parseLocalDateKey(value: string): Date | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
   if (!match) return null;
-  const y = Number(match[1]);
-  const m = Number(match[2]);
-  const d = Number(match[3]);
-  const parsed = new Date(y, m - 1, d);
+  const parsed = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
   if (Number.isNaN(parsed.getTime())) return null;
   return parsed;
 }
 
 function getWeekDays(anchor: Date): Date[] {
-  const start = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate());
-  start.setDate(start.getDate() - start.getDay());
+  const start = getWeekStart(anchor);
   return Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate());
-    d.setDate(start.getDate() + i);
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
     return d;
   });
+}
+
+function matchesTypeFilter(rawType: string, filter: TypeFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'TV') return /^tv/i.test(rawType);
+  if (filter === 'OAV') return /oav|ova|special/i.test(rawType);
+  if (filter === 'Movie') return /movie|film/i.test(rawType);
+  return true;
+}
+
+function eventBadgeClass(kind: CalendarEntry['kind']): string {
+  if (kind === 'premiere') return 'bg-[#00D68F]/20 text-[#34D399]';
+  if (kind === 'finale') return 'bg-[#EF4444]/20 text-[#FCA5A5]';
+  return 'bg-[#2D5BFF]/20 text-[#6EA8FF]';
 }
 
 export function AnimeCalendar() {
@@ -56,50 +49,46 @@ export function AnimeCalendar() {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), now.getDate());
   });
-  const [trackedData, setTrackedData] = useState<
-    Array<{ anime: TrackedAnime; episodes: AnnEpisode[] }>
-  >([]);
+  const [weekEntries, setWeekEntries] = useState<CalendarEntry[]>([]);
+  const [loadedWeekKey, setLoadedWeekKey] = useState<string>('');
+  const [source, setSource] = useState<CalendarSource>('anilist');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
-  const [selectedAnime, setSelectedAnime] = useState<AnnAnime | null>(null);
+  const [selectedModal, setSelectedModal] = useState<{
+    anime: AnnAnime;
+    skipAnnFetch: boolean;
+    externalUrl?: string;
+  } | null>(null);
   const [failedImages, setFailedImages] = useState<Set<string>>(() => new Set());
 
-  const loadEpisodes = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    try {
-      const tracked = animeStore.getAll();
-      const missingPosterIds = tracked.filter((a) => !a.posterUrl).map((a) => a.id);
-      const detailsMap =
-        missingPosterIds.length > 0 ? await getAnimeDetailsBatch(missingPosterIds) : {};
+  const weekDays = useMemo(() => getWeekDays(selectedDate), [selectedDate]);
+  const currentWeekKey = useMemo(() => toLocalDateKey(weekDays[0]), [weekDays]);
+  const selectedKey = useMemo(() => toLocalDateKey(selectedDate), [selectedDate]);
 
-      const rows = await Promise.all(
-        tracked.map(async (anime) => {
-          const enrichedPoster = anime.posterUrl || detailsMap[anime.id]?.posterUrl || null;
-          if (!anime.posterUrl && enrichedPoster) {
-            animeStore.updatePoster(anime.id, enrichedPoster);
-          }
-          const enrichedType = anime.type || detailsMap[anime.id]?.type;
-          if (!anime.type && enrichedType) {
-            animeStore.updateType(anime.id, enrichedType);
-          }
-          try {
-            const episodes = await getAnimeEpisodes(anime.id);
-            return {
-              anime: { ...anime, posterUrl: enrichedPoster, type: enrichedType },
-              episodes,
-            };
-          } catch {
-            return {
-              anime: { ...anime, posterUrl: enrichedPoster, type: enrichedType },
-              episodes: [],
-            };
-          }
-        }),
+  const fetchWeek = useCallback(async (date: Date, forceRefresh = false) => {
+    if (forceRefresh) {
+      setRefreshing(true);
+      clearGlobalWeekCache(date);
+    } else {
+      setLoading(true);
+    }
+    setError(null);
+    try {
+      const res = await loadGlobalWeekSchedule(date, forceRefresh);
+      setWeekEntries(res.entries);
+      setLoadedWeekKey(res.weekKey);
+      setSource(res.source);
+      if (res.error) setError(res.error);
+    } catch (err) {
+      setWeekEntries([]);
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo cargar el calendario global de anime.',
       );
-      setTrackedData(rows);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -107,49 +96,31 @@ export function AnimeCalendar() {
   }, []);
 
   useEffect(() => {
-    void loadEpisodes(false);
-    return animeStore.subscribe(() => {
-      void loadEpisodes(true);
-    });
-  }, [loadEpisodes]);
-
-  const weekDays = useMemo(() => getWeekDays(selectedDate), [selectedDate]);
-  const selectedKey = useMemo(() => toLocalDateKey(selectedDate), [selectedDate]);
+    if (loadedWeekKey === currentWeekKey) return;
+    void fetchWeek(selectedDate, false);
+  }, [currentWeekKey, loadedWeekKey, selectedDate, fetchWeek]);
 
   const countsByDay = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const row of trackedData) {
-      if (typeFilter !== 'all' && normalizeAnimeType(row.anime.type) !== typeFilter) continue;
-      for (const ep of row.episodes) {
-        if (!ep.airdate) continue;
-        const dayKey = ep.airdate.slice(0, 10);
-        counts.set(dayKey, (counts.get(dayKey) ?? 0) + 1);
-      }
+    for (const entry of weekEntries) {
+      if (!matchesTypeFilter(entry.type, typeFilter)) continue;
+      counts.set(entry.airDateKey, (counts.get(entry.airDateKey) ?? 0) + 1);
     }
     return counts;
-  }, [trackedData, typeFilter]);
+  }, [weekEntries, typeFilter]);
 
-  const entries = useMemo<CalendarEntry[]>(() => {
-    const out: CalendarEntry[] = [];
-    for (const row of trackedData) {
-      if (typeFilter !== 'all' && normalizeAnimeType(row.anime.type) !== typeFilter) continue;
-      for (const ep of row.episodes) {
-        if (!ep.airdate || ep.airdate.slice(0, 10) !== selectedKey) continue;
-        out.push({
-          key: `${row.anime.id}-${ep.season}-${ep.number}-${ep.airdate}`,
-          anime: row.anime,
-          animeType: normalizeAnimeType(row.anime.type),
-          episodeTitle: `${ep.season}x${String(ep.number).padStart(2, '0')} ${ep.title}`.trim(),
-          airdate: ep.airdate,
-          posterUrl: row.anime.posterUrl,
-        });
-      }
-    }
-    return out;
-  }, [trackedData, typeFilter, selectedKey]);
+  const dayEntries = useMemo(() => {
+    return weekEntries
+      .filter(
+        (entry) =>
+          entry.airDateKey === selectedKey && matchesTypeFilter(entry.type, typeFilter),
+      )
+      .sort((a, b) => (a.airTime || '99:99').localeCompare(b.airTime || '99:99'));
+  }, [weekEntries, selectedKey, typeFilter]);
 
   const weekStart = weekDays[0];
   const weekEnd = weekDays[6];
+  const sourceLabel = source === 'anilist' ? 'AniList' : 'ANN';
   const weekLabel = `Semana del ${weekStart.toLocaleDateString('es-ES', {
     day: 'numeric',
     month: 'short',
@@ -157,7 +128,7 @@ export function AnimeCalendar() {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
-  })}`;
+  })} · Global (${sourceLabel})`;
 
   function shiftDays(delta: number) {
     setSelectedDate((prev) => {
@@ -178,8 +149,8 @@ export function AnimeCalendar() {
       <AnimeModeHeader
         title="Calendar"
         subtitle={weekLabel}
-        onRefresh={() => void loadEpisodes(true)}
-        refreshing={refreshing}
+        onRefresh={() => void fetchWeek(selectedDate, true)}
+        refreshing={refreshing || loading}
       />
 
       <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-2">
@@ -292,52 +263,61 @@ export function AnimeCalendar() {
         ))}
       </div>
 
+      {error && (
+        <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+          {error}
+        </div>
+      )}
+
       {loading ? (
         <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-white/[0.06] bg-[#1A2233]/60 py-14 text-xs text-[#A3AFC4]">
           <Loader2 className="h-6 w-6 animate-spin text-[#8B5CF6]" />
-          <span>Cargando calendario de estrenos...</span>
+          <span>Cargando calendario global de la semana...</span>
         </div>
-      ) : entries.length === 0 ? (
+      ) : dayEntries.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-white/10 bg-[#1A2233]/60 px-4 py-12 text-center">
           <CalendarDays className="mx-auto mb-2.5 h-8 w-8 text-[#8B5CF6]/70" />
           <p className="text-sm font-semibold text-white">Sin estrenos para este día</p>
           <p className="mt-1 text-xs text-[#8A93A6]">
-            {trackedData.length === 0
-              ? 'Añade series desde Discover para ver sus fechas de emisión aquí.'
-              : `No hay episodios programados para el ${selectedDate.toLocaleDateString('es-ES', {
-                  weekday: 'long',
-                  day: 'numeric',
-                  month: 'long',
-                })}.`}
+            Prueba otro día de la semana o cambia el filtro de tipo.
           </p>
         </div>
       ) : (
         <div className="space-y-2.5">
-          {entries.map((entry) => {
-            const imgFailed = failedImages.has(entry.anime.id);
+          {dayEntries.map((entry) => {
+            const imgFailed = failedImages.has(entry.key);
             return (
               <button
                 key={entry.key}
                 type="button"
                 onClick={() =>
-                  setSelectedAnime({
-                    id: entry.anime.id,
-                    title: entry.anime.title,
-                    type: entry.anime.type || 'TV',
-                    precision: '',
-                    country: entry.anime.country,
-                    coverUrl: entry.posterUrl,
+                  setSelectedModal({
+                    anime: {
+                      id: entry.animeId,
+                      title: entry.title,
+                      type: entry.type,
+                      precision: '',
+                      country: entry.country || 'JP',
+                      vintage: entry.airDateKey,
+                      coverUrl: entry.imageUrl,
+                      rating: entry.rating ?? null,
+                      genres: entry.genres,
+                      synopsis: entry.synopsis,
+                      episodes: entry.totalEpisodes ?? null,
+                    },
+                    skipAnnFetch: entry.source !== 'ann',
+                    externalUrl: entry.externalUrl,
                   })
                 }
                 className="flex w-full items-center gap-3 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-3 text-left transition hover:border-[#8B5CF6]/40"
               >
-                {entry.posterUrl && !imgFailed ? (
+                {entry.imageUrl && !imgFailed ? (
                   <img
-                    src={entry.posterUrl}
-                    alt={entry.anime.title}
+                    src={entry.imageUrl}
+                    alt={entry.title}
                     referrerPolicy="no-referrer"
                     onError={() =>
-                      setFailedImages((prev) => new Set(prev).add(entry.anime.id))
+                      setFailedImages((prev) => new Set(prev).add(entry.key))
                     }
                     className="h-24 w-16 shrink-0 rounded-lg bg-[#0B0F1A] object-cover"
                   />
@@ -348,18 +328,32 @@ export function AnimeCalendar() {
                 )}
 
                 <div className="min-w-0 flex-1">
-                  <div className="mb-1 flex items-center gap-2">
+                  <div className="mb-1 flex flex-wrap items-center gap-1.5">
                     <span
                       className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${animeTypeBadgeClass(
-                        entry.animeType,
+                        entry.type,
                       )}`}
                     >
-                      {entry.animeType}
+                      {entry.type}
                     </span>
-                    <span className="text-[11px] text-[#8A93A6]">{entry.airdate}</span>
+                    <span
+                      className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${eventBadgeClass(
+                        entry.kind,
+                      )}`}
+                    >
+                      {entry.label}
+                    </span>
                   </div>
-                  <p className="truncate text-sm font-bold text-white">{entry.anime.title}</p>
-                  <p className="mt-0.5 truncate text-xs text-[#A78BFA]">{entry.episodeTitle}</p>
+                  <p className="truncate text-sm font-bold text-white">{entry.title}</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2.5 text-[11px] text-[#8A93A6]">
+                    {entry.airTime && <span>{entry.airTime}</span>}
+                    {entry.rating != null && (
+                      <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
+                        <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+                        {entry.rating.toFixed(1)}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </button>
             );
@@ -367,8 +361,13 @@ export function AnimeCalendar() {
         </div>
       )}
 
-      {selectedAnime && (
-        <AnimeDetailModal anime={selectedAnime} onClose={() => setSelectedAnime(null)} />
+      {selectedModal && (
+        <AnimeDetailModal
+          anime={selectedModal.anime}
+          skipAnnFetch={selectedModal.skipAnnFetch}
+          externalUrl={selectedModal.externalUrl}
+          onClose={() => setSelectedModal(null)}
+        />
       )}
     </div>
   );
