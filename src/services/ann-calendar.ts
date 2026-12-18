@@ -1,5 +1,6 @@
 import { requestJson } from '../nativeHttp';
 import { getAnimeDetailsBatch, getUpcomingAnime } from './ann-api';
+import { findMalEpisodesForDate } from './mal-episodes';
 
 export type CalendarSource = 'anilist' | 'ann' | 'kitsu';
 
@@ -811,7 +812,7 @@ export async function loadGlobalWeekSchedule(
 
 const KITSU_ID_CACHE_KEY = 'bakalist-kitsu-id-v1';
 const KITSU_EPS_CACHE_KEY = 'bakalist-kitsu-eps-v1';
-const PAST_DAY_CACHE_PREFIX = 'bakalist-past-day-v1-';
+const PAST_DAY_CACHE_PREFIX = 'bakalist-past-day-v2-';
 const PAST_CACHE_TTL_MS = 7 * 86400 * 1000;
 const MAX_PAST_CANDIDATES = 40;
 const KITSU_PAGE_LIMIT = 20;
@@ -1263,10 +1264,41 @@ export async function loadPastDayEpisodes(
     const batch = candidates.slice(i, i + batchSize);
     await Promise.all(
       batch.map(async (a) => {
+        let matched: Array<{ n: number; t: string; source: 'kitsu' | 'jikan' }> = [];
+        let shouldTryMal = false;
+
         const kitsuId = await resolveKitsuAnimeId(a.title, a.idMal);
-        if (!kitsuId) return;
-        const eps = await findKitsuEpisodesForDate(kitsuId, targetYMD, a.startDateKey, a.episodes);
-        for (const ep of eps) {
+        if (kitsuId) {
+          const eps = await findKitsuEpisodesForDate(kitsuId, targetYMD, a.startDateKey, a.episodes);
+          if (eps.length > 0) {
+            matched = eps.map((ep) => ({ n: ep.n, t: ep.t, source: 'kitsu' as const }));
+          } else {
+            // Only query Jikan when Kitsu lacks air dates for this anime (e.g. Hamtaro)
+            const allCache = readJsonStorage<Record<string, CachedKitsuAnimeEps>>(
+              KITSU_EPS_CACHE_KEY,
+              {},
+            );
+            const cached = allCache[kitsuId];
+            if (!cached || cached.eps.length === 0) {
+              shouldTryMal = true;
+            }
+          }
+        } else {
+          shouldTryMal = true;
+        }
+
+        if (matched.length === 0 && shouldTryMal && a.idMal) {
+          const malEps = await findMalEpisodesForDate(a.idMal, targetYMD, a.startDateKey);
+          if (malEps.length > 0) {
+            matched = malEps.map((ep) => ({
+              n: ep.number,
+              t: ep.title,
+              source: 'jikan' as const,
+            }));
+          }
+        }
+
+        for (const ep of matched) {
           const isPremiere = ep.n === 1;
           const isFinale = a.episodes > 0 && ep.n === a.episodes;
           const kind: CalendarEntry['kind'] = isPremiere
@@ -1280,7 +1312,7 @@ export async function loadPastDayEpisodes(
               ? 'Final'
               : `Episodio ${ep.n}`;
           out.push({
-            key: `kitsu-${a.id}-${targetYMD}-${ep.n}`,
+            key: `${ep.source}-${a.id}-${targetYMD}-${ep.n}`,
             animeId: a.id,
             title: a.title,
             type: a.type,

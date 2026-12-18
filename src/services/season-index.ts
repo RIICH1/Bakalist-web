@@ -4,6 +4,7 @@ import { idbClear, idbGet, idbGetAllKeys, idbSet } from './idb';
 export const INDEX_MIN_YEAR = 1917;
 export const SEASON_KEY_PREFIX = 'season:';
 export const DOTS_INDEX_KEY = 'meta:dots-by-month-v1';
+export const YEAR_COUNTS_KEY = 'meta:counts-by-year-v1';
 export const INDEX_META_KEY = 'meta:status-v1';
 const SEASON_MONTHS = ['01', '04', '07', '10'] as const;
 
@@ -181,6 +182,40 @@ export async function getCachedSeasonMeta(code: string): Promise<SeasonMetaItem[
   return Array.isArray(cached) ? cached : null;
 }
 
+export async function getYearAnimeCounts(): Promise<Record<number, number>> {
+  const cached = await idbGet<Record<string, number>>(YEAR_COUNTS_KEY);
+  if (cached && typeof cached === 'object' && Object.keys(cached).length > 0) {
+    const out: Record<number, number> = {};
+    for (const [k, v] of Object.entries(cached)) {
+      const y = Number(k);
+      if (Number.isFinite(y) && typeof v === 'number' && v > 0) out[y] = v;
+    }
+    return out;
+  }
+
+  // Fallback: compute once from any already-indexed season records in IndexedDB
+  const keys = (await idbGetAllKeys()).filter((k) => k.startsWith(SEASON_KEY_PREFIX));
+  if (keys.length === 0) return {};
+  const counts: Record<number, number> = {};
+  for (const key of keys) {
+    const code = key.slice(SEASON_KEY_PREFIX.length);
+    const year = Number(code.split('-')[0]);
+    if (!Number.isFinite(year)) continue;
+    const list = await idbGet<SeasonMetaItem[]>(key);
+    if (Array.isArray(list)) {
+      counts[year] = (counts[year] || 0) + list.length;
+    }
+  }
+  if (Object.keys(counts).length > 0) {
+    try {
+      await idbSet(YEAR_COUNTS_KEY, counts);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return counts;
+}
+
 export async function loadSeasonMeta(code: string, token?: string): Promise<SeasonMetaItem[]> {
   const existing = await getCachedSeasonMeta(code);
   if (existing) return existing;
@@ -286,6 +321,10 @@ export const seasonIndexStore = {
     const existingKeys = new Set(await idbGetAllKeys());
     const rawDots = await idbGet<DotsByMonthMap>(DOTS_INDEX_KEY);
     const dotsMap = deserializeDotsMap(rawDots);
+    const yearCounts: Record<number, number> = {
+      ...((await idbGet<Record<number, number>>(YEAR_COUNTS_KEY)) || {}),
+    };
+    const recountYears = Object.keys(yearCounts).length === 0 && existingKeys.size > 0;
 
     let alreadyIndexed = 0;
     for (const c of codes) {
@@ -309,13 +348,19 @@ export const seasonIndexStore = {
       if (cancelRequested) break;
       const code = codes[i];
       if (existingKeys.has(`${SEASON_KEY_PREFIX}${code}`)) {
-        // Ensure dotsMap includes cached season if it was stored earlier
-        if (!rawDots) {
+        // Ensure dotsMap / yearCounts include cached seasons stored before upgrade
+        if (!rawDots || recountYears) {
           const cached = await getCachedSeasonMeta(code);
           if (cached) {
-            for (const item of cached) {
-              if (item.start) addDateToDotsMap(dotsMap, item.start);
-              if (item.end) addDateToDotsMap(dotsMap, item.end);
+            if (recountYears) {
+              const yr = Number(code.split('-')[0]);
+              if (Number.isFinite(yr)) yearCounts[yr] = (yearCounts[yr] || 0) + cached.length;
+            }
+            if (!rawDots) {
+              for (const item of cached) {
+                if (item.start) addDateToDotsMap(dotsMap, item.start);
+                if (item.end) addDateToDotsMap(dotsMap, item.end);
+              }
             }
           }
         }
@@ -327,6 +372,8 @@ export const seasonIndexStore = {
         const items = await loadSeasonMeta(code, token);
         existingKeys.add(`${SEASON_KEY_PREFIX}${code}`);
         alreadyIndexed += 1;
+        const yr = Number(code.split('-')[0]);
+        if (Number.isFinite(yr)) yearCounts[yr] = (yearCounts[yr] || 0) + items.length;
         for (const item of items) {
           if (item.start) addDateToDotsMap(dotsMap, item.start);
           if (item.end) addDateToDotsMap(dotsMap, item.end);
@@ -336,6 +383,7 @@ export const seasonIndexStore = {
 
         if (sinceFlush >= 10) {
           await idbSet(DOTS_INDEX_KEY, serializeDotsMap(dotsMap));
+          await idbSet(YEAR_COUNTS_KEY, yearCounts);
           sinceFlush = 0;
         }
       } catch (err) {
@@ -351,6 +399,7 @@ export const seasonIndexStore = {
 
     try {
       await idbSet(DOTS_INDEX_KEY, serializeDotsMap(dotsMap));
+      await idbSet(YEAR_COUNTS_KEY, yearCounts);
       await idbSet(INDEX_META_KEY, { updatedAt: Date.now(), indexedSeasons: alreadyIndexed });
     } catch {
       // Ignore storage errors

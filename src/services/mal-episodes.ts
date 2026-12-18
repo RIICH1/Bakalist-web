@@ -1,0 +1,162 @@
+import { requestJson } from '../nativeHttp';
+
+const JIKAN_EPS_CACHE_KEY = 'bakalist-jikan-eps-v1';
+const JIKAN_CACHE_TTL_MS = 30 * 86400 * 1000;
+const MAX_JIKAN_PAGES = 4; // up to 400 episodes (covers Hamtaro's 296 eps)
+
+export interface MalEpisode {
+  number: number;
+  title: string;
+  airdate: string; // YYYY-MM-DD
+}
+
+interface JikanEpisodesResponse {
+  pagination?: {
+    has_next_page?: boolean;
+    last_visible_page?: number;
+  };
+  data?: Array<{
+    mal_id?: number;
+    title?: string | null;
+    aired?: string | null;
+  }>;
+}
+
+interface CachedJikanEntry {
+  ts: number;
+  eps: MalEpisode[];
+  complete?: boolean;
+}
+
+function readCache(): Record<string, CachedJikanEntry> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(JIKAN_EPS_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, CachedJikanEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCache(cache: Record<string, CachedJikanEntry>): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const keys = Object.keys(cache);
+    if (keys.length > 60) {
+      keys
+        .sort((a, b) => (cache[a]?.ts || 0) - (cache[b]?.ts || 0))
+        .slice(0, 20)
+        .forEach((k) => delete cache[k]);
+    }
+    localStorage.setItem(JIKAN_EPS_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function parseJikanPage(res: JikanEpisodesResponse): MalEpisode[] {
+  const out: MalEpisode[] = [];
+  for (const item of res?.data ?? []) {
+    const number = Number(item.mal_id ?? 0);
+    const airdate = (item.aired || '').slice(0, 10);
+    if (!number || !/^\d{4}-\d{2}-\d{2}$/.test(airdate)) continue;
+    out.push({
+      number,
+      title: (item.title || '').trim(),
+      airdate,
+    });
+  }
+  return out;
+}
+
+/**
+ * Fetches historical episode air dates from MyAnimeList via Jikan v4
+ * (free open-source MAL parser, no API key required) as a secondary fallback
+ * when Kitsu lacks air dates (e.g., Hamtaro and older long-running TV series).
+ */
+export async function findMalEpisodesForDate(
+  idMal: number | null | undefined,
+  targetYMD: string,
+  startYMD?: string,
+): Promise<MalEpisode[]> {
+  if (!idMal || idMal <= 0) return [];
+  const cacheKey = String(idMal);
+  const cache = readCache();
+  const hit = cache[cacheKey];
+
+  if (hit && Date.now() - hit.ts < JIKAN_CACHE_TTL_MS && hit.eps.length > 0) {
+    const cMin = hit.eps[0].airdate;
+    const cMax = hit.eps[hit.eps.length - 1].airdate;
+    if (hit.complete || (cMin <= targetYMD && cMax >= targetYMD)) {
+      return hit.eps.filter((e) => e.airdate === targetYMD);
+    }
+  }
+
+  // Estimate starting page (100 episodes per page)
+  let page = 1;
+  if (startYMD) {
+    const s = new Date(`${startYMD}T00:00:00`).getTime();
+    const t = new Date(`${targetYMD}T00:00:00`).getTime();
+    if (!Number.isNaN(s) && !Number.isNaN(t) && t > s) {
+      const estEp = Math.floor((t - s) / (7 * 86400 * 1000)) + 1;
+      page = Math.max(1, Math.floor((estEp - 1) / 100) + 1);
+    }
+  }
+
+  const initialPage = page;
+  const visitedPages = new Set<number>();
+  const collected: MalEpisode[] = hit?.eps ? [...hit.eps] : [];
+  const seen = new Set<number>(collected.map((e) => e.number));
+  let complete = Boolean(hit?.complete);
+
+  try {
+    for (let i = 0; i < MAX_JIKAN_PAGES; i++) {
+      if (page < 1 || visitedPages.has(page)) break;
+      visitedPages.add(page);
+
+      const url = `https://api.jikan.moe/v4/anime/${encodeURIComponent(cacheKey)}/episodes?page=${page}`;
+      const res = await requestJson<JikanEpisodesResponse>(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        timeoutMs: 8000,
+      });
+      const parsed = parseJikanPage(res);
+      for (const ep of parsed) {
+        if (!seen.has(ep.number)) {
+          seen.add(ep.number);
+          collected.push(ep);
+        }
+      }
+
+      const maxDate = parsed.reduce((m, e) => (e.airdate > m ? e.airdate : m), '');
+      const minDate = parsed.reduce((m, e) => (!m || e.airdate < m ? e.airdate : m), '');
+
+      if (minDate && maxDate && minDate <= targetYMD && maxDate >= targetYMD) {
+        break;
+      }
+      if (minDate && minDate > targetYMD && page > 1) {
+        page -= 1;
+      } else if (maxDate && maxDate < targetYMD && res?.pagination?.has_next_page) {
+        page += 1;
+      } else {
+        if (!res?.pagination?.has_next_page && initialPage === 1) {
+          complete = true;
+        }
+        break;
+      }
+
+      // Small delay to stay polite with Jikan's 3 req/s rate limit
+      await new Promise((r) => setTimeout(r, 400));
+    }
+  } catch {
+    // Graceful fallback if Jikan is rate-limited or unreachable
+  }
+
+  if (collected.length > 0) {
+    collected.sort((a, b) => a.number - b.number);
+    cache[cacheKey] = { ts: Date.now(), eps: collected, complete };
+    writeCache(cache);
+  }
+
+  return collected.filter((e) => e.airdate === targetYMD);
+}

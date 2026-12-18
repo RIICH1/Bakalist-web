@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
+import { getYearAnimeCounts, seasonIndexStore } from '../services/season-index';
+import { YearPicker } from './YearPicker';
 
 export const CALENDAR_MIN_YEAR = 1917;
 
@@ -34,6 +36,23 @@ export function DatePickerWithDots({
 
   const [viewYear, setViewYear] = useState(() => clampYear(selectedDate.getFullYear()));
   const [viewMonth, setViewMonth] = useState(() => selectedDate.getMonth());
+  const [showYearPicker, setShowYearPicker] = useState(false);
+  const [yearCounts, setYearCounts] = useState<Record<number, number>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      void getYearAnimeCounts().then((counts) => {
+        if (!cancelled) setYearCounts(counts);
+      });
+    };
+    load();
+    const unsub = seasonIndexStore.subscribe(load);
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, []);
 
   useEffect(() => {
     onViewMonthChange?.(viewYear, viewMonth);
@@ -41,17 +60,11 @@ export function DatePickerWithDots({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !showYearPicker) onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
-
-  const years = useMemo(() => {
-    const list: number[] = [];
-    for (let y = maxYear; y >= minYear; y--) list.push(y);
-    return list;
-  }, [minYear, maxYear]);
+  }, [onClose, showYearPicker]);
 
   const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
   const firstDayOfWeek = new Date(viewYear, viewMonth, 1).getDay(); // 0=Dom
@@ -147,18 +160,20 @@ export function DatePickerWithDots({
           </button>
 
           <div className="min-w-0 flex-1 text-center">
-            <select
-              value={viewYear}
-              onChange={(e) => setViewYear(clampYear(Number(e.target.value)))}
+            <button
+              type="button"
+              onClick={() => setShowYearPicker(true)}
               aria-label="Seleccionar año"
-              className="mx-auto rounded-lg bg-transparent px-2 py-0.5 text-xs font-bold tracking-wider text-[#A78BFA] hover:bg-white/5 focus:bg-[#1A2233] focus:outline-none"
+              className="mx-auto inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-bold tracking-wider text-[#A78BFA] transition hover:bg-white/5"
             >
-              {years.map((y) => (
-                <option key={y} value={y} className="bg-[#121826] text-white">
-                  {y}
-                </option>
-              ))}
-            </select>
+              <span>{viewYear}</span>
+              {yearCounts[viewYear] > 0 && (
+                <span className="text-[10px] font-medium text-[#8A93A6]">
+                  ({yearCounts[viewYear]})
+                </span>
+              )}
+              <ChevronDown className="h-3 w-3 opacity-80" />
+            </button>
             <p className="truncate text-lg font-bold capitalize text-white">{monthName}</p>
           </div>
 
@@ -235,6 +250,17 @@ export function DatePickerWithDots({
           </button>
         </div>
       </div>
+
+      {showYearPicker && (
+        <YearPicker
+          selectedYear={viewYear}
+          minYear={minYear}
+          maxYear={maxYear}
+          yearCounts={yearCounts}
+          onChange={(yr) => setViewYear(clampYear(yr))}
+          onClose={() => setShowYearPicker(false)}
+        />
+      )}
     </div>
   );
 }
