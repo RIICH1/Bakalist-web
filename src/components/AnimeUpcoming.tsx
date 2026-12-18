@@ -15,6 +15,7 @@ interface UpcomingRow {
   anime: AnnAnime;
   label: string;
   date: string;
+  daysUntil: number;
 }
 
 export function AnimeUpcoming({
@@ -44,6 +45,12 @@ export function AnimeUpcoming({
             const eps = await getAnimeEpisodes(t.id);
             const state = computeAiringState(eps, undefined, t.watchedEpisodes);
             if (!state.nextEpisode) return null;
+            const airTs = state.nextEpisode.airdate
+              ? new Date(state.nextEpisode.airdate).getTime()
+              : NaN;
+            const daysUntil = Number.isFinite(airTs)
+              ? Math.max(0, Math.ceil((airTs - Date.now()) / 86400000))
+              : Number.MAX_SAFE_INTEGER;
             return {
               anime: {
                 id: t.id,
@@ -55,12 +62,17 @@ export function AnimeUpcoming({
               },
               label: `${state.nextEpisode.season}x${String(state.nextEpisode.number).padStart(2, '0')} ${state.nextEpisode.title}`.trim(),
               date: state.nextEpisode.airdate,
+              daysUntil,
             };
           }),
         ),
       ]);
 
-      setTrackedUpcoming(trackedRows.filter((x): x is UpcomingRow => x !== null));
+      setTrackedUpcoming(
+        trackedRows
+          .filter((x): x is UpcomingRow => x !== null)
+          .sort((a, b) => a.daysUntil - b.daysUntil),
+      );
       setSeasonal(upcomingRes.items);
       if (upcomingRes.error) setError(upcomingRes.error);
     } catch (err) {
@@ -119,8 +131,20 @@ export function AnimeUpcoming({
                   <div className="min-w-0 flex-1">
                     <h3 className="truncate text-sm font-bold text-white">{row.anime.title}</h3>
                     <p className="truncate text-xs text-[#E2E8F0]">{row.label}</p>
-                    <p className="text-[11px] text-[#8A93A6]">{row.date || 'Próximamente'}</p>
+                    <p className="text-[11px] text-[#8A93A6]">
+                      {row.date
+                        ? new Date(row.date).toLocaleDateString('es-ES', {
+                            day: 'numeric',
+                            month: 'long',
+                          })
+                        : 'Próximamente'}
+                    </p>
                   </div>
+                  {row.daysUntil < Number.MAX_SAFE_INTEGER && (
+                    <span className="shrink-0 rounded-lg bg-[#8B5CF6] px-2 py-1 text-xs font-bold tabular-nums text-white">
+                      {row.daysUntil}d
+                    </span>
+                  )}
                 </button>
               ))}
             </section>

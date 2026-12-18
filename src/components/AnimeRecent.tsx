@@ -16,6 +16,7 @@ interface RecentRow {
   epKey: string;
   label: string;
   date: string;
+  timestamp: number;
 }
 
 export function AnimeRecent({
@@ -36,13 +37,32 @@ export function AnimeRecent({
     else setLoading(true);
     try {
       const tracked = animeStore.getAll();
+      const now = Date.now();
+      const sevenDaysAgo = now - 7 * 86400000;
       const [annRes, trackedGroups] = await Promise.all([
         getUpcomingAnime(forceRefresh),
         Promise.all(
           tracked.map(async (t) => {
             const eps = await getAnimeEpisodes(t.id);
-            const state = computeAiringState(eps, undefined, t.watchedEpisodes);
-            return state.recentEpisodes.slice(0, 2).map((ep) => ({
+            const lastWeek = eps
+              .map((ep) => {
+                const ts = ep.airdate ? new Date(ep.airdate).getTime() : NaN;
+                return { ep, ts };
+              })
+              .filter(({ ts }) => Number.isFinite(ts) && ts >= sevenDaysAgo && ts <= now)
+              .sort((a, b) => b.ts - a.ts);
+
+            const picked =
+              lastWeek.length > 0
+                ? lastWeek
+                : computeAiringState(eps, undefined, t.watchedEpisodes)
+                    .recentEpisodes.slice(0, 2)
+                    .map((ep) => ({
+                      ep,
+                      ts: ep.airdate ? new Date(ep.airdate).getTime() : 0,
+                    }));
+
+            return picked.map(({ ep, ts }) => ({
               anime: {
                 id: t.id,
                 title: t.title,
@@ -53,12 +73,23 @@ export function AnimeRecent({
               },
               epKey: formatEpisodeKey(ep.season, ep.number),
               label: `${ep.season}x${String(ep.number).padStart(2, '0')} ${ep.title}`.trim(),
-              date: ep.airdate || '',
+              date: ep.airdate
+                ? new Date(ep.airdate).toLocaleDateString('es-ES', {
+                    day: 'numeric',
+                    month: 'short',
+                  })
+                : '',
+              timestamp: Number.isFinite(ts) ? ts : 0,
             }));
           }),
         ),
       ]);
-      setRecentTracked(trackedGroups.flat().slice(0, 20));
+      setRecentTracked(
+        trackedGroups
+          .flat()
+          .sort((a, b) => b.timestamp - a.timestamp)
+          .slice(0, 20),
+      );
       setRecentAnn(annRes.items.slice(0, 20));
     } finally {
       setLoading(false);
@@ -74,7 +105,7 @@ export function AnimeRecent({
     <div className="mx-auto max-w-4xl px-4 pt-4 pb-24">
       <AnimeModeHeader
         title="Recent"
-        subtitle="Episodios emitidos y actualizaciones recientes de ANN"
+        subtitle="Emitidos en los últimos 7 días y actualizaciones ANN"
         onSwitchToManga={onSwitchToManga}
         onOpenSettings={onOpenSettings}
         onRefresh={() => void loadData(true)}
