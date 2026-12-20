@@ -444,56 +444,181 @@ async function startServer() {
   });
 
   // --------------------------------------------------------------------------
-  // Optional AniDB HTTP API proxy (strictly on-demand, cached 7 days, no bulk)
+  // Optional AniDB HTTP API proxy (strictly on-demand, 2.2s rate limit, cached 30 days)
   // --------------------------------------------------------------------------
   const anidbCache = new Map<string, { ts: number; episodes: Array<{ number: number; title: string; airdate: string }> }>();
-  const ANIDB_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  const ANIDB_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+  const ANIDB_MIN_INTERVAL_MS = 2200;
+  let anidbWarnedMissingEnv = false;
+  let anidbLastRequestAt = 0;
+  let anidbQueue: Promise<void> = Promise.resolve();
+
+  const FRIBB_LIST_URL = 'https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-mini.json';
+  const FRIBB_TTL_MS = 24 * 60 * 60 * 1000;
+  let fribbLoadedAt = 0;
+  let fribbLoading: Promise<void> | null = null;
+  let anidbByAnilist = new Map<number, number>();
+  let anidbByMal = new Map<number, number>();
+
+  const ensureFribbAniDbMap = async (): Promise<void> => {
+    if (anidbByAnilist.size > 0 && Date.now() - fribbLoadedAt < FRIBB_TTL_MS) {
+      return;
+    }
+    if (fribbLoading) {
+      await fribbLoading;
+      return;
+    }
+    fribbLoading = (async () => {
+      try {
+        const resp = await fetch(FRIBB_LIST_URL, { signal: AbortSignal.timeout(15000) });
+        if (!resp.ok) {
+          console.warn(`[AniDB] Failed to load Fribb anime-lists: HTTP ${resp.status}`);
+          return;
+        }
+        const rows = (await resp.json()) as Array<{
+          anidb_id?: number;
+          anilist_id?: number;
+          mal_id?: number;
+        }>;
+        const nextAnilist = new Map<number, number>();
+        const nextMal = new Map<number, number>();
+        for (const row of rows) {
+          const aid = Number(row?.anidb_id);
+          if (!Number.isInteger(aid) || aid <= 0) continue;
+          const alId = Number(row?.anilist_id);
+          if (Number.isInteger(alId) && alId > 0) nextAnilist.set(alId, aid);
+          const mId = Number(row?.mal_id);
+          if (Number.isInteger(mId) && mId > 0) nextMal.set(mId, aid);
+        }
+        if (nextAnilist.size > 0) {
+          anidbByAnilist = nextAnilist;
+          anidbByMal = nextMal;
+          fribbLoadedAt = Date.now();
+          console.log(`[AniDB] Loaded Fribb mapping (${nextAnilist.size} AniList IDs)`);
+        }
+      } catch (err) {
+        console.warn('[AniDB] Could not load Fribb mapping:', err);
+      } finally {
+        fribbLoading = null;
+      }
+    })();
+    await fribbLoading;
+  };
+
+  const runAniDbRateLimited = async <T>(fn: () => Promise<T>): Promise<T> => {
+    let release!: () => void;
+    const prev = anidbQueue;
+    anidbQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      const waitMs = ANIDB_MIN_INTERVAL_MS - (Date.now() - anidbLastRequestAt);
+      if (waitMs > 0) {
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+      anidbLastRequestAt = Date.now();
+      return await fn();
+    } finally {
+      release();
+    }
+  };
 
   app.get('/api/anidb/episodes', async (req, res) => {
-    const aid = typeof req.query.id === 'string' ? req.query.id.trim() : '';
-    if (!/^\d+$/.test(aid)) {
-      res.status(400).json({ error: 'Invalid AniDB id' });
+    const rawAid = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    const rawAnilistId = typeof req.query.anilistId === 'string' ? req.query.anilistId.trim() : '';
+    const rawMalId = typeof req.query.malId === 'string' ? req.query.malId.trim() : '';
+
+    if (
+      !/^\d+$/.test(rawAid) &&
+      !/^\d+$/.test(rawAnilistId) &&
+      !/^\d+$/.test(rawMalId)
+    ) {
+      res.status(400).json({ error: 'Invalid AniDB/AniList/MAL id' });
       return;
     }
+
     const client = (process.env['ANIDB_CLIENT'] || '').trim();
-    const clientver = (process.env['ANIDB_CLIENT_VER'] || '1').trim();
-    if (!client) {
-      res.json({ configured: false, episodes: [] });
+    const clientver = (
+      process.env['ANIDB_CLIENT_VERSION'] ||
+      process.env['ANIDB_CLIENT_VER'] ||
+      '1'
+    ).trim();
+    if (!client || !clientver) {
+      if (!anidbWarnedMissingEnv) {
+        anidbWarnedMissingEnv = true;
+        console.warn('[AniDB] ANIDB_CLIENT / ANIDB_CLIENT_VERSION missing — AniDB fallback disabled');
+      }
+      res.json({ configured: false, aid: null, episodes: [] });
       return;
     }
+
+    let aid = /^\d+$/.test(rawAid) ? rawAid : '';
+    if (!aid) {
+      await ensureFribbAniDbMap();
+      if (/^\d+$/.test(rawAnilistId)) {
+        const mapped = anidbByAnilist.get(Number(rawAnilistId));
+        if (mapped) aid = String(mapped);
+      }
+      if (!aid && /^\d+$/.test(rawMalId)) {
+        const mapped = anidbByMal.get(Number(rawMalId));
+        if (mapped) aid = String(mapped);
+      }
+    }
+
+    if (!aid) {
+      res.json({ configured: true, aid: null, episodes: [] });
+      return;
+    }
+
     const hit = anidbCache.get(aid);
     if (hit && Date.now() - hit.ts < ANIDB_TTL_MS) {
-      res.json({ configured: true, cached: true, episodes: hit.episodes });
+      res.json({ configured: true, aid: Number(aid), cached: true, episodes: hit.episodes });
       return;
     }
+
     try {
-      const url = `http://api.anidb.net:9001/httpapi?request=anime&client=${encodeURIComponent(client)}&clientver=${encodeURIComponent(clientver)}&protover=1&aid=${encodeURIComponent(aid)}`;
-      const upstream = await fetch(url, { signal: AbortSignal.timeout(10000) });
-      if (!upstream.ok) {
-        res.json({ configured: true, episodes: [] });
+      const episodes = await runAniDbRateLimited(async () => {
+        const url = `http://api.anidb.net:9001/httpapi?request=anime&client=${encodeURIComponent(client)}&clientver=${encodeURIComponent(clientver)}&protover=1&aid=${encodeURIComponent(aid)}`;
+        const upstream = await fetch(url, { signal: AbortSignal.timeout(10000) });
+        if (!upstream.ok) {
+          console.warn(`[AniDB] HTTP ${upstream.status} for aid=${aid}`);
+          return null;
+        }
+        const xml = await upstream.text();
+        if (/<error\b/i.test(xml)) {
+          console.warn(`[AniDB] Error XML for aid=${aid}: ${xml.slice(0, 140).replace(/\s+/g, ' ')}`);
+          return null;
+        }
+        const parsed: Array<{ number: number; title: string; airdate: string }> = [];
+        const epRegex = /<episode\b[^>]*>([\s\S]*?)<\/episode>/gi;
+        let match: RegExpExecArray | null;
+        while ((match = epRegex.exec(xml)) !== null) {
+          const block = match[1];
+          const numMatch = block.match(/<epno[^>]*type="1"[^>]*>(\d+)<\/epno>/i);
+          const dateMatch = block.match(/<airdate>(\d{4}-\d{2}-\d{2})<\/airdate>/i);
+          const titleMatch = block.match(/<title[^>]*xml:lang="en"[^>]*>([^<]+)<\/title>/i);
+          if (numMatch && dateMatch) {
+            parsed.push({
+              number: Number(numMatch[1]),
+              airdate: dateMatch[1],
+              title: titleMatch ? titleMatch[1].trim() : '',
+            });
+          }
+        }
+        return parsed;
+      });
+
+      if (episodes === null) {
+        res.json({ configured: true, aid: Number(aid), episodes: [] });
         return;
       }
-      const xml = await upstream.text();
-      const episodes: Array<{ number: number; title: string; airdate: string }> = [];
-      const epRegex = /<episode\b[^>]*>([\s\S]*?)<\/episode>/gi;
-      let match: RegExpExecArray | null;
-      while ((match = epRegex.exec(xml)) !== null) {
-        const block = match[1];
-        const numMatch = block.match(/<epno[^>]*type="1"[^>]*>(\d+)<\/epno>/i);
-        const dateMatch = block.match(/<airdate>(\d{4}-\d{2}-\d{2})<\/airdate>/i);
-        const titleMatch = block.match(/<title[^>]*xml:lang="en"[^>]*>([^<]+)<\/title>/i);
-        if (numMatch && dateMatch) {
-          episodes.push({
-            number: Number(numMatch[1]),
-            airdate: dateMatch[1],
-            title: titleMatch ? titleMatch[1].trim() : '',
-          });
-        }
-      }
+
       anidbCache.set(aid, { ts: Date.now(), episodes });
-      res.json({ configured: true, cached: false, episodes });
-    } catch {
-      res.json({ configured: true, episodes: [] });
+      res.json({ configured: true, aid: Number(aid), cached: false, episodes });
+    } catch (err) {
+      console.warn(`[AniDB] Fetch failed for aid=${aid}:`, err);
+      res.json({ configured: true, aid: Number(aid), episodes: [] });
     }
   });
 

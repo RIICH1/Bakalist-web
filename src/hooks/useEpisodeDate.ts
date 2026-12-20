@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { getEpisodeAirdate } from '../services/episode-airdate';
 
 export interface EpisodeDateAnimeInput {
+  aniListId?: number;
   idMal?: number;
   title: string;
   anidbId?: number;
@@ -28,7 +29,12 @@ export function useEpisodeDate(
 
     let alive = true;
     void getEpisodeAirdate(
-      { idMal: anime.idMal, title: anime.title, anidbId: anime.anidbId },
+      {
+        aniListId: anime.aniListId,
+        idMal: anime.idMal,
+        title: anime.title,
+        anidbId: anime.anidbId,
+      },
       epNum,
     )
       .then((resolved) => {
@@ -43,7 +49,7 @@ export function useEpisodeDate(
     return () => {
       alive = false;
     };
-  }, [anime.idMal, anime.title, anime.anidbId, epNum, fallback, enabled]);
+  }, [anime.aniListId, anime.idMal, anime.title, anime.anidbId, epNum, fallback, enabled]);
 
   return date;
 }

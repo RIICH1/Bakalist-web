@@ -18,6 +18,7 @@ const DISPOSABLE_CACHE_PREFIXES = [
   'bakalist-global-week-v2-',
   'bakalist-global-week-v3-',
   'bakalist-past-day-v1-',
+  'bakalist-past-day-v2-',
   'bakalist-season-v2-',
   'bakalist-season-v3-',
 ] as const;

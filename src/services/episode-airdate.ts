@@ -1,38 +1,16 @@
+import { findAniDbEpisodeByNumber } from './anidb-episodes';
 import { findKitsuEpisodeByNumber, resolveKitsuAnimeId } from './ann-calendar';
 import { getCached, setCache } from './data-cache';
 import { findMalEpisodeByNumber } from './mal-episodes';
 
 interface EpisodeAirLookupInput {
+  aniListId?: number;
   idMal?: number;
   title: string;
   anidbId?: number;
 }
 
-interface AniDbEpisodeListResponse {
-  configured: boolean;
-  episodes: Array<{ number: number; title: string; airdate: string }>;
-}
-
 const MEMORY_TTL_MS = 30 * 60 * 1000;
-
-async function findAniDbEpisodeByNumber(
-  anidbId: number,
-  epNum: number,
-): Promise<string | null> {
-  if (!Number.isInteger(anidbId) || anidbId <= 0) return null;
-  try {
-    const res = await fetch(`/api/anidb/episodes?id=${encodeURIComponent(String(anidbId))}`, {
-      credentials: 'include',
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as AniDbEpisodeListResponse;
-    if (!data.configured || !Array.isArray(data.episodes)) return null;
-    const hit = data.episodes.find((ep) => ep.number === epNum);
-    return hit?.airdate || null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Returns the YYYY-MM-DD air date for episode `epNum` of an anime,
@@ -44,7 +22,7 @@ export async function getEpisodeAirdate(
 ): Promise<string | null> {
   if (!Number.isInteger(epNum) || epNum < 1) return null;
 
-  const memKey = `ep-airdate:v1:${anime.idMal || anime.title.toLowerCase().trim()}:${epNum}`;
+  const memKey = `ep-airdate:v1:${anime.aniListId || anime.idMal || anime.title.toLowerCase().trim()}:${epNum}`;
   const cached = getCached<string>(memKey, MEMORY_TTL_MS);
   if (cached !== null) {
     return cached || null;
@@ -71,9 +49,12 @@ export async function getEpisodeAirdate(
     }
   }
 
-  // 3) Optional AniDB backend proxy (only if anidbId is present and server configured)
-  if (!airdate && anime.anidbId) {
-    airdate = await findAniDbEpisodeByNumber(anime.anidbId, epNum);
+  // 3) Optional AniDB backend proxy (resolves aid via Fribb server map when anidbId is absent)
+  if (!airdate && (anime.anidbId || anime.aniListId || anime.idMal)) {
+    airdate = await findAniDbEpisodeByNumber(
+      { anidbId: anime.anidbId, anilistId: anime.aniListId, malId: anime.idMal },
+      epNum,
+    );
   }
 
   // Cache result in memory (including empty string miss so we don't spam requests)

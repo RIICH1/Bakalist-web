@@ -426,7 +426,7 @@ export function AnimeCalendar() {
 
   const weekStart = weekDays[0];
   const weekEnd = weekDays[6];
-  const sourceLabel = isPast ? 'AniList + Kitsu' : source === 'anilist' ? 'AniList' : 'ANN';
+  const sourceLabel = isPast ? 'AniList + Kitsu/Jikan/AniDB' : source === 'anilist' ? 'AniList' : 'ANN';
   const weekLabel = `Semana del ${weekStart.toLocaleDateString('es-ES', {
     day: 'numeric',
     month: 'short',

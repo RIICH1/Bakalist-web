@@ -119,6 +119,7 @@ function AddedMergedRow({
 
   const epDate = useEpisodeDate(
     {
+      aniListId: rec.aniListId || undefined,
       idMal: item.malId ?? rec.malId ?? undefined,
       title: rec.title,
       anidbId: rec.anidbId,

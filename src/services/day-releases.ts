@@ -7,6 +7,7 @@ import {
   toLocalDateKey,
   type CalendarEntry,
 } from './ann-calendar';
+import { findAniDbEpisodesForDate } from './anidb-episodes';
 import { idbGet, idbSet } from './idb';
 import { getConfiguredRegion } from './tmdb-api';
 
@@ -17,11 +18,6 @@ const PRESENT_TTL_MS = 6 * 3600 * 1000;
 interface CachedDayReleases {
   ts: number;
   items: DayRelease[];
-}
-
-interface AniDbEpisodeResponse {
-  configured: boolean;
-  episodes: Array<{ number: number; title: string; airdate: string }>;
 }
 
 function parseEpNum(label: string): number | undefined {
@@ -49,15 +45,16 @@ function entryToDayRelease(entry: CalendarEntry, dateKey: string): DayRelease {
   });
 
   const epNum = entry.kind === 'episode' ? parseEpNum(entry.label) : entry.kind === 'premiere' ? 1 : entry.totalEpisodes ?? undefined;
-  const source: DayRelease['source'] = entry.key.startsWith('jikan-')
-    ? 'jikan'
-    : entry.key.startsWith('kitsu-')
-      ? 'kitsu'
-      : entry.source === 'kitsu'
-        ? 'kitsu'
-        : entry.source === 'ann'
-          ? 'ann'
-          : 'anilist';
+  const source: DayRelease['source'] =
+    entry.key.startsWith('anidb-') || entry.source === 'anidb'
+      ? 'anidb'
+      : entry.key.startsWith('jikan-') || entry.source === 'jikan'
+        ? 'jikan'
+        : entry.key.startsWith('kitsu-') || entry.source === 'kitsu'
+          ? 'kitsu'
+          : entry.source === 'ann'
+            ? 'ann'
+            : 'anilist';
 
   return {
     key: entry.key,
@@ -81,18 +78,8 @@ export async function fetchOptionalAniDbEpisodesForDate(
   anidbId: number,
   dateKey: string,
 ): Promise<Array<{ number: number; title: string; airdate: string }>> {
-  if (!Number.isInteger(anidbId) || anidbId <= 0) return [];
-  try {
-    const res = await fetch(`/api/anidb/episodes?id=${encodeURIComponent(String(anidbId))}`, {
-      credentials: 'include',
-    });
-    if (!res.ok) return [];
-    const data = (await res.json()) as AniDbEpisodeResponse;
-    if (!data.configured || !Array.isArray(data.episodes)) return [];
-    return data.episodes.filter((ep) => ep.airdate === dateKey);
-  } catch {
-    return [];
-  }
+  const res = await findAniDbEpisodesForDate({ anidbId }, dateKey);
+  return res.episodes;
 }
 
 /**

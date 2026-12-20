@@ -1,9 +1,10 @@
 import { requestJson } from '../nativeHttp';
 import { formatDateIntFromDate, stripHtml } from '../utils/text';
 import { getAnimeDetailsBatch, getUpcomingAnime } from './ann-api';
+import { findAniDbEpisodesForDate } from './anidb-episodes';
 import { findMalEpisodesForDate } from './mal-episodes';
 
-export type CalendarSource = 'anilist' | 'ann' | 'kitsu';
+export type CalendarSource = 'anilist' | 'ann' | 'kitsu' | 'jikan' | 'anidb';
 
 export interface SeasonAnime {
   id: string;
@@ -795,7 +796,7 @@ export async function loadGlobalWeekSchedule(
 
 const KITSU_ID_CACHE_KEY = 'bakalist-kitsu-id-v1';
 const KITSU_EPS_CACHE_KEY = 'bakalist-kitsu-eps-v1';
-const PAST_DAY_CACHE_PREFIX = 'bakalist-past-day-v2-';
+const PAST_DAY_CACHE_PREFIX = 'bakalist-past-day-v3-';
 const PAST_CACHE_TTL_MS = 7 * 86400 * 1000;
 const MAX_PAST_CANDIDATES = 40;
 const KITSU_PAGE_LIMIT = 20;
@@ -1297,31 +1298,26 @@ export async function loadPastDayEpisodes(
     const batch = candidates.slice(i, i + batchSize);
     await Promise.all(
       batch.map(async (a) => {
-        let matched: Array<{ n: number; t: string; source: 'kitsu' | 'jikan' }> = [];
-        let shouldTryMal = false;
+        let matched: Array<{ n: number; t: string; source: 'kitsu' | 'jikan' | 'anidb' }> = [];
+        let kitsuLen = 0;
+        let jikanLen = 0;
+        let anidbLen = 0;
+        let resolvedAid: number | null = null;
 
+        // 1) Kitsu
         const kitsuId = await resolveKitsuAnimeId(a.title, a.idMal);
         if (kitsuId) {
           const eps = await findKitsuEpisodesForDate(kitsuId, targetYMD, a.startDateKey, a.episodes);
+          kitsuLen = eps.length;
           if (eps.length > 0) {
             matched = eps.map((ep) => ({ n: ep.n, t: ep.t, source: 'kitsu' as const }));
-          } else {
-            // Only query Jikan when Kitsu lacks air dates for this anime (e.g. Hamtaro)
-            const allCache = readJsonStorage<Record<string, CachedKitsuAnimeEps>>(
-              KITSU_EPS_CACHE_KEY,
-              {},
-            );
-            const cached = allCache[kitsuId];
-            if (!cached || cached.eps.length === 0) {
-              shouldTryMal = true;
-            }
           }
-        } else {
-          shouldTryMal = true;
         }
 
-        if (matched.length === 0 && shouldTryMal && a.idMal) {
+        // 2) Jikan v4 / MAL (whenever Kitsu didn't match this exact date)
+        if (matched.length === 0 && a.idMal) {
           const malEps = await findMalEpisodesForDate(a.idMal, targetYMD, a.startDateKey);
+          jikanLen = malEps.length;
           if (malEps.length > 0) {
             matched = malEps.map((ep) => ({
               n: ep.number,
@@ -1330,6 +1326,37 @@ export async function loadPastDayEpisodes(
             }));
           }
         }
+
+        // 3) AniDB backend proxy (on-demand + rate-limited + 30d cached; resolves aid via Fribb server map)
+        if (matched.length === 0) {
+          const an = await findAniDbEpisodesForDate(
+            {
+              anilistId: /^\d+$/.test(a.id) ? Number(a.id) : undefined,
+              malId: a.idMal ?? undefined,
+            },
+            targetYMD,
+          );
+          resolvedAid = an.aid;
+          anidbLen = an.episodes.length;
+          if (an.episodes.length > 0) {
+            matched = an.episodes.map((ep) => ({
+              n: ep.number,
+              t: ep.title,
+              source: 'anidb' as const,
+            }));
+          }
+        }
+
+        console.log(
+          '[cal-past]',
+          a.title,
+          `date=${targetYMD}`,
+          `kitsu=${kitsuLen}`,
+          `jikan=${jikanLen}`,
+          `anidb=${anidbLen}`,
+          `aid=${resolvedAid ?? 'none'}`,
+          `src=${matched[0]?.source ?? 'none'}`,
+        );
 
         for (const ep of matched) {
           const isPremiere = ep.n === 1;
@@ -1359,7 +1386,7 @@ export async function loadPastDayEpisodes(
             rating: a.rating,
             synopsis: a.synopsis,
             totalEpisodes: a.episodes || null,
-            source: 'kitsu',
+            source: ep.source,
             externalUrl: `https://anilist.co/anime/${a.id}`,
           });
         }
