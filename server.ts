@@ -283,7 +283,6 @@ async function startServer() {
     }
 
     const clientId = (process.env['MAL_CLIENT_ID'] || '').trim();
-    const clientSecret = (process.env['MAL_CLIENT_SECRET'] || '').trim();
     if (!clientId) {
       res.status(500).type('html').send(renderOAuthCallbackHtml(false, 'MAL_CLIENT_ID missing'));
       return;
@@ -297,9 +296,6 @@ async function startServer() {
         code_verifier: check.codeVerifier,
         redirect_uri: getRedirectUri('/auth/callback'),
       });
-      if (clientSecret) {
-        form.set('client_secret', clientSecret);
-      }
       const tokenRes = await fetch('https://myanimelist.net/v1/oauth2/token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },

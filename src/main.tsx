@@ -4,7 +4,10 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { App } from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { queryClient } from './lib/queryClient';
+import { initMalDeepLinkListener } from './services/mal-auth';
 import './index.css';
+
+initMalDeepLinkListener();
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

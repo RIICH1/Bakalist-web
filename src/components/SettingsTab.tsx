@@ -17,13 +17,17 @@ import {
   Trash2,
   Tv,
 } from 'lucide-react';
+import { isNativeRuntime } from '../nativeHttp';
 import { useSettings } from '../hooks/useSettings';
 import { getViewerProfile } from '../services/anilist-token';
 import { ANN_LOGIN_HONEST_NOTE, getAnnMyAnimeUrl } from '../services/ann-auth';
 import {
   getMalAuthStatus,
   logoutMal,
+  MAL_REDIRECT_URI_NATIVE,
   startMalOAuthPopup,
+  startNativeMalOAuth,
+  subscribeMalAuthChange,
   type MalAuthStatus,
 } from '../services/mal-auth';
 import { seasonIndexStore, type SeasonIndexState } from '../services/season-index';
@@ -42,10 +46,12 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
   const annProfileUrl = getAnnMyAnimeUrl(settings.annUsername || '');
   const [testingAnilist, setTestingAnilist] = useState(false);
   const [anilistStatus, setAnilistStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const nativeMode = isNativeRuntime();
   const [malAuth, setMalAuth] = useState<MalAuthStatus>({
     configured: false,
     connected: false,
     username: null,
+    mode: nativeMode ? 'native' : 'web',
   });
   const [connectingMal, setConnectingMal] = useState(false);
   const [malNotice, setMalNotice] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -56,14 +62,51 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
   useEffect(() => {
     void seasonIndexStore.refreshCounts();
     void getMalAuthStatus().then(setMalAuth);
-    return seasonIndexStore.subscribe(() => {
+    const unsubIndex = seasonIndexStore.subscribe(() => {
       setIndexState(seasonIndexStore.getState());
     });
+    const unsubMal = subscribeMalAuthChange((evt) => {
+      void getMalAuthStatus().then(setMalAuth);
+      setConnectingMal(false);
+      if (evt.ok && evt.username !== undefined) {
+        setMalNotice({
+          ok: true,
+          msg: evt.username
+            ? `Conectado con MyAnimeList como ${evt.username}.`
+            : 'Sesión de MyAnimeList actualizada.',
+        });
+      } else if (!evt.ok && evt.error) {
+        setMalNotice({ ok: false, msg: evt.error });
+      }
+    });
+    return () => {
+      unsubIndex();
+      unsubMal();
+    };
   }, []);
 
   async function handleConnectMal() {
     setConnectingMal(true);
     setMalNotice(null);
+
+    if (nativeMode) {
+      const cleanId = settings.malClientId?.trim() || '';
+      if (cleanId) {
+        saveImmediate({ malClientId: cleanId });
+      }
+      const res = startNativeMalOAuth(cleanId);
+      if (!res.ok) {
+        setConnectingMal(false);
+        setMalNotice({ ok: false, msg: res.error || 'No se pudo abrir MyAnimeList.' });
+      } else {
+        setMalNotice({
+          ok: true,
+          msg: 'Autoriza en el navegador. Volverás automáticamente a Bakalist.',
+        });
+      }
+      return;
+    }
+
     try {
       const result = await startMalOAuthPopup();
       if (result.ok) {
@@ -255,13 +298,40 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
           </div>
 
           <p className="mb-3 text-[11px] leading-relaxed text-[#8A93A6]">
-            Conecta tu cuenta de MyAnimeList para fusionar tu lista con AniList en Added y sincronizar +1 episodio en ambas cuentas. Las claves <code className="font-mono text-[#CBD5E1]">MAL_CLIENT_ID</code> y <code className="font-mono text-[#CBD5E1]">MAL_CLIENT_SECRET</code> viven únicamente en el servidor (nunca en el navegador).
+            Conecta tu cuenta de MyAnimeList usando OAuth 2.0 PKCE (sin <code className="font-mono text-[#CBD5E1]">client_secret</code>) para fusionar tu lista con AniList en Added y sincronizar +1 episodio en ambas cuentas. En Android, el token se guarda solo en <code className="font-mono text-[#CBD5E1]">localStorage</code> de este dispositivo.
           </p>
+
+          {nativeMode && (
+            <div className="mb-3">
+              <label
+                htmlFor="bakalist-mal-client-id"
+                className="mb-1.5 block text-xs font-semibold text-[#CBD5E1]"
+              >
+                MAL Client ID (público, sin secret)
+              </label>
+              <input
+                id="bakalist-mal-client-id"
+                type="text"
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                value={settings.malClientId || ''}
+                onChange={(e) => {
+                  update({ malClientId: e.target.value });
+                  setMalNotice(null);
+                }}
+                className="w-full rounded-xl border border-white/10 bg-[#0B0F1A] px-3 py-2.5 font-mono text-xs text-white placeholder-[#5F6B80] focus:border-[#8B5CF6] focus:outline-none"
+                placeholder="Pegar Client ID de tu app en MyAnimeList"
+              />
+            </div>
+          )}
 
           <div className="mb-3 rounded-xl border border-white/[0.06] bg-[#0B0F1A] px-3 py-2 text-[11px]">
             <p className="mb-0.5 font-semibold text-[#CBD5E1]">Redirect URI para registrar en MAL:</p>
             <p className="break-all font-mono text-[#A78BFA]">
-              {`${typeof window !== 'undefined' ? window.location.origin : ''}/auth/callback`}
+              {nativeMode
+                ? MAL_REDIRECT_URI_NATIVE
+                : `${typeof window !== 'undefined' ? window.location.origin : ''}/auth/callback`}
             </p>
           </div>
 
@@ -269,7 +339,10 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
             <button
               type="button"
               onClick={() => void handleConnectMal()}
-              disabled={connectingMal || !malAuth.configured}
+              disabled={
+                connectingMal ||
+                (nativeMode ? !(settings.malClientId?.trim()) : !malAuth.configured)
+              }
               className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#2E51A2] py-2.5 text-xs font-bold text-white transition hover:bg-[#3A63C4] disabled:opacity-50"
             >
               <PlugZap className="h-4 w-4" />

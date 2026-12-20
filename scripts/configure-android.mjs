@@ -310,8 +310,22 @@ if (fs.existsSync(manifestPath)) {
     manifest = manifest.replace('</application>', `${readerActivityBlock}\n    </application>`);
   }
 
+  if (!manifest.includes('android:scheme="bakalist"')) {
+    const deepLinkFilter = `
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="bakalist" android:host="callback" />
+            </intent-filter>`;
+    manifest = manifest.replace(
+      /(<activity\b[^>]*android:name="\.MainActivity"[^>]*>[\s\S]*?)(\s*<\/activity>)/,
+      `$1${deepLinkFilter}$2`,
+    );
+  }
+
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('Updated AndroidManifest.xml with permissions, queries, task retention, NativeReaderActivity, and FileProvider.');
+  console.log('Updated AndroidManifest.xml with permissions, queries, task retention, bakalist://callback deep link, NativeReaderActivity, and FileProvider.');
 }
 
 const stylesPath = path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'styles.xml');

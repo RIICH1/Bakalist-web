@@ -10,7 +10,7 @@ import {
   type AnnAnime,
 } from '../services/ann-api';
 import { animeStore, type TrackedAnime } from '../services/anime-store';
-import { getMalAuthStatus } from '../services/mal-auth';
+import { getMalAuthStatus, subscribeMalAuthChange } from '../services/mal-auth';
 import {
   getMergedAdded,
   incrementMergedProgress,
@@ -165,6 +165,9 @@ export function AnimeAdded({
 
   useEffect(() => {
     void loadMerged();
+    return subscribeMalAuthChange(() => {
+      void loadMerged();
+    });
   }, [loadMerged]);
 
   useEffect(() => {

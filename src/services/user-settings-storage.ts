@@ -12,6 +12,8 @@ export interface AppUserSettings {
   anilistClientId?: string;
   /** Stored only locally in this device; never uploaded to cloud sync. */
   anilistToken?: string;
+  /** Public MyAnimeList Client ID used for native Android PKCE OAuth (no secret). */
+  malClientId?: string;
   appMode: 'manga' | 'anime';
   syncedToCloud?: boolean;
 }
