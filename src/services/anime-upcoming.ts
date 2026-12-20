@@ -227,6 +227,19 @@ export async function loadUpcomingSeasons(
       }
     }
 
+    items.sort((a, b) => {
+      const toSortKey = (d: string) => {
+        if (!d) return '9999-99-99';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(d)) return d;
+        if (/^\d{4}-\d{2}$/.test(d)) return `${d}-99`;
+        if (/^\d{4}$/.test(d)) return `${d}-99-99`;
+        return d;
+      };
+      const cmp = toSortKey(a.startDate).localeCompare(toSortKey(b.startDate));
+      if (cmp !== 0) return cmp;
+      return a.rec.title.localeCompare(b.rec.title);
+    });
+
     result.push({
       season,
       year,

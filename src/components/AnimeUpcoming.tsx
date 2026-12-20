@@ -7,6 +7,7 @@ import {
   clearUpcomingCache,
   getCachedUpcomingSeasons,
   loadUpcomingSeasons,
+  type UpcomingItem,
   type UpcomingSeason,
 } from '../services/anime-upcoming';
 import { type AnnAnime } from '../services/ann-api';
@@ -15,6 +16,33 @@ import { getConfiguredRegion, getTmdbKey } from '../services/tmdb-api';
 import { UnifiedAnimeCard } from './AnimeCard';
 import { AnimeDetailModal } from './AnimeDetailModal';
 import { AnimeModeHeader } from './AnimeModeHeader';
+
+function formatMonthHeading(monthKey: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!match) return 'Fecha por confirmar';
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, 1);
+  if (Number.isNaN(date.getTime())) return 'Fecha por confirmar';
+  const label = date.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+function groupSeasonItemsByMonth(items: UpcomingItem[]): Array<[string, UpcomingItem[]]> {
+  const map = new Map<string, UpcomingItem[]>();
+  for (const it of items) {
+    const monthKey = /^\d{4}-\d{2}/.test(it.startDate) ? it.startDate.slice(0, 7) : 'unknown';
+    const bucket = map.get(monthKey);
+    if (bucket) {
+      bucket.push(it);
+    } else {
+      map.set(monthKey, [it]);
+    }
+  }
+  return Array.from(map.entries()).sort(([a], [b]) => {
+    const ka = a === 'unknown' ? '9999-99' : a;
+    const kb = b === 'unknown' ? '9999-99' : b;
+    return ka.localeCompare(kb);
+  });
+}
 
 export function AnimeUpcoming() {
   const region = getConfiguredRegion();
@@ -202,47 +230,56 @@ export function AnimeUpcoming() {
                   Sin estrenos confirmados aún para {season.label}.
                 </div>
               ) : (
-                <div className="space-y-2.5">
-                  {season.items.map((item) => {
-                    const enriched = resolvedMap.get(item.rec.aniListId);
-                    const rec: AnimeRecord = enriched
-                      ? {
-                          ...item.rec,
-                          ...enriched,
-                          cover: item.rec.cover || enriched.cover,
-                          startDate: item.startDate || enriched.startDate,
-                          score: item.rec.score > 0 ? item.rec.score : enriched.score,
-                        }
-                      : item.rec;
-                    const added = addedIds.has(String(rec.aniListId));
-                    return (
-                      <UnifiedAnimeCard
-                        key={`${season.season}-${season.year}-${rec.aniListId}`}
-                        rec={rec}
-                        region={region}
-                        kind="premiere"
-                        epLabel="Estreno"
-                        date={item.startDate}
-                        added={added}
-                        onAdd={() => handleToggleAdd(rec)}
-                        onOpenDetails={() =>
-                          setSelected({
-                            anime: {
-                              id: String(rec.aniListId),
-                              title: rec.title,
-                              type: rec.type,
-                              precision: '',
-                              country: rec.country,
-                              coverUrl: rec.cover,
-                              rating: rec.score || null,
-                              episodes: rec.episodes ?? null,
-                            },
-                            rec,
-                          })
-                        }
-                      />
-                    );
-                  })}
+                <div className="space-y-4">
+                  {groupSeasonItemsByMonth(season.items).map(([monthKey, monthItems]) => (
+                    <div key={`${season.season}-${season.year}-${monthKey}`}>
+                      <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-[#8A93A6]">
+                        {formatMonthHeading(monthKey)} ({monthItems.length})
+                      </h3>
+                      <div className="space-y-2.5">
+                        {monthItems.map((item) => {
+                          const enriched = resolvedMap.get(item.rec.aniListId);
+                          const rec: AnimeRecord = enriched
+                            ? {
+                                ...item.rec,
+                                ...enriched,
+                                cover: item.rec.cover || enriched.cover,
+                                startDate: item.startDate || enriched.startDate,
+                                score: item.rec.score > 0 ? item.rec.score : enriched.score,
+                              }
+                            : item.rec;
+                          const added = addedIds.has(String(rec.aniListId));
+                          return (
+                            <UnifiedAnimeCard
+                              key={`${season.season}-${season.year}-${rec.aniListId}`}
+                              rec={rec}
+                              region={region}
+                              kind="premiere"
+                              epLabel="Estreno"
+                              date={item.startDate}
+                              added={added}
+                              onAdd={() => handleToggleAdd(rec)}
+                              onOpenDetails={() =>
+                                setSelected({
+                                  anime: {
+                                    id: String(rec.aniListId),
+                                    title: rec.title,
+                                    type: rec.type,
+                                    precision: '',
+                                    country: rec.country,
+                                    coverUrl: rec.cover,
+                                    rating: rec.score || null,
+                                    episodes: rec.episodes ?? null,
+                                  },
+                                  rec,
+                                })
+                              }
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </section>
