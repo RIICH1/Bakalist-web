@@ -11,7 +11,7 @@ import {
   formatBytesMb,
   type DownloadedChapterMetadata,
 } from '../services/chapter-downloader';
-import type { AccountSettings } from '../types';
+import type { AccountSettings, ReaderOpenPayload } from '../types';
 
 const STORAGE_LIMIT_OPTIONS: { label: string; valueMb: number }[] = [
   { label: '500 MB', valueMb: 500 },
@@ -27,17 +27,7 @@ export function DownloadManager({
 }: {
   settings: AccountSettings;
   onUpdateSettings: (next: AccountSettings) => void;
-  onOpenReader: (payload: {
-    seriesId: number;
-    mangaKey?: string;
-    chapterId?: string;
-    title: string;
-    chapter: number;
-    sourceId: string;
-    sourceName?: string;
-    chapterUrl?: string;
-    baseUrl?: string;
-  }) => void;
+  onOpenReader: (payload: ReaderOpenPayload) => void;
 }) {
   const [chapters, setChapters] = useState<DownloadedChapterMetadata[]>([]);
   const [totalBytes, setTotalBytes] = useState(0);
@@ -246,7 +236,19 @@ export function DownloadManager({
                     >
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          const seriesChapters = chapters
+                            .filter((c) => c.mangaId === item.mangaId)
+                            .sort((a, b) => a.chapterNumber - b.chapterNumber)
+                            .map((c) => ({
+                              chapterId: c.chapterId,
+                              chapter: c.chapterNumber,
+                              title: c.chapterTitle,
+                              sourceId: c.sourceId,
+                              sourceName: c.sourceName,
+                              chapterUrl: c.chapterUrl,
+                              baseUrl: c.baseUrl,
+                            }));
                           onOpenReader({
                             seriesId: item.seriesId,
                             mangaKey: item.mangaId,
@@ -257,8 +259,9 @@ export function DownloadManager({
                             sourceName: item.sourceName,
                             chapterUrl: item.chapterUrl,
                             baseUrl: item.baseUrl,
-                          })
-                        }
+                            chapters: seriesChapters,
+                          });
+                        }}
                         className="flex min-h-[44px] min-w-0 flex-1 items-center justify-between gap-2 text-left"
                       >
                         <div className="min-w-0 flex-1">

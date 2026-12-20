@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import type { ReaderSettings } from './reader-settings';
 import { useSyncExternalStore } from 'react';
 import { isNativeRuntime } from '../nativeHttp';
 import type { CatalogSourceItem } from '../types';
@@ -167,7 +168,19 @@ interface BakalistBridgePluginInterface {
     sourceName: string;
     pages: string[];
     headers?: Record<string, string>;
+    settings?: ReaderSettings;
   }): Promise<{ opened: boolean }>;
+  addListener?(
+    eventName: 'chapterEnd',
+    listenerFunc: (event: BakalistChapterEndEvent) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
+}
+
+export interface BakalistChapterEndEvent {
+  title: string;
+  chapter: string;
+  currentPage: number;
+  totalPages: number;
 }
 
 const BakalistBridge = registerPlugin<BakalistBridgePluginInterface>('BakalistBridge');
@@ -618,6 +631,7 @@ export async function openBridgeNativeReader(opts: {
   sourceName: string;
   pages: string[];
   headers?: Record<string, string>;
+  settings?: ReaderSettings;
 }): Promise<boolean> {
   if (!isBakalistBridgeAvailable()) return false;
   const cleanPages = opts.pages.map((u) => u.trim()).filter(Boolean);
@@ -628,8 +642,37 @@ export async function openBridgeNativeReader(opts: {
     sourceName: opts.sourceName,
     pages: cleanPages,
     headers: opts.headers ?? {},
+    settings: opts.settings,
   });
   return Boolean(res?.opened);
+}
+
+export function subscribeNativeChapterEnd(
+  listener: (event: BakalistChapterEndEvent) => void,
+): () => void {
+  if (!isBakalistBridgeAvailable() || typeof BakalistBridge.addListener !== 'function') {
+    return () => {};
+  }
+  let removed = false;
+  let removeHandle: (() => Promise<void>) | null = null;
+  void BakalistBridge.addListener('chapterEnd', listener)
+    .then((handle) => {
+      if (removed) {
+        void handle.remove();
+      } else {
+        removeHandle = () => handle.remove();
+      }
+    })
+    .catch(() => {
+      // Ignore listener registration errors on older APK builds
+    });
+  return () => {
+    removed = true;
+    if (removeHandle) {
+      void removeHandle();
+      removeHandle = null;
+    }
+  };
 }
 
 export function isBridgeCloudflareError(error: unknown): boolean {

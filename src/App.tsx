@@ -52,6 +52,8 @@ import type {
   CatalogSourceItem,
   MyListItem,
   RankingItem,
+  ReaderChapterItem,
+  ReaderOpenPayload,
   ReleaseItem,
   RpgState,
   SeriesDetail,
@@ -199,17 +201,7 @@ export function App() {
   const [bannerStage, setBannerStage] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
-  const [readerState, setReaderState] = useState<{
-    seriesId: number;
-    mangaKey?: string;
-    chapterId?: string;
-    title: string;
-    chapter: number;
-    sourceId: string;
-    sourceName?: string;
-    chapterUrl?: string;
-    baseUrl?: string;
-  } | null>(null);
+  const [readerState, setReaderState] = useState<ReaderOpenPayload | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const destRef = useRef(dest);
@@ -1353,8 +1345,25 @@ export function App() {
           sourceName={readerState.sourceName}
           chapterUrl={readerState.chapterUrl}
           baseUrl={readerState.baseUrl}
+          chapters={readerState.chapters}
+          listId={myList.find((m) => m.seriesId === readerState.seriesId)?.listId}
           customHeaders={settings.sourceHeaders?.[readerState.sourceId]}
           preferNativeReader={settings.preferNativeReader}
+          onSelectChapter={(next: ReaderChapterItem) =>
+            setReaderState((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    chapterId: next.chapterId,
+                    chapter: next.chapter,
+                    sourceId: next.sourceId,
+                    sourceName: next.sourceName,
+                    chapterUrl: next.chapterUrl,
+                    baseUrl: next.baseUrl,
+                  }
+                : prev,
+            )
+          }
           onClose={() => setReaderState(null)}
           onMarkRead={handleMarkReadFromReader}
         />

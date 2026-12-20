@@ -52,6 +52,7 @@ import type {
   Chapter,
   ChapterInfo,
   PersistedChapterState,
+  ReaderOpenPayload,
   SourceMangaResult,
 } from '../types';
 import { ExtensionIcon, MangaCover } from './Common';
@@ -179,17 +180,7 @@ export function SourcesWorkspace({
   onUpdateSettings?: (next: AccountSettings) => void;
   onTogglePin?: (sourceId: string) => void;
   onOpenSourcesManager?: (tab?: 'installed' | 'catalog') => void;
-  onOpenReader: (payload: {
-    seriesId: number;
-    mangaKey?: string;
-    chapterId?: string;
-    title: string;
-    chapter: number;
-    sourceId: string;
-    sourceName?: string;
-    chapterUrl?: string;
-    baseUrl?: string;
-  }) => void;
+  onOpenReader: (payload: ReaderOpenPayload) => void;
   onChaptersCountChange?: (count: number) => void;
   onSyncReadProgress?: (seriesId: number, chapter: number) => void;
   onNotify?: (message: string) => void;
@@ -1541,6 +1532,17 @@ export function SourcesWorkspace({
                         if (seriesId > 0) {
                           onSyncReadProgress?.(seriesId, chapterNum);
                         }
+                        const readerChapters = [...filteredChapters]
+                          .sort((a, b) => a.model.chapterNumber - b.model.chapterNumber)
+                          .map((entry) => ({
+                            chapterId: entry.raw.id,
+                            chapter: entry.model.chapterNumber,
+                            title: entry.raw.title,
+                            sourceId: entry.raw.sourceId,
+                            sourceName: entry.raw.sourceName,
+                            chapterUrl: entry.raw.url,
+                            baseUrl: entry.raw.baseUrl,
+                          }));
                         onOpenReader({
                           seriesId,
                           mangaKey,
@@ -1551,6 +1553,7 @@ export function SourcesWorkspace({
                           sourceName: ch.sourceName,
                           chapterUrl: ch.url,
                           baseUrl: ch.baseUrl,
+                          chapters: readerChapters,
                         });
                       }}
                       className="flex min-h-[52px] min-w-0 flex-1 items-center justify-between gap-2 px-3 py-2 text-left"

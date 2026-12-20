@@ -2,6 +2,7 @@ package __APP_ID__.reader
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -16,7 +17,9 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
+import __APP_ID__.BakalistBridgePlugin
 import __APP_ID__.TachiyomiRuntimeBridge
 import coil.ImageLoader
 import coil.request.ImageRequest
@@ -29,15 +32,39 @@ class NativeReaderActivity : AppCompatActivity() {
     private lateinit var recyclerView: RecyclerView
     private lateinit var imageLoader: ImageLoader
     private var pages: List<String> = emptyList()
+    private var chapterEndNotified: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val mangaTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Manga" }
-        val chapterLabel = intent.getStringExtra(EXTRA_CHAPTER).orEmpty()
+        val rawChapterLabel = intent.getStringExtra(EXTRA_CHAPTER).orEmpty()
+        val chapterLabel = rawChapterLabel
+            .trim()
+            .replace(Regex("^(?:cap(?:[íi]tulo)?\\.?\\s*)+", RegexOption.IGNORE_CASE), "")
+            .trim()
         val sourceName = intent.getStringExtra(EXTRA_SOURCE_NAME).orEmpty().ifBlank { "Fuente nativa" }
         pages = intent.getStringArrayListExtra(EXTRA_PAGES)?.filter { it.isNotBlank() } ?: emptyList()
         val headersMap = parseHeadersJson(intent.getStringExtra(EXTRA_HEADERS_JSON))
+        val settingsObj = runCatching {
+            val raw = intent.getStringExtra(EXTRA_SETTINGS_JSON)
+            if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+        }.getOrElse { JSONObject() }
+
+        val readingMode = settingsObj.optString("readingMode", "webtoon")
+        val rotation = settingsObj.optString("rotation", "original")
+        val sidePaddingPct = settingsObj.optInt("sidePadding", 0).coerceIn(0, 100)
+        val sidePadPx = ((resources.displayMetrics.widthPixels * (sidePaddingPct / 100f)) * 0.35f).toInt()
+
+        requestedOrientation = when (rotation) {
+            "free" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
+            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            "lockedPortrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            "lockedLandscape" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            "reversePortrait" -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
 
         val baseClient: OkHttpClient = runCatching {
             TachiyomiRuntimeBridge.getNetworkHelper(this).client
@@ -94,7 +121,7 @@ class NativeReaderActivity : AppCompatActivity() {
         }
 
         val titleTv = TextView(this).apply {
-            text = if (chapterLabel.isNotBlank()) "$mangaTitle · Cap $chapterLabel" else mangaTitle
+            text = if (chapterLabel.isNotBlank()) "$mangaTitle · Cap. $chapterLabel" else mangaTitle
             setTextColor(Color.WHITE)
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
@@ -136,23 +163,48 @@ class NativeReaderActivity : AppCompatActivity() {
             }
             root.addView(emptyView)
         } else {
-            val layoutManager = LinearLayoutManager(this)
+            val isHorizontalPaged = readingMode == "ltr" || readingMode == "rtl"
+            val isVerticalPaged = readingMode == "vertical"
+            val isReverse = readingMode == "rtl"
+            val itemGapDp = if (readingMode == "webtoon-divided") 8 else if (readingMode == "webtoon") 0 else 4
+            val layoutManager = LinearLayoutManager(
+                this,
+                if (isHorizontalPaged) LinearLayoutManager.HORIZONTAL else LinearLayoutManager.VERTICAL,
+                isReverse,
+            )
             recyclerView = RecyclerView(this).apply {
                 this.layoutManager = layoutManager
+                setPadding(sidePadPx, 0, sidePadPx, 0)
+                clipToPadding = false
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     0,
                     1f,
                 )
-                adapter = PageAdapter(pages, imageLoader, headersMap)
+                adapter = PageAdapter(pages, imageLoader, headersMap, itemGapDp, isHorizontalPaged || isVerticalPaged)
                 addOnScrollListener(object : RecyclerView.OnScrollListener() {
                     override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
-                        val pos = layoutManager.findFirstVisibleItemPosition()
-                        if (pos >= 0 && pages.isNotEmpty()) {
-                            pageCounterView.text = "${pos + 1} / ${pages.size}"
+                        val firstPos = layoutManager.findFirstVisibleItemPosition()
+                        val lastPos = layoutManager.findLastVisibleItemPosition()
+                        if (firstPos >= 0 && pages.isNotEmpty()) {
+                            val displayPos = if (lastPos >= pages.size - 1) lastPos else firstPos
+                            pageCounterView.text = "${displayPos + 1} / ${pages.size}"
+                            if (!chapterEndNotified && lastPos >= pages.size - 1) {
+                                chapterEndNotified = true
+                                pageCounterView.text = "${pages.size} / ${pages.size} ✓"
+                                BakalistBridgePlugin.notifyChapterEnd(
+                                    title = mangaTitle,
+                                    chapter = chapterLabel,
+                                    currentPage = lastPos,
+                                    totalPages = pages.size,
+                                )
+                            }
                         }
                     }
                 })
+            }
+            if (isHorizontalPaged || isVerticalPaged) {
+                PagerSnapHelper().attachToRecyclerView(recyclerView)
             }
             root.addView(recyclerView)
         }
@@ -183,6 +235,8 @@ class NativeReaderActivity : AppCompatActivity() {
         private val items: List<String>,
         private val loader: ImageLoader,
         private val headers: Map<String, String>,
+        private val gapDp: Int,
+        private val fillViewport: Boolean,
     ) : RecyclerView.Adapter<PageViewHolder>() {
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageViewHolder {
@@ -190,19 +244,22 @@ class NativeReaderActivity : AppCompatActivity() {
                 setBackgroundColor(Color.parseColor("#0F1523"))
                 layoutParams = RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    if (fillViewport) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply {
-                    bottomMargin = dp(4)
+                    if (!fillViewport) {
+                        bottomMargin = dp(gapDp)
+                    }
                 }
                 minimumHeight = dp(240)
             }
 
             val imageView = ImageView(parent.context).apply {
-                adjustViewBounds = true
+                adjustViewBounds = !fillViewport
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    if (fillViewport) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER,
                 )
             }
 
@@ -287,6 +344,7 @@ class NativeReaderActivity : AppCompatActivity() {
         private const val EXTRA_SOURCE_NAME = "extra_source_name"
         private const val EXTRA_PAGES = "extra_pages"
         private const val EXTRA_HEADERS_JSON = "extra_headers_json"
+        private const val EXTRA_SETTINGS_JSON = "extra_settings_json"
 
         fun createIntent(
             context: Context,
@@ -295,6 +353,7 @@ class NativeReaderActivity : AppCompatActivity() {
             sourceName: String,
             pages: ArrayList<String>,
             headersJson: String,
+            settingsJson: String = "{}",
         ): Intent {
             return Intent(context, NativeReaderActivity::class.java).apply {
                 putExtra(EXTRA_TITLE, title)
@@ -302,6 +361,7 @@ class NativeReaderActivity : AppCompatActivity() {
                 putExtra(EXTRA_SOURCE_NAME, sourceName)
                 putStringArrayListExtra(EXTRA_PAGES, pages)
                 putExtra(EXTRA_HEADERS_JSON, headersJson)
+                putExtra(EXTRA_SETTINGS_JSON, settingsJson)
             }
         }
     }

@@ -40,6 +40,7 @@ export function useSettings() {
       anilistClientId: next.anilistClientId?.trim() || undefined,
       // Stored strictly in localStorage; stripped by buildCloudSafeSettings().
       anilistToken: next.anilistToken?.trim() || undefined,
+      bakaUpdatesToken: next.bakaUpdatesToken?.trim() || undefined,
       appMode: readStoredAppMode(),
       // Cloud sync requires an active Supabase configuration/session in this build.
       syncedToCloud: false,

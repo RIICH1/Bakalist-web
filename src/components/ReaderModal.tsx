@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -8,6 +9,7 @@ import {
   HardDrive,
   RefreshCw,
   Rows3,
+  Settings,
   Smartphone,
   X,
 } from 'lucide-react';
@@ -21,14 +23,27 @@ import { fetchNativeImageObjectUrl, isNativeRuntime } from '../nativeHttp';
 import {
   isBakalistBridgeAvailable,
   openBridgeNativeReader,
+  subscribeNativeChapterEnd,
 } from '../services/bakalistBridge';
+import {
+  findBakaUpdatesId,
+  updateBakaUpdatesProgress,
+} from '../services/baka-updates';
 import {
   chapterDownloader,
   type LocalPageAsset,
 } from '../services/chapter-downloader';
+import {
+  formatCleanChapterNumber,
+  getReaderSettings,
+  saveReaderSettings,
+  type ReaderSettings as ReaderSettingsData,
+} from '../services/reader-settings';
+import { readStoredUserSettings } from '../services/user-settings-storage';
 import { getChapterStateKey, useAppStore } from '../store/appStore';
-import type { SourceCustomHeaders } from '../types';
+import type { ReaderChapterItem, SourceCustomHeaders } from '../types';
 import { getRefererForSource, ProxyImage } from './ProxyImage';
+import { ReaderSettings } from './ReaderSettings';
 
 export function ReaderModal({
   seriesId,
@@ -40,8 +55,11 @@ export function ReaderModal({
   sourceName,
   chapterUrl,
   baseUrl,
+  chapters,
+  listId,
   customHeaders,
   preferNativeReader,
+  onSelectChapter,
   onClose,
   onMarkRead,
 }: {
@@ -54,8 +72,11 @@ export function ReaderModal({
   sourceName?: string;
   chapterUrl?: string;
   baseUrl?: string;
+  chapters?: ReaderChapterItem[];
+  listId?: number;
   customHeaders?: SourceCustomHeaders;
   preferNativeReader?: boolean;
+  onSelectChapter?: (next: ReaderChapterItem) => void;
   onClose: () => void;
   onMarkRead: (seriesId: number, chapter: number) => void;
 }) {
@@ -66,8 +87,10 @@ export function ReaderModal({
   const [error, setError] = useState<string | undefined>(undefined);
   const [requiresHeaders, setRequiresHeaders] = useState(false);
   const [resolvedSourceName, setResolvedSourceName] = useState(sourceName || sourceId);
-  const [mode, setMode] = useState<'LONG_STRIP' | 'PAGED_RTL'>('LONG_STRIP');
   const [currentPage, setCurrentPage] = useState(0);
+  const [isAtEnd, setIsAtEnd] = useState(false);
+  const [autoAdvanceCountdown, setAutoAdvanceCountdown] = useState<number | null>(null);
+  const [autoAdvanceCancelled, setAutoAdvanceCancelled] = useState(false);
   const [marked, setMarked] = useState(false);
   const [failedPages, setFailedPages] = useState<Record<number, boolean>>({});
   const [pageRetries, setPageRetries] = useState<Record<number, number>>({});
@@ -75,12 +98,62 @@ export function ReaderModal({
   const [solvingCf, setSolvingCf] = useState(false);
   const [cfProgress, setCfProgress] = useState<{ elapsed: number; total: number } | null>(null);
   const [slowLoadHint, setSlowLoadHint] = useState(false);
+  const seriesSettingsKey = mangaKey || String(seriesId);
+  const chapterKey = `${seriesSettingsKey}::${chapterId || ''}::${chapterUrl || ''}::${chapter}`;
+  const cleanChapter = formatCleanChapterNumber(chapter);
+  const [readerSettings, setReaderSettings] = useState<ReaderSettingsData>(() =>
+    getReaderSettings(seriesSettingsKey),
+  );
+  const [showSettings, setShowSettings] = useState(false);
+  const [zoomed, setZoomed] = useState(false);
   const [openingNativeReader, setOpeningNativeReader] = useState(false);
   const [nativeReaderNotice, setNativeReaderNotice] = useState<string | null>(null);
   const attemptedNativeRef = useRef<Record<number, boolean>>({});
   const autoOpenedNativeRef = useRef(false);
+  const completedChapterRef = useRef<string | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const extensionHeadersRef = useRef<Record<string, string>>({});
   const blobUrlsRef = useRef<string[]>([]);
+
+  const nextChapter = useMemo<ReaderChapterItem | null>(() => {
+    if (!chapters || chapters.length === 0) return null;
+    const exactIdx = chapters.findIndex(
+      (c) =>
+        (chapterId && c.chapterId && c.chapterId === chapterId) ||
+        (chapterUrl && c.chapterUrl && c.chapterUrl === chapterUrl),
+    );
+    if (exactIdx >= 0) {
+      return chapters[exactIdx + 1] ?? null;
+    }
+    const higher = chapters.find((c) => c.chapter > chapter);
+    return higher ?? null;
+  }, [chapter, chapterId, chapterUrl, chapters]);
+
+  useEffect(() => {
+    setReaderSettings(getReaderSettings(seriesSettingsKey));
+    setZoomed(false);
+  }, [seriesSettingsKey]);
+
+  useEffect(() => {
+    setMarked(false);
+    setIsAtEnd(false);
+    setCurrentPage(0);
+    setAutoAdvanceCancelled(false);
+    setAutoAdvanceCountdown(null);
+    setZoomed(false);
+    completedChapterRef.current = null;
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+  }, [chapterKey]);
+
+  const isPagedMode =
+    readerSettings.readingMode === 'ltr' ||
+    readerSettings.readingMode === 'rtl' ||
+    readerSettings.readingMode === 'vertical';
+  const isRtlMode = readerSettings.readingMode === 'rtl';
+  const isWebtoonDivided = readerSettings.readingMode === 'webtoon-divided';
+  const sidePaddingPct = Math.round((readerSettings.sidePadding / 100) * 35);
 
   const revokeBlobUrls = useCallback(() => {
     for (const u of blobUrlsRef.current) {
@@ -220,10 +293,11 @@ export function ReaderModal({
     try {
       const opened = await openBridgeNativeReader({
         title,
-        chapter: `Cap. ${chapter}`,
+        chapter: cleanChapter,
         sourceName: resolvedSourceName,
         pages: httpPages,
         headers: buildNativeHeaders(httpPages[0]),
+        settings: readerSettings,
       });
       if (!opened) {
         setNativeReaderNotice('No se pudo abrir el lector nativo; continuando en el lector web.');
@@ -234,7 +308,7 @@ export function ReaderModal({
     } finally {
       setOpeningNativeReader(false);
     }
-  }, [buildNativeHeaders, chapter, hasOnlineHttpPages, openingNativeReader, pages, resolvedSourceName, title]);
+  }, [buildNativeHeaders, cleanChapter, hasOnlineHttpPages, openingNativeReader, pages, readerSettings, resolvedSourceName, title]);
 
   useEffect(() => {
     if (!preferNativeReader || loading || !canOpenNativeReader || autoOpenedNativeRef.current) {
@@ -243,6 +317,118 @@ export function ReaderModal({
     autoOpenedNativeRef.current = true;
     void handleOpenNativeReader();
   }, [canOpenNativeReader, handleOpenNativeReader, loading, preferNativeReader]);
+
+  const markChapterCompleted = useCallback(async () => {
+    if (completedChapterRef.current === chapterKey) return;
+    completedChapterRef.current = chapterKey;
+
+    if (mangaKey) {
+      const stateKey = getChapterStateKey({
+        url: chapterUrl,
+        id: chapterId,
+        sourceId,
+        number: chapter,
+        title,
+      });
+      useAppStore.getState().setChapterState(mangaKey, stateKey, { read: true });
+    }
+    onMarkRead(seriesId, chapter);
+    setMarked(true);
+
+    const bakaToken = readStoredUserSettings().bakaUpdatesToken?.trim();
+    if (bakaToken) {
+      try {
+        const muId = seriesId > 0 ? String(seriesId) : await findBakaUpdatesId(title);
+        if (muId) {
+          await updateBakaUpdatesProgress(bakaToken, muId, chapter, listId);
+        }
+      } catch {
+        // Keep local completion even if Baka-Updates sync fails
+      }
+    }
+  }, [chapter, chapterId, chapterKey, chapterUrl, listId, mangaKey, onMarkRead, seriesId, sourceId, title]);
+
+  const handleNextChapter = useCallback(() => {
+    setAutoAdvanceCountdown(null);
+    void markChapterCompleted();
+    if (nextChapter && onSelectChapter) {
+      onSelectChapter(nextChapter);
+    }
+  }, [markChapterCompleted, nextChapter, onSelectChapter]);
+
+  useEffect(() => {
+    if (loading || pages.length === 0) {
+      setIsAtEnd(false);
+      return;
+    }
+    if (isPagedMode) {
+      setIsAtEnd(currentPage >= pages.length - 1);
+    }
+  }, [currentPage, isPagedMode, loading, pages.length]);
+
+  const handleScrollProgress = useCallback(() => {
+    if (isPagedMode || loading || pages.length === 0) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (maxScroll <= 16) {
+      setCurrentPage(pages.length - 1);
+      setIsAtEnd(true);
+      return;
+    }
+    const ratio = Math.max(0, Math.min(1, el.scrollTop / maxScroll));
+    const approxPage = Math.min(pages.length - 1, Math.floor(ratio * pages.length));
+    setCurrentPage(approxPage);
+    setIsAtEnd(maxScroll - el.scrollTop <= 120);
+  }, [isPagedMode, loading, pages.length]);
+
+  useEffect(() => {
+    if (isPagedMode || loading || pages.length === 0) return;
+    const timer = setTimeout(handleScrollProgress, 250);
+    return () => clearTimeout(timer);
+  }, [handleScrollProgress, isPagedMode, loading, pages.length]);
+
+  useEffect(() => {
+    if (
+      !isAtEnd ||
+      loading ||
+      pages.length === 0 ||
+      !readerSettings.autoAdvance ||
+      !nextChapter ||
+      !onSelectChapter ||
+      autoAdvanceCancelled ||
+      showSettings
+    ) {
+      setAutoAdvanceCountdown(null);
+      return;
+    }
+    setAutoAdvanceCountdown(2);
+    const tick = setTimeout(() => setAutoAdvanceCountdown(1), 1000);
+    const advance = setTimeout(() => {
+      handleNextChapter();
+    }, 2000);
+    return () => {
+      clearTimeout(tick);
+      clearTimeout(advance);
+    };
+  }, [
+    autoAdvanceCancelled,
+    handleNextChapter,
+    isAtEnd,
+    loading,
+    nextChapter,
+    onSelectChapter,
+    pages.length,
+    readerSettings.autoAdvance,
+    showSettings,
+  ]);
+
+  useEffect(() => {
+    return subscribeNativeChapterEnd(() => {
+      setIsAtEnd(true);
+      void markChapterCompleted();
+    });
+  }, [markChapterCompleted]);
 
   function getPageSrc(rawSrc: string, idx: number): string {
     if (nativeImageFallbacks[idx]) return nativeImageFallbacks[idx];
@@ -338,30 +524,20 @@ export function ReaderModal({
         </button>
         <div className="min-w-0 flex-1 px-2 text-center">
           <h2 className="truncate text-sm font-bold text-white">
-            {title} · Cap {chapter}
+            {title} · Cap. {cleanChapter}
           </h2>
           <p className="truncate text-[10px] text-[#8A93A6]">
             {resolvedSourceName}
-            {pages.length > 0 ? ` · ${pages.length} páginas` : ''}
+            {pages.length > 0 ? ` · ${currentPage + 1} / ${pages.length}` : ''}
+            {isAtEnd && pages.length > 0 && !loading ? (
+              <span className="ml-1.5 font-semibold text-[#00D68F]">✓ Completado</span>
+            ) : null}
           </p>
         </div>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => {
-              if (mangaKey) {
-                const stateKey = getChapterStateKey({
-                  url: chapterUrl,
-                  id: chapterId,
-                  sourceId,
-                  number: chapter,
-                  title,
-                });
-                useAppStore.getState().setChapterState(mangaKey, stateKey, { read: true });
-              }
-              onMarkRead(seriesId, chapter);
-              setMarked(true);
-            }}
+            onClick={() => void markChapterCompleted()}
             className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
               marked ? 'bg-[#00D68F]/20 text-[#00D68F]' : 'bg-[#2D5BFF] text-white'
             }`}
@@ -371,12 +547,26 @@ export function ReaderModal({
           </button>
           <button
             type="button"
-            onClick={() => setMode((m) => (m === 'LONG_STRIP' ? 'PAGED_RTL' : 'LONG_STRIP'))}
+            onClick={() => {
+              const nextMode = isPagedMode ? 'webtoon' : 'rtl';
+              const next = { ...readerSettings, readingMode: nextMode as ReaderSettingsData['readingMode'] };
+              saveReaderSettings(seriesSettingsKey, next);
+              setReaderSettings(next);
+            }}
             aria-label="Cambiar modo"
-            title={mode === 'LONG_STRIP' ? 'Cambiar a Paginado RTL' : 'Cambiar a Tira larga'}
+            title={isPagedMode ? 'Cambiar a Tira continua' : 'Cambiar a Paginado RTL'}
             className="rounded-lg bg-[#1A2233] p-1.5 text-white"
           >
-            {mode === 'LONG_STRIP' ? <Columns2 className="h-4 w-4" /> : <Rows3 className="h-4 w-4" />}
+            {!isPagedMode ? <Columns2 className="h-4 w-4" /> : <Rows3 className="h-4 w-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowSettings(true)}
+            aria-label="Configuración del lector"
+            title="Configuración del lector"
+            className="rounded-lg bg-[#1A2233] p-1.5 text-white hover:bg-[#232D42]"
+          >
+            <Settings className="h-4 w-4" />
           </button>
         </div>
       </header>
@@ -425,7 +615,11 @@ export function ReaderModal({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto">
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScrollProgress}
+        className="flex-1 overflow-y-auto"
+      >
         {loading ? (
           <div className="flex flex-col items-center justify-center gap-3 py-24 text-center">
             <RefreshCw className="h-6 w-6 animate-spin text-[#6EA8FF]" />
@@ -474,10 +668,26 @@ export function ReaderModal({
               </div>
             </div>
           </div>
-        ) : mode === 'LONG_STRIP' ? (
-          <div className="mx-auto max-w-2xl space-y-1 py-2">
+        ) : !isPagedMode ? (
+          <div
+            className={`mx-auto max-w-2xl py-2 ${isWebtoonDivided ? 'space-y-2' : 'space-y-0'}`}
+            style={{
+              paddingLeft: `${sidePaddingPct}%`,
+              paddingRight: `${sidePaddingPct}%`,
+            }}
+            onDoubleClick={() => {
+              if (readerSettings.doubleTapToZoom && !readerSettings.disableZoom) {
+                setZoomed((z) => !z);
+              }
+            }}
+          >
             {pages.map((rawSrc, idx) => (
-              <div key={`${idx}-${rawSrc}`} className="relative bg-[#111827]">
+              <div
+                key={`${idx}-${rawSrc}`}
+                className={`relative overflow-hidden bg-[#111827] ${
+                  zoomed && !readerSettings.disableZoom ? 'scale-[1.6] origin-top transition-transform' : 'transition-transform'
+                }`}
+              >
                 {failedPages[idx] ? (
                   <div className="flex flex-col items-center justify-center gap-2 border border-white/10 py-14 text-center">
                     <AlertTriangle className="h-5 w-5 text-[#FFB800]" />
@@ -502,14 +712,53 @@ export function ReaderModal({
                     loading={idx < 3 ? 'eager' : 'lazy'}
                     retryCount={pageRetries[idx] ?? 0}
                     onError={() => void handlePageError(rawSrc, idx)}
-                    className="mx-auto block w-full"
+                    className={`mx-auto block w-full ${readerSettings.cropBorders ? 'object-cover' : ''}`}
                   />
                 )}
               </div>
             ))}
           </div>
         ) : (
-          <div className="flex h-full flex-col items-center justify-center p-4">
+          <div
+            className="flex h-full flex-col items-center justify-center p-4"
+            style={{
+              paddingLeft: `${sidePaddingPct}%`,
+              paddingRight: `${sidePaddingPct}%`,
+            }}
+            onClick={(e) => {
+              if (readerSettings.touchZones === 'disabled') return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+              const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+              const invertH =
+                readerSettings.invertTouchZones === 'horizontal' ||
+                readerSettings.invertTouchZones === 'both';
+              const invertV =
+                readerSettings.invertTouchZones === 'vertical' ||
+                readerSettings.invertTouchZones === 'both';
+              let action: 'prev' | 'next' | null = null;
+              if (readerSettings.touchZones === 'l-shape') {
+                action = relY < 0.35 && relX < 0.65 ? 'prev' : relY > 0.65 || relX > 0.65 ? 'next' : null;
+              } else if (relX < 0.35) {
+                action = isRtlMode ? 'next' : 'prev';
+              } else if (relX > 0.65) {
+                action = isRtlMode ? 'prev' : 'next';
+              }
+              if (action && ((invertH && relY >= 0.35 && relY <= 0.65) || (invertV && (relY < 0.35 || relY > 0.65)))) {
+                action = action === 'next' ? 'prev' : 'next';
+              }
+              if (action === 'next') {
+                setCurrentPage((p) => Math.min(pages.length - 1, p + 1));
+              } else if (action === 'prev') {
+                setCurrentPage((p) => Math.max(0, p - 1));
+              }
+            }}
+            onDoubleClick={() => {
+              if (readerSettings.doubleTapToZoom && !readerSettings.disableZoom) {
+                setZoomed((z) => !z);
+              }
+            }}
+          >
             {failedPages[currentPage] ? (
               <div className="flex max-w-sm flex-col items-center justify-center gap-3 rounded-2xl border border-white/10 bg-[#1A2233] p-6 text-center">
                 <AlertTriangle className="h-6 w-6 text-[#FFB800]" />
@@ -534,35 +783,120 @@ export function ReaderModal({
                 loading="eager"
                 retryCount={pageRetries[currentPage] ?? 0}
                 onError={() => void handlePageError(pages[currentPage], currentPage)}
-                className="max-h-[78vh] w-auto rounded-lg object-contain"
+                className={`max-h-[78vh] w-auto rounded-lg object-contain transition-transform ${
+                  zoomed && !readerSettings.disableZoom ? 'scale-[1.75]' : ''
+                }`}
               />
             )}
-            <div className="mt-4 flex items-center gap-4">
+            <div
+              className="mt-4 flex items-center gap-4"
+              onClick={(e) => e.stopPropagation()}
+            >
               <button
                 type="button"
-                disabled={currentPage >= pages.length - 1}
-                onClick={() => setCurrentPage((p) => Math.min(pages.length - 1, p + 1))}
+                disabled={isRtlMode ? currentPage >= pages.length - 1 : currentPage <= 0}
+                onClick={() =>
+                  setCurrentPage((p) =>
+                    isRtlMode ? Math.min(pages.length - 1, p + 1) : Math.max(0, p - 1),
+                  )
+                }
                 className="inline-flex items-center gap-1 rounded-lg bg-[#1A2233] px-3 py-1.5 text-xs text-white disabled:opacity-40"
               >
                 <ChevronLeft className="h-4 w-4" />
-                Siguiente (RTL)
+                {isRtlMode ? 'Siguiente (RTL)' : 'Anterior'}
               </button>
               <span className="text-xs text-[#8A93A6]">
                 Página {currentPage + 1} de {pages.length}
               </span>
               <button
                 type="button"
-                disabled={currentPage <= 0}
-                onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
+                disabled={isRtlMode ? currentPage <= 0 : currentPage >= pages.length - 1}
+                onClick={() =>
+                  setCurrentPage((p) =>
+                    isRtlMode ? Math.max(0, p - 1) : Math.min(pages.length - 1, p + 1),
+                  )
+                }
                 className="inline-flex items-center gap-1 rounded-lg bg-[#1A2233] px-3 py-1.5 text-xs text-white disabled:opacity-40"
               >
-                Anterior
+                {isRtlMode ? 'Anterior' : 'Siguiente'}
                 <ChevronRight className="h-4 w-4" />
               </button>
             </div>
           </div>
         )}
       </div>
+
+      {isAtEnd && !loading && pages.length > 0 && (
+        <div className="fixed right-0 bottom-0 left-0 z-[60] bg-gradient-to-t from-[#0B0F1A] via-[#0B0F1A]/95 to-transparent px-4 pt-8 pb-4">
+          <div className="mx-auto max-w-xl">
+            <div className="flex gap-2.5">
+              {nextChapter && onSelectChapter ? (
+                <button
+                  type="button"
+                  onClick={handleNextChapter}
+                  className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#8B5CF6] py-3 text-sm font-bold text-white shadow-lg transition hover:bg-[#7C3AED]"
+                >
+                  <span>
+                    {autoAdvanceCountdown !== null
+                      ? `Siguiente capítulo (${autoAdvanceCountdown}s)`
+                      : `Siguiente capítulo${nextChapter.chapter ? ` · Cap. ${formatCleanChapterNumber(nextChapter.chapter)}` : ''}`}
+                  </span>
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void markChapterCompleted()}
+                  className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#00D68F]/20 py-3 text-sm font-bold text-[#00D68F]"
+                >
+                  <Check className="h-4 w-4" />
+                  <span>{marked ? 'Último capítulo leído' : 'Marcar último como leído'}</span>
+                </button>
+              )}
+              {autoAdvanceCountdown !== null && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAutoAdvanceCancelled(true);
+                    setAutoAdvanceCountdown(null);
+                  }}
+                  className="rounded-xl bg-[#1A2233] px-3 py-3 text-xs font-semibold text-[#CBD5E1] hover:bg-[#232D42]"
+                >
+                  Pausar
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Cerrar lector"
+                className="rounded-xl bg-[#1A2233] px-4 py-3 text-sm font-bold text-white hover:bg-[#232D42]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-2 text-center text-[11px] text-[#8A93A6]">
+              Capítulo {cleanChapter} completado
+              {nextChapter && onSelectChapter
+                ? ` · ${readerSettings.autoAdvance && !autoAdvanceCancelled ? 'Auto-avance activo' : 'Toca para continuar'}`
+                : ' · No hay más capítulos disponibles'}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {showSettings && (
+        <ReaderSettings
+          settings={readerSettings}
+          onClose={() => setShowSettings(false)}
+          onSave={(next) => {
+            saveReaderSettings(seriesSettingsKey, next);
+            setReaderSettings(next);
+            setAutoAdvanceCancelled(false);
+            setZoomed(false);
+            setShowSettings(false);
+          }}
+        />
+      )}
     </div>
   );
 }

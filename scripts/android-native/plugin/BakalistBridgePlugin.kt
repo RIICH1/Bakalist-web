@@ -25,6 +25,7 @@ class BakalistBridgePlugin : Plugin() {
 
     override fun load() {
         super.load()
+        activeInstanceRef = java.lang.ref.WeakReference(this)
         try {
             val ctx = resolveAppContext()
             if (ctx == null) {
@@ -46,6 +47,9 @@ class BakalistBridgePlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
+        if (activeInstanceRef?.get() === this) {
+            activeInstanceRef = null
+        }
         runCatching { executor.shutdownNow() }
         super.handleOnDestroy()
     }
@@ -471,6 +475,7 @@ class BakalistBridgePlugin : Plugin() {
         val sourceName = call.getString("sourceName", "") ?: ""
         val rawPages = call.data?.opt("pages")
         val headersObj = call.getObject("headers")
+        val settingsObj = call.getObject("settings")
 
         val pages = ArrayList<String>()
         when (rawPages) {
@@ -519,6 +524,7 @@ class BakalistBridgePlugin : Plugin() {
                     sourceName = sourceName,
                     pages = pages,
                     headersJson = headersObj?.toString() ?: "{}",
+                    settingsJson = settingsObj?.toString() ?: "{}",
                 )
                 currentActivity.startActivity(intent)
                 call.resolve(JSObject().put("opened", true))
@@ -641,7 +647,34 @@ class BakalistBridgePlugin : Plugin() {
         return false
     }
 
+    private fun emitChapterEnd(
+        title: String,
+        chapter: String,
+        currentPage: Int,
+        totalPages: Int,
+    ) {
+        val data = JSObject().apply {
+            put("title", title)
+            put("chapter", chapter)
+            put("currentPage", currentPage)
+            put("totalPages", totalPages)
+        }
+        notifyListeners("chapterEnd", data)
+    }
+
     companion object {
         private const val TAG = "BakalistBridge"
+
+        @Volatile
+        private var activeInstanceRef: java.lang.ref.WeakReference<BakalistBridgePlugin>? = null
+
+        fun notifyChapterEnd(
+            title: String,
+            chapter: String,
+            currentPage: Int,
+            totalPages: Int,
+        ) {
+            activeInstanceRef?.get()?.emitChapterEnd(title, chapter, currentPage, totalPages)
+        }
     }
 }

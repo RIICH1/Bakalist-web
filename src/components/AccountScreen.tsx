@@ -50,6 +50,7 @@ import type {
   AccountSettings,
   CatalogSourceItem,
   GenrePref,
+  ReaderOpenPayload,
   UserProfile,
 } from '../types';
 import { AppHeader } from './Common';
@@ -90,17 +91,7 @@ export function AccountScreen({
   onUpdateSettings: (next: AccountSettings) => void;
   onOpenSourcesManager: (tab?: 'installed' | 'catalog') => void;
   onTogglePin: (sourceId: string) => void;
-  onOpenReader: (payload: {
-    seriesId: number;
-    mangaKey?: string;
-    chapterId?: string;
-    title: string;
-    chapter: number;
-    sourceId: string;
-    sourceName?: string;
-    chapterUrl?: string;
-    baseUrl?: string;
-  }) => void;
+  onOpenReader: (payload: ReaderOpenPayload) => void;
   onBackupRestored?: () => void;
   onNotify?: (message: string) => void;
 }) {

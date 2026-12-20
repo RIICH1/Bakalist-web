@@ -28,6 +28,7 @@ import type {
   AccountSettings,
   CatalogSourceItem,
   MyListItem,
+  ReaderOpenPayload,
   SeriesDetail,
   SeriesPreview,
   SourceMangaResult,
@@ -99,17 +100,7 @@ export function SeriesDetailModal({
   onClose: () => void;
   onAddToList: (detail: SeriesDetail) => void;
   onIncrementChapter: (item: MyListItem) => void;
-  onOpenReader: (payload: {
-    seriesId: number;
-    mangaKey?: string;
-    chapterId?: string;
-    title: string;
-    chapter: number;
-    sourceId: string;
-    sourceName?: string;
-    chapterUrl?: string;
-    baseUrl?: string;
-  }) => void;
+  onOpenReader: (payload: ReaderOpenPayload) => void;
   onSelectRelated: (id: number) => void;
   onSyncReadProgress?: (seriesId: number, chapter: number) => void;
   onNotify?: (message: string) => void;

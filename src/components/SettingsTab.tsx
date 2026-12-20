@@ -569,6 +569,70 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
           )}
         </section>
 
+        <section className="rounded-2xl border border-white/[0.06] bg-[#1A2233] p-4">
+          <div className="mb-3 flex items-center gap-2">
+            <BookOpen className="h-4 w-4 text-[#A78BFA]" />
+            <h2 className="text-xs font-bold uppercase tracking-wide text-[#A78BFA]">
+              Baka-Updates (MangaUpdates)
+            </h2>
+          </div>
+
+          <div className="mb-3">
+            <label
+              htmlFor="bakalist-baka-updates-token"
+              className="mb-1.5 block text-xs font-semibold text-[#CBD5E1]"
+            >
+              Token de Baka-Updates (opcional)
+            </label>
+            <input
+              id="bakalist-baka-updates-token"
+              type="password"
+              autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
+              value={settings.bakaUpdatesToken || ''}
+              onChange={(e) => update({ bakaUpdatesToken: e.target.value })}
+              className="w-full rounded-xl border border-white/10 bg-[#0B0F1A] px-3 py-2.5 font-mono text-xs text-white placeholder-[#5F6B80] focus:border-[#8B5CF6] focus:outline-none"
+              placeholder="Pegar token Bearer de MangaUpdates"
+            />
+            <a
+              href="https://www.mangaupdates.com/profile"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#6EA8FF] hover:underline"
+            >
+              <KeyRound className="h-3 w-3" />
+              Obtener token en MangaUpdates
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+
+          {settings.bakaUpdatesToken?.trim() ? (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[#00D68F]/30 bg-[#00D68F]/10 px-3 py-2 text-[11px] font-medium text-[#34D399]">
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                Conectado a Baka-Updates (sincronización automática al completar capítulo)
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  saveImmediate(
+                    { bakaUpdatesToken: undefined },
+                    'Token de Baka-Updates eliminado de este dispositivo.',
+                  )
+                }
+                className="shrink-0 rounded-md bg-[#EF4444]/15 px-2 py-1 text-[10px] font-semibold text-[#FCA5A5] hover:bg-[#EF4444]/25"
+              >
+                Quitar
+              </button>
+            </div>
+          ) : (
+            <p className="text-[11px] leading-relaxed text-[#8A93A6]">
+              Sin token propio: si ya iniciaste sesión con tu cuenta MangaUpdates en Bakalist, se usa esa sesión; de lo contrario, el lector funciona solo en modo local.
+            </p>
+          )}
+        </section>
+
         <section className="rounded-2xl border border-white/[0.06] bg-[#1A2233]/70 p-4">
           <div className="mb-1.5 flex items-center gap-2">
             <BookOpen className="h-4 w-4 text-[#6EA8FF]" />
@@ -609,7 +673,7 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
         <div className="flex items-center justify-center gap-1.5 text-center text-[11px] text-[#8A93A6]">
           <HardDrive className="h-3.5 w-3.5 shrink-0" />
           <span>
-            Guardado localmente en este dispositivo. El token de AniList y la contraseña ANN nunca se sincronizan con la nube.
+            Guardado localmente en este dispositivo. Los tokens personales (AniList, Baka-Updates) y la contraseña ANN nunca se sincronizan con la nube.
           </span>
         </div>
       </div>

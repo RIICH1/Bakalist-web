@@ -407,6 +407,29 @@ export interface ReaderPagesResult {
   error?: string;
 }
 
+export interface ReaderChapterItem {
+  chapterId?: string;
+  chapter: number;
+  title?: string;
+  sourceId: string;
+  sourceName?: string;
+  chapterUrl?: string;
+  baseUrl?: string;
+}
+
+export interface ReaderOpenPayload {
+  seriesId: number;
+  mangaKey?: string;
+  chapterId?: string;
+  title: string;
+  chapter: number;
+  sourceId: string;
+  sourceName?: string;
+  chapterUrl?: string;
+  baseUrl?: string;
+  chapters?: ReaderChapterItem[];
+}
+
 export type TopDestination =
   | 'releases'
   | 'database'

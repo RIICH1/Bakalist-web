@@ -12,6 +12,8 @@ export interface AppUserSettings {
   anilistClientId?: string;
   /** Stored only locally in this device; never uploaded to cloud sync. */
   anilistToken?: string;
+  /** Optional Baka-Updates (MangaUpdates) personal Bearer token stored only locally. */
+  bakaUpdatesToken?: string;
   /** Public MyAnimeList Client ID used for native Android PKCE OAuth (no secret). */
   malClientId?: string;
   appMode: 'manga' | 'anime';
@@ -53,10 +55,11 @@ export function getStoredRegion(): string {
 
 export function buildCloudSafeSettings(
   settings: AppUserSettings,
-): Omit<AppUserSettings, 'annPassword' | 'anilistToken' | 'syncedToCloud'> {
+): Omit<AppUserSettings, 'annPassword' | 'anilistToken' | 'bakaUpdatesToken' | 'syncedToCloud'> {
   const {
     annPassword: _excludedPassword,
     anilistToken: _excludedAnilistToken,
+    bakaUpdatesToken: _excludedBakaUpdatesToken,
     syncedToCloud: _excludedSyncFlag,
     ...safe
   } = settings;
