@@ -94,7 +94,9 @@ export function AnimeCalendar() {
   const [pastDayEntries, setPastDayEntries] = useState<CalendarEntry[]>([]);
   const [pastLoadedKey, setPastLoadedKey] = useState<string>('');
   const [pastInfo, setPastInfo] = useState<string>('');
+  const [pastProgressText, setPastProgressText] = useState<string>('');
   const [loadingPast, setLoadingPast] = useState(false);
+  const activePastKeyRef = useRef('');
   const [source, setSource] = useState<CalendarSource>('anilist');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -234,6 +236,7 @@ export function AnimeCalendar() {
 
   const fetchPastDay = useCallback(async (date: Date, forceRefresh = false) => {
     const key = toLocalDateKey(date);
+    activePastKeyRef.current = key;
     const memKey = `calendar-past-v1:${key}`;
     if (!forceRefresh) {
       const hit = getCached<{ entries: CalendarEntry[]; info: string }>(memKey);
@@ -241,6 +244,7 @@ export function AnimeCalendar() {
         setPastDayEntries(hit.entries);
         setPastLoadedKey(key);
         setPastInfo(hit.info);
+        setPastProgressText('');
         setLoadingPast(false);
         return;
       }
@@ -252,18 +256,41 @@ export function AnimeCalendar() {
     }
     setLoadingPast(true);
     setPastInfo('');
+    setPastProgressText('Buscando episodios en caché…');
+    if (forceRefresh) {
+      setPastDayEntries([]);
+    }
     try {
-      const res = await loadPastDayEpisodes(date, forceRefresh);
+      const res = await loadPastDayEpisodes(date, forceRefresh, {
+        onProgress: ({ entries, stage, completed, total }) => {
+          if (activePastKeyRef.current !== key) return;
+          setPastDayEntries(entries);
+          if (stage === 'cache') {
+            setPastProgressText(`Mostrando caché (${entries.length}) · consultando restantes…`);
+          } else if (stage === 'kitsu') {
+            setPastProgressText(`Consultando Kitsu (${completed}/${total})…`);
+          } else if (stage === 'jikan') {
+            setPastProgressText(`Consultando Jikan (${completed}/${total})…`);
+          } else if (stage === 'anidb') {
+            setPastProgressText(`Consultando AniDB (${completed}/${total})…`);
+          }
+        },
+      });
+      if (activePastKeyRef.current !== key) return;
       const info = `${res.entries.length} ep. exactos (${res.candidatesChecked} series activas${res.fromCache ? ' · caché' : ''})`;
       setCache(memKey, { entries: res.entries, info });
       setPastDayEntries(res.entries);
       setPastLoadedKey(key);
       setPastInfo(info);
     } catch {
+      if (activePastKeyRef.current !== key) return;
       setPastDayEntries([]);
       setPastLoadedKey(key);
     } finally {
-      setLoadingPast(false);
+      if (activePastKeyRef.current === key) {
+        setLoadingPast(false);
+        setPastProgressText('');
+      }
     }
   }, []);
 
@@ -274,8 +301,10 @@ export function AnimeCalendar() {
 
   useEffect(() => {
     if (!isPast) {
+      activePastKeyRef.current = '';
       setLoadingPast(false);
       setPastInfo('');
+      setPastProgressText('');
       return;
     }
     if (pastLoadedKey === selectedKey) return;
@@ -284,20 +313,38 @@ export function AnimeCalendar() {
       `calendar-past-v1:${selectedKey}`,
     );
     if (memHit) {
+      activePastKeyRef.current = selectedKey;
       setPastDayEntries(memHit.entries);
       setPastLoadedKey(selectedKey);
       setPastInfo(memHit.info);
+      setPastProgressText('');
       setLoadingPast(false);
       return;
     }
 
     let cancelled = false;
+    activePastKeyRef.current = selectedKey;
     setLoadingPast(true);
     setPastInfo('');
+    setPastProgressText('Buscando episodios en caché…');
     setPastDayEntries([]);
-    void loadPastDayEpisodes(selectedDate, false)
+    void loadPastDayEpisodes(selectedDate, false, {
+      onProgress: ({ entries, stage, completed, total }) => {
+        if (cancelled || activePastKeyRef.current !== selectedKey) return;
+        setPastDayEntries(entries);
+        if (stage === 'cache') {
+          setPastProgressText(`Mostrando caché (${entries.length}) · consultando restantes…`);
+        } else if (stage === 'kitsu') {
+          setPastProgressText(`Consultando Kitsu (${completed}/${total})…`);
+        } else if (stage === 'jikan') {
+          setPastProgressText(`Consultando Jikan (${completed}/${total})…`);
+        } else if (stage === 'anidb') {
+          setPastProgressText(`Consultando AniDB (${completed}/${total})…`);
+        }
+      },
+    })
       .then((res) => {
-        if (cancelled) return;
+        if (cancelled || activePastKeyRef.current !== selectedKey) return;
         const info = `${res.entries.length} ep. exactos (${res.candidatesChecked} series activas${res.fromCache ? ' · caché' : ''})`;
         setCache(`calendar-past-v1:${selectedKey}`, { entries: res.entries, info });
         setPastDayEntries(res.entries);
@@ -305,12 +352,15 @@ export function AnimeCalendar() {
         setPastInfo(info);
       })
       .catch(() => {
-        if (cancelled) return;
+        if (cancelled || activePastKeyRef.current !== selectedKey) return;
         setPastDayEntries([]);
         setPastLoadedKey(selectedKey);
       })
       .finally(() => {
-        if (!cancelled) setLoadingPast(false);
+        if (!cancelled && activePastKeyRef.current === selectedKey) {
+          setLoadingPast(false);
+          setPastProgressText('');
+        }
       });
     return () => {
       cancelled = true;
@@ -579,7 +629,7 @@ export function AnimeCalendar() {
       {isPast && loadingPast && (
         <div className="mb-3 flex items-center gap-2 rounded-xl border border-[#8B5CF6]/30 bg-[#8B5CF6]/10 px-3 py-2 text-xs text-[#C4B5FD]">
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-          <span>Consultando fechas exactas de episodios históricos…</span>
+          <span>{pastProgressText || 'Consultando fechas exactas de episodios históricos…'}</span>
         </div>
       )}
 

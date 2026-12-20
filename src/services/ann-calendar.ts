@@ -1,8 +1,14 @@
 import { requestJson } from '../nativeHttp';
 import { formatDateIntFromDate, stripHtml } from '../utils/text';
 import { getAnimeDetailsBatch, getUpcomingAnime } from './ann-api';
-import { findAniDbEpisodesForDate } from './anidb-episodes';
+import { fetchAniDbEpisodes } from './anidb-episodes';
+import {
+  buildAnimeEpisodeCacheKey,
+  getCachedEpisodesForDate,
+  setCachedEpisodes,
+} from './episode-cache';
 import { findMalEpisodesForDate } from './mal-episodes';
+import { parallelMap } from './parallel';
 
 export type CalendarSource = 'anilist' | 'ann' | 'kitsu' | 'jikan' | 'anidb';
 
@@ -797,7 +803,7 @@ export async function loadGlobalWeekSchedule(
 const KITSU_ID_CACHE_KEY = 'bakalist-kitsu-id-v1';
 const KITSU_EPS_CACHE_KEY = 'bakalist-kitsu-eps-v1';
 const PAST_DAY_CACHE_PREFIX = 'bakalist-past-day-v3-';
-const PAST_CACHE_TTL_MS = 7 * 86400 * 1000;
+const PAST_CACHE_TTL_MS = 30 * 86400 * 1000;
 const MAX_PAST_CANDIDATES = 40;
 const KITSU_PAGE_LIMIT = 20;
 
@@ -1266,12 +1272,64 @@ export function clearPastDayCache(date: Date): void {
   }
 }
 
+export interface PastDayProgressPayload {
+  entries: CalendarEntry[];
+  stage: 'cache' | 'kitsu' | 'jikan' | 'anidb' | 'done';
+  completed: number;
+  total: number;
+}
+
+export interface LoadPastDayOptions {
+  onProgress?: (payload: PastDayProgressPayload) => void;
+}
+
+function buildPastCalendarEntries(
+  a: PastCandidate,
+  targetYMD: string,
+  matched: Array<{ n: number; t: string; source: 'kitsu' | 'jikan' | 'anidb' }>,
+): CalendarEntry[] {
+  return matched.map((ep) => {
+    const isPremiere = ep.n === 1;
+    const isFinale = a.episodes > 0 && ep.n === a.episodes;
+    const kind: CalendarEntry['kind'] = isPremiere
+      ? 'premiere'
+      : isFinale
+        ? 'finale'
+        : 'episode';
+    const label = isPremiere
+      ? 'Estreno'
+      : isFinale
+        ? 'Final'
+        : `Episodio ${ep.n}`;
+    return {
+      key: `${ep.source}-${a.id}-${targetYMD}-${ep.n}`,
+      animeId: a.id,
+      title: a.title,
+      type: a.type,
+      kind,
+      label,
+      episodeTitle: ep.t || undefined,
+      airDateKey: targetYMD,
+      imageUrl: a.imageUrl,
+      country: a.country,
+      genres: a.genres,
+      rating: a.rating,
+      synopsis: a.synopsis,
+      totalEpisodes: a.episodes || null,
+      source: ep.source,
+      externalUrl: `https://anilist.co/anime/${a.id}`,
+    };
+  });
+}
+
 export async function loadPastDayEpisodes(
   targetDate: Date,
   forceRefresh = false,
+  options?: LoadPastDayOptions,
 ): Promise<{ entries: CalendarEntry[]; fromCache: boolean; candidatesChecked: number }> {
   const targetYMD = toLocalDateKey(targetDate);
   const cacheKey = `${PAST_DAY_CACHE_PREFIX}${targetYMD}`;
+  const onProgress = options?.onProgress;
 
   if (forceRefresh) {
     clearPastDayCache(targetDate);
@@ -1282,6 +1340,12 @@ export async function loadPastDayEpisodes(
       candidatesChecked: number;
     } | null>(cacheKey, null);
     if (cached && Array.isArray(cached.entries) && Date.now() - cached.ts < PAST_CACHE_TTL_MS) {
+      onProgress?.({
+        entries: cached.entries,
+        stage: 'done',
+        completed: cached.candidatesChecked ?? 0,
+        total: cached.candidatesChecked ?? 0,
+      });
       return {
         entries: cached.entries,
         fromCache: true,
@@ -1291,111 +1355,195 @@ export async function loadPastDayEpisodes(
   }
 
   const candidates = await fetchPastCandidatesForDate(targetYMD);
-  const out: CalendarEntry[] = [];
-  const batchSize = 6;
+  const total = candidates.length;
+  const collected = new Map<string, CalendarEntry>();
+  const stats = new Map<
+    string,
+    { kitsu: number; jikan: number; anidb: number; aid: number | null; src: string }
+  >();
 
-  for (let i = 0; i < candidates.length; i += batchSize) {
-    const batch = candidates.slice(i, i + batchSize);
-    await Promise.all(
-      batch.map(async (a) => {
-        let matched: Array<{ n: number; t: string; source: 'kitsu' | 'jikan' | 'anidb' }> = [];
-        let kitsuLen = 0;
-        let jikanLen = 0;
-        let anidbLen = 0;
-        let resolvedAid: number | null = null;
+  const snapshot = () =>
+    Array.from(collected.values()).sort((a, b) => a.title.localeCompare(b.title));
 
-        // 1) Kitsu
-        const kitsuId = await resolveKitsuAnimeId(a.title, a.idMal);
-        if (kitsuId) {
-          const eps = await findKitsuEpisodesForDate(kitsuId, targetYMD, a.startDateKey, a.episodes);
-          kitsuLen = eps.length;
-          if (eps.length > 0) {
-            matched = eps.map((ep) => ({ n: ep.n, t: ep.t, source: 'kitsu' as const }));
-          }
-        }
+  const addMatches = (
+    a: PastCandidate,
+    matched: Array<{ n: number; t: string; source: 'kitsu' | 'jikan' | 'anidb' }>,
+  ) => {
+    for (const entry of buildPastCalendarEntries(a, targetYMD, matched)) {
+      collected.set(entry.key, entry);
+    }
+  };
 
-        // 2) Jikan v4 / MAL (whenever Kitsu didn't match this exact date)
-        if (matched.length === 0 && a.idMal) {
-          const malEps = await findMalEpisodesForDate(a.idMal, targetYMD, a.startDateKey);
-          jikanLen = malEps.length;
-          if (malEps.length > 0) {
-            matched = malEps.map((ep) => ({
-              n: ep.number,
-              t: ep.title,
-              source: 'jikan' as const,
-            }));
-          }
-        }
+  // Pass 0: instant per-anime 30-day episode cache hits
+  const needsKitsu: PastCandidate[] = [];
+  let cachedHits = 0;
 
-        // 3) AniDB backend proxy (on-demand + rate-limited + 30d cached; resolves aid via Fribb server map)
-        if (matched.length === 0) {
-          const an = await findAniDbEpisodesForDate(
-            {
-              anilistId: /^\d+$/.test(a.id) ? Number(a.id) : undefined,
-              malId: a.idMal ?? undefined,
-            },
-            targetYMD,
+  for (const a of candidates) {
+    const epKey = buildAnimeEpisodeCacheKey(a.id, a.idMal);
+    if (!forceRefresh) {
+      const hit = getCachedEpisodesForDate(epKey, targetYMD);
+      if (hit) {
+        cachedHits += 1;
+        stats.set(a.id, {
+          kitsu: hit.source === 'kitsu' ? hit.matches.length : 0,
+          jikan: hit.source === 'jikan' ? hit.matches.length : 0,
+          anidb: hit.source === 'anidb' ? hit.matches.length : 0,
+          aid: null,
+          src: hit.matches.length > 0 ? `${hit.source}-cache` : 'cache-miss',
+        });
+        if (hit.matches.length > 0) {
+          addMatches(
+            a,
+            hit.matches.map((ep) => ({ n: ep.n, t: ep.t, source: hit.source })),
           );
-          resolvedAid = an.aid;
-          anidbLen = an.episodes.length;
-          if (an.episodes.length > 0) {
-            matched = an.episodes.map((ep) => ({
-              n: ep.number,
-              t: ep.title,
-              source: 'anidb' as const,
-            }));
-          }
         }
-
-        console.log(
-          '[cal-past]',
-          a.title,
-          `date=${targetYMD}`,
-          `kitsu=${kitsuLen}`,
-          `jikan=${jikanLen}`,
-          `anidb=${anidbLen}`,
-          `aid=${resolvedAid ?? 'none'}`,
-          `src=${matched[0]?.source ?? 'none'}`,
-        );
-
-        for (const ep of matched) {
-          const isPremiere = ep.n === 1;
-          const isFinale = a.episodes > 0 && ep.n === a.episodes;
-          const kind: CalendarEntry['kind'] = isPremiere
-            ? 'premiere'
-            : isFinale
-              ? 'finale'
-              : 'episode';
-          const label = isPremiere
-            ? 'Estreno'
-            : isFinale
-              ? 'Final'
-              : `Episodio ${ep.n}`;
-          out.push({
-            key: `${ep.source}-${a.id}-${targetYMD}-${ep.n}`,
-            animeId: a.id,
-            title: a.title,
-            type: a.type,
-            kind,
-            label,
-            episodeTitle: ep.t || undefined,
-            airDateKey: targetYMD,
-            imageUrl: a.imageUrl,
-            country: a.country,
-            genres: a.genres,
-            rating: a.rating,
-            synopsis: a.synopsis,
-            totalEpisodes: a.episodes || null,
-            source: ep.source,
-            externalUrl: `https://anilist.co/anime/${a.id}`,
-          });
-        }
-      }),
-    );
+        continue;
+      }
+    }
+    needsKitsu.push(a);
   }
 
-  out.sort((a, b) => a.title.localeCompare(b.title));
+  if (cachedHits > 0) {
+    onProgress?.({
+      entries: snapshot(),
+      stage: 'cache',
+      completed: cachedHits,
+      total,
+    });
+  }
 
+  // Stage 1: Kitsu (concurrency 3) — fast hits stream immediately
+  const needsJikan: PastCandidate[] = [];
+  const needsAniDbDirect: PastCandidate[] = [];
+  let completed = cachedHits;
+
+  await parallelMap(
+    needsKitsu,
+    async (a) => {
+      const kitsuId = await resolveKitsuAnimeId(a.title, a.idMal);
+      let eps: CachedKitsuEp[] = [];
+      if (kitsuId) {
+        eps = await findKitsuEpisodesForDate(kitsuId, targetYMD, a.startDateKey, a.episodes);
+        if (eps.length > 0) {
+          const allCache = readJsonStorage<Record<string, CachedKitsuAnimeEps>>(
+            KITSU_EPS_CACHE_KEY,
+            {},
+          );
+          const kEntry = allCache[kitsuId];
+          if (kEntry && kEntry.eps.length > 0) {
+            setCachedEpisodes(
+              buildAnimeEpisodeCacheKey(a.id, a.idMal),
+              kEntry.eps,
+              'kitsu',
+              Boolean(kEntry.complete),
+            );
+          }
+        }
+      }
+
+      if (eps.length > 0) {
+        completed += 1;
+        stats.set(a.id, { kitsu: eps.length, jikan: 0, anidb: 0, aid: null, src: 'kitsu' });
+        addMatches(
+          a,
+          eps.map((ep) => ({ n: ep.n, t: ep.t, source: 'kitsu' as const })),
+        );
+        onProgress?.({ entries: snapshot(), stage: 'kitsu', completed, total });
+      } else if (a.idMal) {
+        needsJikan.push(a);
+      } else {
+        needsAniDbDirect.push(a);
+      }
+    },
+    3,
+  );
+
+  // Stage 2: Jikan v4 / MAL (concurrency 2) — only for candidates Kitsu missed
+  const needsAniDb: PastCandidate[] = [...needsAniDbDirect];
+
+  await parallelMap(
+    needsJikan,
+    async (a) => {
+      const malEps = await findMalEpisodesForDate(a.idMal, targetYMD, a.startDateKey);
+      if (malEps.length > 0) {
+        completed += 1;
+        stats.set(a.id, { kitsu: 0, jikan: malEps.length, anidb: 0, aid: null, src: 'jikan' });
+        addMatches(
+          a,
+          malEps.map((ep) => ({ n: ep.number, t: ep.title, source: 'jikan' as const })),
+        );
+        onProgress?.({ entries: snapshot(), stage: 'jikan', completed, total });
+      } else {
+        needsAniDb.push(a);
+      }
+    },
+    2,
+  );
+
+  // Stage 3: AniDB backend proxy (concurrency 1) — only for candidates both Kitsu & Jikan missed
+  let anidbConfigured = true;
+  await parallelMap(
+    needsAniDb,
+    async (a) => {
+      if (!anidbConfigured) {
+        completed += 1;
+        return;
+      }
+      const an = await fetchAniDbEpisodes({
+        anilistId: /^\d+$/.test(a.id) ? Number(a.id) : undefined,
+        malId: a.idMal ?? undefined,
+      });
+      if (!an.configured) {
+        anidbConfigured = false;
+        completed += 1;
+        stats.set(a.id, { kitsu: 0, jikan: 0, anidb: 0, aid: null, src: 'none' });
+        return;
+      }
+      const matched = an.episodes.filter((ep) => ep.airdate === targetYMD);
+      if (an.episodes.length > 0) {
+        setCachedEpisodes(
+          buildAnimeEpisodeCacheKey(a.id, a.idMal),
+          an.episodes.map((ep) => ({ n: ep.number, t: ep.title, d: ep.airdate })),
+          'anidb',
+          true,
+        );
+      }
+      completed += 1;
+      stats.set(a.id, {
+        kitsu: 0,
+        jikan: 0,
+        anidb: matched.length,
+        aid: an.aid,
+        src: matched.length > 0 ? 'anidb' : 'none',
+      });
+      if (matched.length > 0) {
+        addMatches(
+          a,
+          matched.map((ep) => ({ n: ep.number, t: ep.title, source: 'anidb' as const })),
+        );
+      }
+      onProgress?.({ entries: snapshot(), stage: 'anidb', completed, total });
+    },
+    1,
+  );
+
+  for (const a of candidates) {
+    const s = stats.get(a.id);
+    if (s) {
+      console.log(
+        '[cal-past]',
+        a.title,
+        `date=${targetYMD}`,
+        `kitsu=${s.kitsu}`,
+        `jikan=${s.jikan}`,
+        `anidb=${s.anidb}`,
+        `aid=${s.aid ?? 'none'}`,
+        `src=${s.src}`,
+      );
+    }
+  }
+
+  const out = snapshot();
   if (candidates.length > 0) {
     writeJsonStorage(cacheKey, {
       ts: Date.now(),
@@ -1404,10 +1552,12 @@ export async function loadPastDayEpisodes(
     });
   }
 
+  onProgress?.({ entries: out, stage: 'done', completed: total, total });
   return {
     entries: out,
     fromCache: false,
     candidatesChecked: candidates.length,
   };
 }
+
 

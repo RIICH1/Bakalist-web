@@ -1,4 +1,5 @@
 import { requestJson } from '../nativeHttp';
+import { buildAnimeEpisodeCacheKey, setCachedEpisodes } from './episode-cache';
 
 const JIKAN_EPS_CACHE_KEY = 'bakalist-jikan-eps-v1';
 const JIKAN_CACHE_TTL_MS = 30 * 86400 * 1000;
@@ -156,6 +157,12 @@ export async function findMalEpisodesForDate(
     collected.sort((a, b) => a.number - b.number);
     cache[cacheKey] = { ts: Date.now(), eps: collected, complete };
     writeCache(cache);
+    setCachedEpisodes(
+      buildAnimeEpisodeCacheKey(0, idMal),
+      collected.map((e) => ({ n: e.number, t: e.title, d: e.airdate })),
+      'jikan',
+      complete,
+    );
   }
 
   return collected.filter((e) => e.airdate === targetYMD);
@@ -202,6 +209,12 @@ export async function findMalEpisodeByNumber(
       const complete = Boolean(hit?.complete) || (page === 1 && !res?.pagination?.has_next_page);
       cache[cacheKey] = { ts: Date.now(), eps: collected, complete };
       writeCache(cache);
+      setCachedEpisodes(
+        buildAnimeEpisodeCacheKey(0, idMal),
+        collected.map((e) => ({ n: e.number, t: e.title, d: e.airdate })),
+        'jikan',
+        complete,
+      );
       const found = collected.find((e) => e.number === epNum);
       return found?.airdate || null;
     }
