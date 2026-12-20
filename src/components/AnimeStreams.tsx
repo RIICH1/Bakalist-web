@@ -1,4 +1,3 @@
-import React from 'react';
 import { Globe } from 'lucide-react';
 import { latinDubSignal } from '../services/latin-dub';
 import { getCountryFlag, getRegionLabel } from '../services/provider-logos';

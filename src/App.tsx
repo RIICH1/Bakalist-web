@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, ChevronRight, Clapperboard, Download, Settings, X } from 'lucide-react';
 import {
   cacheExtensionIcon,
@@ -46,6 +46,7 @@ import {
   subscribeUpdateNotificationTap,
   type ReleaseCheckResult,
 } from './updater';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import type {
   AccountSettings,
   CatalogSourceItem,
@@ -56,11 +57,10 @@ import type {
   SeriesDetail,
   SeriesItem,
   SeriesPreview,
-  SourceMangaResult,
-  TopDestination,
   UserProfile,
   ViewMode,
 } from './types';
+import { cleanupDisposableCaches } from './utils/safeStorage';
 import { AccountScreen } from './components/AccountScreen';
 import { AgendaScreen } from './components/AgendaScreen';
 import { AnimeAdded } from './components/AnimeAdded';
@@ -345,6 +345,7 @@ export function App() {
   }, [markFeedLoaded]);
 
   useEffect(() => {
+    cleanupDisposableCaches();
     autoCleanupResidualApksOnStartup();
     checkGithubLatestRelease()
       .then((res) => {
@@ -1358,6 +1359,8 @@ export function App() {
           onMarkRead={handleMarkReadFromReader}
         />
       )}
+
+      <OfflineIndicator />
 
       {toast && (
         <div className="fixed right-4 bottom-20 left-4 z-[70] mx-auto max-w-sm rounded-xl border border-[#2D5BFF]/40 bg-[#1A2233] px-4 py-2.5 text-center text-xs font-semibold text-white shadow-xl">

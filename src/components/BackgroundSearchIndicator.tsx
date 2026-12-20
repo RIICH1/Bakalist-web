@@ -1,4 +1,3 @@
-import React from 'react';
 import { Loader2, Search, X } from 'lucide-react';
 import { useActiveBackgroundSearches } from '../hooks/useBackgroundSearch';
 import type { SearchJob } from '../services/background-search';

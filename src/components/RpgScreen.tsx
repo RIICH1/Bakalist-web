@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Award, Coins, Flame, ShieldAlert, Swords, Trophy, X } from 'lucide-react';
 import {
   ACHIEVEMENTS,

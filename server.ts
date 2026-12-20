@@ -135,35 +135,20 @@ async function startServer() {
     });
   });
 
-  const handleMuCoverProxy = async (req: express.Request, res: express.Response) => {
-    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
-    if (!rawUrl || !rawUrl.startsWith('http')) {
-      res.status(400).json({ error: 'URL de portada inválida' });
-      return;
-    }
-    const result = await proxyRemoteImage({
-      url: rawUrl,
-      referer: 'https://www.mangaupdates.com/',
-    });
-    if (!result.ok || !result.buffer) {
-      res.status(result.status || 502).end();
-      return;
-    }
-    res.setHeader('Content-Type', result.contentType || 'image/jpeg');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.send(result.buffer);
-  };
-
-  app.get('/api/cover', handleMuCoverProxy);
-  app.get('/api/proxy/cover', handleMuCoverProxy);
-
-  const handleImageProxy = async (req: express.Request, res: express.Response) => {
+  const handleImageProxy = async (
+    req: express.Request,
+    res: express.Response,
+    options?: { defaultReferer?: string },
+  ) => {
     const url = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!url) {
       res.status(400).json({ error: 'Missing url parameter' });
       return;
     }
-    const referer = typeof req.query.referer === 'string' ? req.query.referer : undefined;
+    const referer =
+      typeof req.query.referer === 'string' && req.query.referer.trim()
+        ? req.query.referer
+        : options?.defaultReferer;
     const hkey = typeof req.query.hkey === 'string' ? req.query.hkey : undefined;
     const result = await proxyRemoteImage({ url, referer, hkey });
     if (!result.ok || !result.buffer) {
@@ -178,8 +163,23 @@ async function startServer() {
     res.send(result.buffer);
   };
 
-  app.get('/api/image-proxy', handleImageProxy);
-  app.get('/api/proxy/image', handleImageProxy);
+  // Endpoint canónico
+  app.get('/api/image-proxy', (req, res) => {
+    void handleImageProxy(req, res);
+  });
+
+  // @deprecated alias → /api/image-proxy
+  app.get('/api/cover', (req, res) => {
+    void handleImageProxy(req, res, { defaultReferer: 'https://www.mangaupdates.com/' });
+  });
+  // @deprecated alias → /api/image-proxy
+  app.get('/api/proxy/cover', (req, res) => {
+    void handleImageProxy(req, res, { defaultReferer: 'https://www.mangaupdates.com/' });
+  });
+  // @deprecated alias → /api/image-proxy
+  app.get('/api/proxy/image', (req, res) => {
+    void handleImageProxy(req, res);
+  });
 
   app.get('/api/ann/xml', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';

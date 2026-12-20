@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { resolveApiUrl } from '../api';
 
 // Hosts/sources that enforce hotlink or Referer protection and benefit from the backend proxy.
@@ -103,7 +103,7 @@ export function getProxyImageUrl(url: string, referer?: string): string {
   if (referer) {
     params.set('referer', referer);
   }
-  return resolveApiUrl(`/api/proxy/image?${params.toString()}`);
+  return resolveApiUrl(`/api/image-proxy?${params.toString()}`);
 }
 
 export interface ProxyImageProps {

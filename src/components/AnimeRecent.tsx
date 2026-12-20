@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { AnimeRecord } from '../types/anime';
 import { recordFromPartial, resolveAnimeBatch } from '../services/anime-resolver';

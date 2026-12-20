@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import { useMemo } from 'react';
 import { Bell, CalendarDays, RefreshCw } from 'lucide-react';
 import type { AccountSettings, MyListItem, ReleaseItem, UserProfile, ViewMode } from '../types';
 import { getOriginFlag } from '../origin';

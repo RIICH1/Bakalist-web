@@ -1,4 +1,3 @@
-import React from 'react';
 
 export function SearchBadge({ count }: { count: number }) {
   if (count <= 0) return null;

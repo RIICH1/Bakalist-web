@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Calendar, ExternalLink, Film, Loader2, Star, Tv, X } from 'lucide-react';
 import type { AnimeRecord } from '../types/anime';
 import { formatTypeLabel } from '../services/anime-resolver';

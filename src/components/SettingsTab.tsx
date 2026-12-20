@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -31,6 +31,7 @@ import {
   type MalAuthStatus,
 } from '../services/mal-auth';
 import { seasonIndexStore, type SeasonIndexState } from '../services/season-index';
+import { PWAInstallButton } from './PWAInstallButton';
 
 const REGION_OPTIONS = [
   { code: 'AR', label: 'Argentina (AR)' },
@@ -579,6 +580,8 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
             El modo Manga utiliza las fuentes nativas y scrapers instalados en tu dispositivo. No requiere claves externas.
           </p>
         </section>
+
+        <PWAInstallButton />
 
         {error && (
           <div className="rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/10 px-4 py-3 text-xs text-[#FCA5A5]">

@@ -1,4 +1,5 @@
 import { requestJson, HttpStatusError } from '../nativeHttp';
+import { formatDateInt } from '../utils/text';
 import { idbClear, idbGet, idbGetAllKeys, idbSet } from './idb';
 
 export const INDEX_MIN_YEAR = 1917;
@@ -66,10 +67,6 @@ query ($page: Int!, $perPage: Int!, $startGreater: FuzzyDateInt!, $startLesser: 
   }
 }
 `;
-
-function formatDateInt(y: number, m: number, d: number): number {
-  return y * 10000 + m * 100 + d;
-}
 
 function fuzzyToYmd(fd?: { year?: number | null; month?: number | null; day?: number | null } | null): string {
   if (!fd?.year || !fd?.month || !fd?.day) return '';

@@ -51,11 +51,6 @@ export function getStoredRegion(): string {
   return readStoredUserSettings().region || 'AR';
 }
 
-export function getStoredAnilistToken(): string | null {
-  const token = readStoredUserSettings().anilistToken?.trim();
-  return token ? token : null;
-}
-
 export function buildCloudSafeSettings(
   settings: AppUserSettings,
 ): Omit<AppUserSettings, 'annPassword' | 'anilistToken' | 'syncedToCloud'> {

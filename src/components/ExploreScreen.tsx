@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Loader2, Puzzle, RefreshCw, Search, SlidersHorizontal, Star, X } from 'lucide-react';
 import type { AccountSettings, SeriesItem, UserProfile, ViewMode } from '../types';
 import { getOriginFlag } from '../origin';

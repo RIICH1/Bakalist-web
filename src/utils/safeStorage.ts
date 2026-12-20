@@ -2,6 +2,7 @@ import type { StateStorage } from 'zustand/middleware';
 
 const DISPOSABLE_CACHE_KEYS = [
   'bakalist-cache-old',
+  'bakalist-ann-eps-cache',
   'bakalist_cache_releases_v1',
   'bakalist_search_cache_v1',
   'bakalist_bg_search_cache_v1',
@@ -10,6 +11,15 @@ const DISPOSABLE_CACHE_KEYS = [
   'bakalist_ext_icon_cache_v1',
   'bakalist_keiyoushi_catalog_v1',
   'bakalist_bu_query_cache_v1',
+] as const;
+
+const DISPOSABLE_CACHE_PREFIXES = [
+  'bakalist-global-week-v1-',
+  'bakalist-global-week-v2-',
+  'bakalist-global-week-v3-',
+  'bakalist-past-day-v1-',
+  'bakalist-season-v2-',
+  'bakalist-season-v3-',
 ] as const;
 
 export function cleanupDisposableCaches(exceptKey?: string): void {
@@ -21,6 +31,25 @@ export function cleanupDisposableCaches(exceptKey?: string): void {
     } catch {
       // Ignore individual key removal errors
     }
+  }
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (!k || k === exceptKey) continue;
+      if (DISPOSABLE_CACHE_PREFIXES.some((prefix) => k.startsWith(prefix))) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      try {
+        localStorage.removeItem(k);
+      } catch {
+        // Ignore individual key removal errors
+      }
+    }
+  } catch {
+    // Ignore localStorage iteration errors
   }
 }
 

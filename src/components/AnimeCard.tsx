@@ -1,6 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   CalendarDays,
   Check,
   CheckCircle2,
@@ -14,7 +13,7 @@ import {
   Trash2,
   Tv,
 } from 'lucide-react';
-import type { AnimeRecord, ReleaseConfidence } from '../types/anime';
+import type { AnimeRecord } from '../types/anime';
 import { formatTypeBadgeClass, formatTypeLabel } from '../services/anime-resolver';
 import { animeTypeBadgeClass, normalizeAnimeType } from '../services/ann-api';
 import { getCountryFlag } from '../services/provider-logos';
@@ -29,9 +28,6 @@ export interface UnifiedAnimeCardProps {
   epLabel?: string;
   epTitle?: string;
   time?: string;
-  confidence?: ReleaseConfidence;
-  conflict?: boolean;
-  daysUntil?: number;
   originBadge?: 'anilist' | 'mal' | 'both';
   progressText?: string;
   onIncrement?: () => void;
@@ -41,9 +37,7 @@ export interface UnifiedAnimeCardProps {
   added?: boolean;
   adding?: boolean;
   onOpenDetails?: () => void;
-  showStreams?: boolean;
   region?: string;
-  hasTmdbKey?: boolean;
 }
 
 function eventBadgeClass(kind: 'premiere' | 'episode' | 'finale'): string {
@@ -79,9 +73,6 @@ export function UnifiedAnimeCard({
   epLabel,
   epTitle,
   time,
-  confidence,
-  conflict,
-  daysUntil,
   originBadge,
   progressText,
   onIncrement,
@@ -91,9 +82,7 @@ export function UnifiedAnimeCard({
   added = false,
   adding = false,
   onOpenDetails,
-  showStreams = false,
   region,
-  hasTmdbKey = false,
 }: UnifiedAnimeCardProps) {
   const effectiveRegion = (region || getConfiguredRegion() || 'AR').toUpperCase();
   const [imgError, setImgError] = useState(false);
@@ -166,17 +155,6 @@ export function UnifiedAnimeCard({
                   {originMeta.label}
                 </span>
               )}
-              {confidence === 'inferred' && (
-                <span className="inline-block rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-300">
-                  Fecha estimada
-                </span>
-              )}
-              {conflict && (
-                <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-300">
-                  <AlertTriangle className="h-2.5 w-2.5" />
-                  JST
-                </span>
-              )}
               <span className="text-[11px] font-medium text-[#8A93A6]">
                 {getCountryFlag(country)} {country}
               </span>
@@ -208,7 +186,7 @@ export function UnifiedAnimeCard({
               )}
             </div>
 
-            {providers.length > 0 && !showStreams && (
+            {providers.length > 0 && (
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 <span className="text-[10px] font-medium text-[#8A93A6]">
                   {getCountryFlag(effectiveRegion)} {effectiveRegion}
@@ -243,12 +221,6 @@ export function UnifiedAnimeCard({
         </div>
 
         <div className="flex shrink-0 flex-col items-end gap-1.5">
-          {daysUntil !== undefined && daysUntil < Number.MAX_SAFE_INTEGER && (
-            <span className="rounded-lg bg-[#8B5CF6] px-2 py-1 text-xs font-bold tabular-nums text-white">
-              {daysUntil}d
-            </span>
-          )}
-
           {onIncrement && (
             <button
               type="button"
@@ -296,10 +268,6 @@ export function UnifiedAnimeCard({
           )}
         </div>
       </div>
-
-      {showStreams && hasTmdbKey && (
-        <AnimeStreams providers={providers} region={effectiveRegion} hasTmdbKey={hasTmdbKey} />
-      )}
     </div>
   );
 }

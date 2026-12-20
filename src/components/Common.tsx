@@ -207,8 +207,8 @@ export function buildMangaDexCoverCandidates(rawUrl: string | null): string[] {
           const nextParams = new URLSearchParams(parsed.searchParams);
           nextParams.set('url', alt);
           pushUnique(resolveApiUrl(`${parsed.pathname}?${nextParams.toString()}`));
-          if (parsed.pathname !== '/api/proxy/cover') {
-            pushUnique(resolveApiUrl(`/api/proxy/cover?url=${encodeURIComponent(alt)}`));
+          if (parsed.pathname !== '/api/image-proxy') {
+            pushUnique(resolveApiUrl(`/api/image-proxy?url=${encodeURIComponent(alt)}`));
           }
         }
       }
@@ -231,7 +231,6 @@ export function buildMangaDexCoverCandidates(rawUrl: string | null): string[] {
     if (!isNativeRuntime()) {
       for (const alt of alts) {
         if (/^https?:\/\//i.test(alt)) {
-          pushUnique(resolveApiUrl(`/api/proxy/cover?url=${encodeURIComponent(alt)}`));
           if (isMangaUpdatesCoverUrl(alt)) {
             pushUnique(
               resolveApiUrl(
@@ -239,6 +238,7 @@ export function buildMangaDexCoverCandidates(rawUrl: string | null): string[] {
               ),
             );
           }
+          pushUnique(resolveApiUrl(`/api/image-proxy?url=${encodeURIComponent(alt)}`));
         }
       }
     }

@@ -1,4 +1,10 @@
 import { requestJson } from '../nativeHttp';
+import {
+  ANILIST_GRAPHQL_URL,
+  SAVE_PROGRESS_MUTATION,
+  VIEWER_LIST_QUERY,
+  VIEWER_QUERY,
+} from './anilist-queries';
 
 export interface AniListViewerStats {
   count: number;
@@ -100,61 +106,6 @@ interface SaveEntryResponse {
   errors?: GraphQlErrorItem[];
 }
 
-const ANILIST_GRAPHQL_URL = 'https://graphql.anilist.co';
-
-const VIEWER_QUERY = `
-query {
-  Viewer {
-    id
-    name
-    avatar { medium }
-    statistics {
-      anime {
-        count
-        minutesWatched
-        episodesWatched
-      }
-    }
-  }
-}
-`;
-
-const COLLECTION_QUERY = `
-query ($userId: Int!) {
-  MediaListCollection(userId: $userId, type: ANIME) {
-    lists {
-      name
-      status
-      entries {
-        id
-        mediaId
-        progress
-        score
-        status
-        media {
-          id
-          idMal
-          title { romaji english native }
-          format
-          episodes
-          coverImage { large medium }
-          startDate { year month day }
-        }
-      }
-    }
-  }
-}
-`;
-
-const SAVE_PROGRESS_MUTATION = `
-mutation ($mediaId: Int!, $progress: Int!) {
-  SaveMediaListEntry(mediaId: $mediaId, progress: $progress) {
-    id
-    progress
-  }
-}
-`;
-
 function formatGraphQlErrors(errors?: GraphQlErrorItem[]): string {
   if (!Array.isArray(errors) || errors.length === 0) return 'Error desconocido de AniList';
   return errors.map((e) => e.message || 'Error').join(' · ');
@@ -195,7 +146,7 @@ export async function getUserAnimeList(token: string): Promise<UserAnimeList> {
     method: 'POST',
     headers,
     body: {
-      query: COLLECTION_QUERY,
+      query: VIEWER_LIST_QUERY,
       variables: { userId: viewer.id },
     },
     timeoutMs: 15000,

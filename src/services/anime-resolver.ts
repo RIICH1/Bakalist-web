@@ -1,5 +1,7 @@
 import { requestJson } from '../nativeHttp';
 import type { AnimeFormat, AnimeRecord, StreamProvider } from '../types/anime';
+import { normalizeAnimeType } from '../utils/anime-type';
+import { stripHtml } from '../utils/text';
 import { idbGet, idbSet } from './idb';
 import { latinDubSignal } from './latin-dub';
 import {
@@ -84,13 +86,7 @@ query ($search: String!) {
 `;
 
 export function normalizeAnimeFormat(raw?: string | null): AnimeFormat {
-  const u = (raw || '').trim().toUpperCase();
-  if (u.includes('MOVIE') || u.includes('FILM')) return 'MOVIE';
-  if (u.includes('OVA') || u.includes('OAV')) return 'OVA';
-  if (u.includes('ONA') || u.includes('WEB')) return 'ONA';
-  if (u.includes('SPECIAL')) return 'SPECIAL';
-  if (u.includes('SHORT')) return 'TV_SHORT';
-  return 'TV';
+  return normalizeAnimeType(raw);
 }
 
 export function formatTypeLabel(format: AnimeFormat | string): string {
@@ -132,20 +128,6 @@ export function formatTypeBadgeClass(format: AnimeFormat | string): string {
 function fmtDate(d?: { year?: number | null; month?: number | null; day?: number | null } | null): string | undefined {
   if (!d?.year || !d?.month || !d?.day) return undefined;
   return `${d.year}-${String(d.month).padStart(2, '0')}-${String(d.day).padStart(2, '0')}`;
-}
-
-function stripHtml(raw?: string | null): string | undefined {
-  if (!raw) return undefined;
-  const cleaned = raw
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#039;|&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .trim();
-  return cleaned || undefined;
 }
 
 function normalizeTitleKey(raw: string): string {
@@ -335,7 +317,7 @@ export async function resolveAnimeByTitle(
   return makeFallbackRecord(fallback);
 }
 
-export function makeFallbackRecord(fallback: AnimeResolveFallback): AnimeRecord {
+function makeFallbackRecord(fallback: AnimeResolveFallback): AnimeRecord {
   const rawScore = fallback.score ?? 0;
   const normalizedScore =
     rawScore > 10 ? Math.round((rawScore / 10) * 10) / 10 : Math.round(rawScore * 10) / 10;

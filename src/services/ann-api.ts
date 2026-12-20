@@ -1,5 +1,6 @@
 import { resolveApiUrl } from '../api';
 import { isNativeRuntime, requestText } from '../nativeHttp';
+import { normalizeAnimeType as normalizeCanonicalAnimeType } from '../utils/anime-type';
 
 const ANN_API_BASE = 'https://cdn.animenewsnetwork.com/encyclopedia/api.xml';
 const ANN_REPORTS_BASE = 'https://www.animenewsnetwork.com/encyclopedia/reports.xml';
@@ -43,9 +44,9 @@ export interface AiringState {
 export type AnimeTypeCategory = 'TV' | 'OAV' | 'Movie';
 
 export function normalizeAnimeType(raw?: string): AnimeTypeCategory {
-  const t = (raw || '').trim().toLowerCase();
-  if (t.includes('movie') || t.includes('film')) return 'Movie';
-  if (t.includes('oav') || t.includes('ova')) return 'OAV';
+  const canon = normalizeCanonicalAnimeType(raw);
+  if (canon === 'MOVIE') return 'Movie';
+  if (canon === 'OVA') return 'OAV';
   return 'TV';
 }
 
@@ -72,15 +73,6 @@ export interface AnnUpcomingResult {
   items: AnnAnime[];
   fromCache: boolean;
   error?: string;
-}
-
-export function getCurrentSeasonKey(date = new Date()): string {
-  const month = date.getMonth() + 1;
-  const year = date.getFullYear();
-  if (month >= 1 && month <= 3) return `winter ${year}`;
-  if (month >= 4 && month <= 6) return `spring ${year}`;
-  if (month >= 7 && month <= 9) return `summer ${year}`;
-  return `fall ${year}`;
 }
 
 export function getCurrentSeasonLabel(date = new Date()): string {

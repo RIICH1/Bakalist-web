@@ -1,4 +1,3 @@
-import React from 'react';
 import { ArrowRight, Download, Loader2 } from 'lucide-react';
 import type { ExtensionUpdate } from '../types';
 import { ExtensionIcon } from './Common';

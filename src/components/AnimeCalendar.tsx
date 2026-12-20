@@ -12,6 +12,7 @@ import {
   Tv,
 } from 'lucide-react';
 import type { AnimeRecord } from '../types/anime';
+import { normalizeAnimeType } from '../utils/anime-type';
 import { recordFromPartial, resolveAnime } from '../services/anime-resolver';
 import { animeStore } from '../services/anime-store';
 import { type AnnAnime } from '../services/ann-api';
@@ -67,12 +68,13 @@ function getWeekDays(anchor: Date): Date[] {
 
 function normalizeGroupKey(rawType: string): TypeGroupKey {
   const t = (rawType || '').trim().toLowerCase();
-  if (t.includes('tv short') || t === 'tv_short') return 'TV Short';
-  if (t.includes('ona')) return 'ONA';
-  if (t.includes('ova') || t.includes('oav')) return 'OVA';
-  if (t.includes('movie') || t.includes('film')) return 'Movie';
-  if (t.includes('special')) return 'Special';
   if (t.includes('music')) return 'Music';
+  const canon = normalizeAnimeType(rawType);
+  if (canon === 'TV_SHORT') return 'TV Short';
+  if (canon === 'ONA') return 'ONA';
+  if (canon === 'OVA') return 'OVA';
+  if (canon === 'MOVIE') return 'Movie';
+  if (canon === 'SPECIAL') return 'Special';
   return 'TV';
 }
 

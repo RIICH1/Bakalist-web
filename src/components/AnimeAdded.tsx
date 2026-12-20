@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, PlusCircle } from 'lucide-react';
 import type { AnimeRecord } from '../types/anime';
 import { useEpisodeDate } from '../hooks/useEpisodeDate';

@@ -1,5 +1,6 @@
 import { requestJson } from '../nativeHttp';
 import type { AnimeRecord } from '../types/anime';
+import { stripHtml } from '../utils/text';
 import { recordFromPartial } from './anime-resolver';
 import { clearCache, getCached, setCache } from './data-cache';
 import { getConfiguredRegion } from './tmdb-api';
@@ -95,11 +96,11 @@ query ($page: Int, $perPage: Int, $season: MediaSeason, $year: Int) {
 }
 `;
 
-export function getSeasonLabel(season: UpcomingSeason['season'], year: number): string {
+function getSeasonLabel(season: UpcomingSeason['season'], year: number): string {
   return `${SEASON_LABELS[season]} ${year}`;
 }
 
-export function getNextUpcomingSeasons(
+function getNextUpcomingSeasons(
   count = 4,
 ): Array<{ season: UpcomingSeason['season']; year: number }> {
   const now = new Date();
@@ -127,20 +128,6 @@ function formatAniListDate(d?: AniListDate | null): string {
     return `${d.year}-${String(d.month).padStart(2, '0')}`;
   }
   return String(d.year);
-}
-
-function stripHtml(raw?: string | null): string | undefined {
-  if (!raw) return undefined;
-  const cleaned = raw
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#039;|&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .trim();
-  return cleaned || undefined;
 }
 
 export function clearUpcomingCache(): void {

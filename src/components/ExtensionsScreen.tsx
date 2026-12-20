@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { loadExtensions, reloadExtensions, type ExtensionInfo } from '../services/bakalist-bridge';
 
 export function ExtensionsScreen() {

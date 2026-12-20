@@ -1,4 +1,3 @@
-import React from 'react';
 import { AlertTriangle, Bookmark, Star } from 'lucide-react';
 import { getOriginFlag } from '../origin';
 import { extractCoverUrl } from '../services/bakaupdates-covers';

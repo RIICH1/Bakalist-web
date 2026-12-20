@@ -7,6 +7,7 @@ import {
   type AniListViewerStats,
   type UserAnimeList,
 } from './anilist-personal';
+import { ANILIST_GRAPHQL_URL, VIEWER_QUERY } from './anilist-queries';
 
 export type {
   AniListMediaEntry,
@@ -42,25 +43,6 @@ interface ViewerOnlyResponse {
   errors?: Array<{ message?: string }>;
 }
 
-const ANILIST_GRAPHQL_URL = 'https://graphql.anilist.co';
-
-const VIEWER_PROFILE_QUERY = `
-query {
-  Viewer {
-    id
-    name
-    avatar { large medium }
-    statistics {
-      anime {
-        count
-        minutesWatched
-        episodesWatched
-      }
-    }
-  }
-}
-`;
-
 export async function getViewerProfile(token: string): Promise<AniListViewerProfile> {
   const cleanToken = token.trim();
   if (!cleanToken) {
@@ -74,7 +56,7 @@ export async function getViewerProfile(token: string): Promise<AniListViewerProf
       Accept: 'application/json',
       Authorization: `Bearer ${cleanToken}`,
     },
-    body: { query: VIEWER_PROFILE_QUERY },
+    body: { query: VIEWER_QUERY },
     timeoutMs: 12000,
   });
 

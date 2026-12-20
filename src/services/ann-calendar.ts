@@ -1,4 +1,5 @@
 import { requestJson } from '../nativeHttp';
+import { formatDateIntFromDate, stripHtml } from '../utils/text';
 import { getAnimeDetailsBatch, getUpcomingAnime } from './ann-api';
 import { findMalEpisodesForDate } from './mal-episodes';
 
@@ -92,29 +93,11 @@ export function getWeekStart(date: Date): Date {
   return d;
 }
 
-export function seasonCode(date: Date): string {
+function seasonCode(date: Date): string {
   const y = date.getFullYear();
   const m = date.getMonth() + 1;
   const start = m <= 3 ? '01' : m <= 6 ? '04' : m <= 9 ? '07' : '10';
   return `${y}-${start}`;
-}
-
-function formatDateInt(date: Date): number {
-  return date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
-}
-
-function stripHtml(raw?: string | null): string | undefined {
-  if (!raw) return undefined;
-  const cleaned = raw
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#039;|&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .trim();
-  return cleaned || undefined;
 }
 
 function mapAniListFormat(format?: string | null): string {
@@ -411,8 +394,8 @@ async function fetchAniListWeek(weekStart: Date): Promise<{ entries: CalendarEnt
   let premieresAdded = 0;
   let finalesAdded = 0;
   const prevDay = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() - 1);
-  const startInt = formatDateInt(prevDay);
-  const endInt = formatDateInt(endDate);
+  const startInt = formatDateIntFromDate(prevDay);
+  const endInt = formatDateIntFromDate(endDate);
 
   try {
     for (let page = 1; page <= 4; page++) {
@@ -567,7 +550,7 @@ function parseVintageDates(raw?: string): { premiered: string; released: string;
   return { premiered, released, day };
 }
 
-export async function loadSeason(date: Date, forceRefresh = false): Promise<SeasonAnime[]> {
+async function loadSeason(date: Date, forceRefresh = false): Promise<SeasonAnime[]> {
   const code = seasonCode(date);
   const cacheKey = `${SEASON_CACHE_PREFIX}${code}`;
 
@@ -625,7 +608,7 @@ export async function loadSeason(date: Date, forceRefresh = false): Promise<Seas
   return list;
 }
 
-export function getReleasesForDate(season: SeasonAnime[], targetDate: Date): CalendarEntry[] {
+function getReleasesForDate(season: SeasonAnime[], targetDate: Date): CalendarEntry[] {
   const target = toLocalDateKey(targetDate);
   const targetMid = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate());
   const targetDow = targetMid.getDay();
@@ -1027,7 +1010,7 @@ function saveKitsuEpsCacheEntry(kitsuId: string, entry: CachedKitsuAnimeEps): vo
   writeJsonStorage(KITSU_EPS_CACHE_KEY, all);
 }
 
-export async function findKitsuEpisodesForDate(
+async function findKitsuEpisodesForDate(
   kitsuId: string,
   targetYMD: string,
   startYMD: string,
@@ -1182,10 +1165,10 @@ export async function findKitsuEpisodeByNumber(
 async function fetchPastCandidatesForDate(targetYMD: string): Promise<PastCandidate[]> {
   const targetDt = parseLocalYMD(targetYMD);
   if (!targetDt) return [];
-  const startLess = formatDateInt(
+  const startLess = formatDateIntFromDate(
     new Date(targetDt.getFullYear(), targetDt.getMonth(), targetDt.getDate() + 1),
   );
-  const endGreater = formatDateInt(
+  const endGreater = formatDateIntFromDate(
     new Date(targetDt.getFullYear(), targetDt.getMonth(), targetDt.getDate() - 1),
   );
 
