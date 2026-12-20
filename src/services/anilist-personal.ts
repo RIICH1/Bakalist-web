@@ -17,6 +17,7 @@ export interface AniListMediaEntry {
   format: string;
   episodes: number | null;
   coverUrl: string | null;
+  startDate?: string;
 }
 
 export interface AniListMediaListGroup {
@@ -80,6 +81,7 @@ interface CollectionResponse {
             format?: string | null;
             episodes?: number | null;
             coverImage?: { large?: string | null; medium?: string | null } | null;
+            startDate?: { year?: number | null; month?: number | null; day?: number | null } | null;
           } | null;
         }>;
       }>;
@@ -136,6 +138,7 @@ query ($userId: Int!) {
           format
           episodes
           coverImage { large medium }
+          startDate { year month day }
         }
       }
     }
@@ -222,6 +225,13 @@ export async function getUserAnimeList(token: string): Promise<UserAnimeList> {
       format: entry.media?.format || 'TV',
       episodes: entry.media?.episodes ?? null,
       coverUrl: entry.media?.coverImage?.large || entry.media?.coverImage?.medium || null,
+      startDate: (() => {
+        const sd = entry.media?.startDate;
+        if (!sd?.year) return undefined;
+        if (!sd.month) return `${sd.year}`;
+        if (!sd.day) return `${sd.year}-${String(sd.month).padStart(2, '0')}`;
+        return `${sd.year}-${String(sd.month).padStart(2, '0')}-${String(sd.day).padStart(2, '0')}`;
+      })(),
     })),
   }));
 

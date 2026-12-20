@@ -153,6 +153,8 @@ export function AnimeDetailModal({
               <img
                 src={coverUrl}
                 alt={title}
+                loading="lazy"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="h-36 w-24 shrink-0 rounded-xl border border-white/10 bg-[#0B0F1A] object-cover"
               />

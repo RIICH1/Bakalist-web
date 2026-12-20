@@ -123,6 +123,7 @@ export async function getMergedAdded(
       country: 'JP',
       cover: e.coverUrl,
       score: scoreToTen(e.score),
+      startDate: e.startDate,
       episodes: e.episodes,
       externalUrl: `https://anilist.co/anime/${e.mediaId}`,
     });
@@ -152,6 +153,7 @@ export async function getMergedAdded(
       existing.progress = Math.max(existing.progress, m.progress);
       if (!existing.episodes && m.episodes) existing.episodes = m.episodes;
       if (!existing.rec.cover && m.cover) existing.rec.cover = m.cover;
+      if (!existing.rec.startDate && m.startDate) existing.rec.startDate = m.startDate;
       if (!existing.rec.score && m.mean) existing.rec.score = scoreToTen(m.mean);
       if (!existing.userScore && m.score) existing.userScore = scoreToTen(m.score);
       continue;

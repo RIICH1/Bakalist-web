@@ -1,8 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, PlusCircle } from 'lucide-react';
 import type { AnimeRecord } from '../types/anime';
 import { useSettings } from '../hooks/useSettings';
-import { formatTypeLabel } from '../services/anime-resolver';
+import {
+  formatTypeLabel,
+  resolveAnime,
+  resolveAnimeByTitle,
+} from '../services/anime-resolver';
 import {
   computeAiringState,
   getAnimeDetailsBatch,
@@ -10,6 +14,7 @@ import {
   type AnnAnime,
 } from '../services/ann-api';
 import { animeStore, type TrackedAnime } from '../services/anime-store';
+import { clearCache, getCached, setCache } from '../services/data-cache';
 import { getMalAuthStatus, subscribeMalAuthChange } from '../services/mal-auth';
 import {
   getMergedAdded,
@@ -37,6 +42,8 @@ interface EnrichedTrackedAnime extends TrackedAnime {
   watched: boolean;
 }
 
+type SortOption = 'recent' | 'oldest' | 'alpha' | 'score';
+
 const STATUS_TABS: Array<{ key: 'ALL' | MergedAddedItem['status']; label: string }> = [
   { key: 'ALL', label: 'Todos' },
   { key: 'CURRENT', label: 'Viendo' },
@@ -45,6 +52,25 @@ const STATUS_TABS: Array<{ key: 'ALL' | MergedAddedItem['status']; label: string
   { key: 'COMPLETED', label: 'Completados' },
 ];
 
+function parseDateMs(raw?: string): number {
+  if (!raw) return 0;
+  const trimmed = raw.trim();
+  const full = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (full) {
+    return new Date(Number(full[1]), Number(full[2]) - 1, Number(full[3])).getTime();
+  }
+  const ym = /^(\d{4})-(\d{2})$/.exec(trimmed);
+  if (ym) {
+    return new Date(Number(ym[1]), Number(ym[2]) - 1, 1).getTime();
+  }
+  const y = /^(\d{4})$/.exec(trimmed);
+  if (y) {
+    return new Date(Number(y[1]), 0, 1).getTime();
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 export function AnimeAdded({
   onGoToDiscover,
 }: {
@@ -52,15 +78,29 @@ export function AnimeAdded({
 }) {
   const { settings } = useSettings();
   const anilistToken = settings.anilistToken?.trim() || '';
+  const region = getConfiguredRegion();
+  const hasTmdbKey = Boolean(getTmdbKey());
+
+  const localCacheKey = `added-local-v1:${region}`;
+  const resolvedCacheKey = `added-resolved-v1:${region}`;
+  const mergedCacheKey = `added-merged-v1:${anilistToken ? 'al' : 'none'}`;
+
   const [malConnected, setMalConnected] = useState(false);
-  const [merged, setMerged] = useState<MergedAddedResult | null>(null);
+  const [merged, setMerged] = useState<MergedAddedResult | null>(
+    () => getCached<MergedAddedResult>(mergedCacheKey),
+  );
+  const [resolvedMap, setResolvedMap] = useState<Map<string, AnimeRecord>>(
+    () => getCached<Map<string, AnimeRecord>>(resolvedCacheKey) ?? new Map(),
+  );
   const [loadingMerged, setLoadingMerged] = useState(false);
   const [statusTab, setStatusTab] = useState<'ALL' | MergedAddedItem['status']>('CURRENT');
+  const [sortBy, setSortBy] = useState<SortOption>('recent');
   const [syncingKey, setSyncingKey] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
 
-  const [cards, setCards] = useState<EnrichedTrackedAnime[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialCards = getCached<EnrichedTrackedAnime[]>(localCacheKey);
+  const [cards, setCards] = useState<EnrichedTrackedAnime[]>(initialCards ?? []);
+  const [loading, setLoading] = useState(!initialCards);
   const [refreshing, setRefreshing] = useState(false);
   const [selected, setSelected] = useState<{
     anime: AnnAnime;
@@ -68,34 +108,78 @@ export function AnimeAdded({
     skipAnnFetch?: boolean;
   } | null>(null);
   const [typeFilter, setTypeFilter] = useState<'all' | 'TV' | 'OVA' | 'ONA' | 'Movie'>('all');
-  const region = getConfiguredRegion();
-  const hasTmdbKey = Boolean(getTmdbKey());
+  const mountedRef = useRef(true);
+  const attemptedEnrichRef = useRef<Set<string>>(new Set());
 
-  const loadMerged = useCallback(async () => {
-    const malStatus = await getMalAuthStatus();
-    setMalConnected(malStatus.connected);
-    if (!anilistToken && !malStatus.connected) {
-      setMerged(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const loadMerged = useCallback(
+    async (forceRefresh = false) => {
+      const malStatus = await getMalAuthStatus();
+      setMalConnected(malStatus.connected);
+      if (!anilistToken && !malStatus.connected) {
+        setMerged(null);
+        setSyncError(null);
+        return;
+      }
+
+      const key = `added-merged-v1:${anilistToken ? 'al' : 'none'}:${malStatus.connected ? 'mal' : 'none'}`;
+      if (!forceRefresh) {
+        const cached = getCached<MergedAddedResult>(key);
+        if (cached) {
+          setMerged(cached);
+          return;
+        }
+      } else {
+        clearCache('added-merged-v1:');
+        clearCache(resolvedCacheKey);
+        attemptedEnrichRef.current.clear();
+      }
+
+      setLoadingMerged(true);
       setSyncError(null);
-      return;
-    }
-    setLoadingMerged(true);
-    setSyncError(null);
-    try {
-      const result = await getMergedAdded(anilistToken || null, malStatus.connected);
-      setMerged(result);
-    } catch (err) {
-      setMerged(null);
-      setSyncError(err instanceof Error ? err.message : 'No se pudieron sincronizar tus listas.');
-    } finally {
-      setLoadingMerged(false);
-    }
-  }, [anilistToken]);
+      try {
+        const result = await getMergedAdded(anilistToken || null, malStatus.connected);
+        setCache(key, result);
+        setCache(mergedCacheKey, result);
+        if (mountedRef.current) setMerged(result);
+      } catch (err) {
+        if (mountedRef.current) {
+          setMerged(null);
+          setSyncError(
+            err instanceof Error ? err.message : 'No se pudieron sincronizar tus listas.',
+          );
+        }
+      } finally {
+        if (mountedRef.current) setLoadingMerged(false);
+      }
+    },
+    [anilistToken, mergedCacheKey, resolvedCacheKey],
+  );
 
   const loadCards = useCallback(
     async (isRefresh = false) => {
-      if (isRefresh) setRefreshing(true);
-      else setLoading(true);
+      if (!isRefresh) {
+        const cached = getCached<EnrichedTrackedAnime[]>(localCacheKey);
+        if (cached) {
+          setCards(cached);
+          setLoading(false);
+          return;
+        }
+      }
+
+      if (isRefresh) {
+        clearCache(localCacheKey);
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+
       try {
         const tracked = animeStore.getAll();
         const missingMetaIds = tracked.filter((a) => !a.posterUrl || !a.type).map((a) => a.id);
@@ -154,19 +238,23 @@ export function AnimeAdded({
             }
           }),
         );
-        setCards(enriched);
+        setCache(localCacheKey, enriched);
+        if (mountedRef.current) setCards(enriched);
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (mountedRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
-    [hasTmdbKey, region],
+    [hasTmdbKey, localCacheKey, region],
   );
 
   useEffect(() => {
-    void loadMerged();
+    void loadMerged(false);
     return subscribeMalAuthChange(() => {
-      void loadMerged();
+      clearCache('added-merged-v1:');
+      void loadMerged(true);
     });
   }, [loadMerged]);
 
@@ -176,10 +264,6 @@ export function AnimeAdded({
       void loadCards(true);
     });
   }, [loadCards]);
-
-  function handleToggleWatched(card: EnrichedTrackedAnime) {
-    animeStore.toggleWatched(card.id, card.currentKey, card.currentEpisode);
-  }
 
   async function handleIncrementMerged(item: MergedAddedItem) {
     const nextEp =
@@ -195,10 +279,16 @@ export function AnimeAdded({
       if (res.anilistOk || res.malOk) {
         setMerged((prev) => {
           if (!prev) return prev;
-          return {
+          const updated = {
             ...prev,
             items: prev.items.map((x) => (x.key === item.key ? { ...x, progress: nextEp } : x)),
           };
+          setCache(mergedCacheKey, updated);
+          setCache(
+            `added-merged-v1:${anilistToken ? 'al' : 'none'}:${malConnected ? 'mal' : 'none'}`,
+            updated,
+          );
+          return updated;
         });
       }
       if (res.errors.length > 0) {
@@ -209,18 +299,130 @@ export function AnimeAdded({
     }
   }
 
+  function handleToggleWatched(card: EnrichedTrackedAnime) {
+    animeStore.toggleWatched(card.id, card.currentKey, card.currentEpisode);
+  }
+
   const matchesFilter = (rawType?: string) => {
     if (typeFilter === 'all') return true;
     return formatTypeLabel(rawType || 'TV') === typeFilter;
   };
 
-  const filteredCards = cards.filter((c) => matchesFilter(c.type));
-  const mergedItems = merged?.items ?? [];
-  const filteredMerged = mergedItems.filter((item) => {
-    if (statusTab !== 'ALL' && item.status !== statusTab) return false;
-    return matchesFilter(item.rec.type);
-  });
+  const filteredMerged = useMemo(() => {
+    const base = (merged?.items ?? []).filter((item) => {
+      if (statusTab !== 'ALL' && item.status !== statusTab) return false;
+      return matchesFilter(item.rec.type);
+    });
 
+    const sorted = [...base];
+    switch (sortBy) {
+      case 'recent':
+        return sorted.sort((a, b) => {
+          const da = parseDateMs(resolvedMap.get(a.key)?.startDate ?? a.rec.startDate);
+          const db = parseDateMs(resolvedMap.get(b.key)?.startDate ?? b.rec.startDate);
+          if (da === 0 && db === 0) return a.rec.title.localeCompare(b.rec.title);
+          if (da === 0) return 1;
+          if (db === 0) return -1;
+          return db - da;
+        });
+      case 'oldest':
+        return sorted.sort((a, b) => {
+          const da = parseDateMs(resolvedMap.get(a.key)?.startDate ?? a.rec.startDate);
+          const db = parseDateMs(resolvedMap.get(b.key)?.startDate ?? b.rec.startDate);
+          if (da === 0 && db === 0) return a.rec.title.localeCompare(b.rec.title);
+          if (da === 0) return 1;
+          if (db === 0) return -1;
+          return da - db;
+        });
+      case 'alpha':
+        return sorted.sort((a, b) => a.rec.title.localeCompare(b.rec.title));
+      case 'score':
+        return sorted.sort((a, b) => {
+          const sa = resolvedMap.get(a.key)?.score ?? a.rec.score ?? 0;
+          const sb = resolvedMap.get(b.key)?.score ?? b.rec.score ?? 0;
+          if (sb !== sa) return sb - sa;
+          return a.rec.title.localeCompare(b.rec.title);
+        });
+      default:
+        return sorted;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [merged, statusTab, typeFilter, sortBy, resolvedMap]);
+
+  // Enrich visible merged items with canonical AniList + TMDB streaming providers in background
+  useEffect(() => {
+    if (!hasTmdbKey || filteredMerged.length === 0) return;
+    const toEnrich = filteredMerged
+      .filter((item) => !resolvedMap.has(item.key) && !attemptedEnrichRef.current.has(item.key))
+      .slice(0, 20);
+    if (toEnrich.length === 0) return;
+    toEnrich.forEach((item) => attemptedEnrichRef.current.add(item.key));
+
+    let cancelled = false;
+    void (async () => {
+      const updates = new Map<string, AnimeRecord>();
+      for (let i = 0; i < toEnrich.length; i += 3) {
+        if (cancelled) break;
+        const slice = toEnrich.slice(i, i + 3);
+        await Promise.all(
+          slice.map(async (item) => {
+            try {
+              const resolved = item.aniListId
+                ? await resolveAnime(item.aniListId, region)
+                : await resolveAnimeByTitle(
+                    {
+                      title: item.rec.title,
+                      type: item.rec.type,
+                      country: item.rec.country,
+                      cover: item.rec.cover,
+                      score: item.rec.score,
+                      startDate: item.rec.startDate,
+                      episodes: item.episodes,
+                    },
+                    region,
+                  );
+              if (resolved) {
+                updates.set(item.key, {
+                  ...item.rec,
+                  ...resolved,
+                  cover: item.rec.cover || resolved.cover,
+                  startDate: item.rec.startDate || resolved.startDate,
+                  score: item.rec.score > 0 ? item.rec.score : resolved.score,
+                  malId: item.malId ?? resolved.malId,
+                });
+              }
+            } catch {
+              // Skip failed enrichment silently
+            }
+          }),
+        );
+      }
+      if (!cancelled && mountedRef.current && updates.size > 0) {
+        setResolvedMap((prev) => {
+          const next = new Map(prev);
+          updates.forEach((rec, key) => next.set(key, rec));
+          setCache(resolvedCacheKey, next);
+          return next;
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filteredMerged, hasTmdbKey, region, resolvedCacheKey]);
+
+  const filteredCards = useMemo(() => {
+    const base = cards.filter((c) => matchesFilter(c.type));
+    if (sortBy === 'alpha') {
+      return [...base].sort((a, b) => a.title.localeCompare(b.title));
+    }
+    return base;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cards, typeFilter, sortBy]);
+
+  const mergedItems = merged?.items ?? [];
   const hasRemoteTracker = Boolean(anilistToken || malConnected);
 
   return (
@@ -232,27 +434,46 @@ export function AnimeAdded({
         }${hasTmdbKey ? ` · Región ${region}` : ''}`}
         onRefresh={() => {
           void loadCards(true);
-          void loadMerged();
+          void loadMerged(true);
         }}
         refreshing={refreshing || loadingMerged}
       />
 
       {(cards.length > 0 || mergedItems.length > 0) && (
-        <div className="mb-4 flex gap-2 overflow-x-auto pb-1">
-          {(['all', 'TV', 'OVA', 'ONA', 'Movie'] as const).map((type) => (
-            <button
-              key={type}
-              type="button"
-              onClick={() => setTypeFilter(type)}
-              className={`shrink-0 rounded-xl px-4 py-2 text-xs font-bold transition ${
-                typeFilter === type
-                  ? 'bg-[#8B5CF6] text-white'
-                  : 'bg-[#1A2233] text-[#8A93A6] hover:text-white'
-              }`}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {(['all', 'TV', 'OVA', 'ONA', 'Movie'] as const).map((type) => (
+              <button
+                key={type}
+                type="button"
+                onClick={() => setTypeFilter(type)}
+                className={`shrink-0 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                  typeFilter === type
+                    ? 'bg-[#8B5CF6] text-white'
+                    : 'bg-[#1A2233] text-[#8A93A6] hover:text-white'
+                }`}
+              >
+                {type === 'all' ? 'Todos' : type}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 pb-1">
+            <label htmlFor="added-sort-select" className="text-xs font-medium text-[#8A93A6]">
+              Ordenar:
+            </label>
+            <select
+              id="added-sort-select"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as SortOption)}
+              className="rounded-xl border border-white/10 bg-[#1A2233] px-3 py-2 text-xs font-semibold text-white focus:border-[#8B5CF6] focus:outline-none"
             >
-              {type === 'all' ? 'Todos' : type}
-            </button>
-          ))}
+              <option value="recent">Más reciente</option>
+              <option value="oldest">Más antiguo</option>
+              <option value="alpha">Alfabético</option>
+              <option value="score">Mejor puntuación</option>
+            </select>
+          </div>
         </div>
       )}
 
@@ -313,6 +534,7 @@ export function AnimeAdded({
               ) : (
                 <div className="space-y-2.5">
                   {filteredMerged.map((item) => {
+                    const rec = resolvedMap.get(item.key) ?? item.rec;
                     const originBadge: 'anilist' | 'mal' | 'both' =
                       item.sources.includes('anilist') && item.sources.includes('mal')
                         ? 'both'
@@ -323,7 +545,8 @@ export function AnimeAdded({
                     return (
                       <UnifiedAnimeCard
                         key={item.key}
-                        rec={item.rec}
+                        rec={rec}
+                        region={region}
                         originBadge={originBadge}
                         progressText={`Ep ${item.progress}/${item.episodes ?? '?'}`}
                         onIncrement={() => void handleIncrementMerged(item)}
@@ -333,15 +556,15 @@ export function AnimeAdded({
                           setSelected({
                             anime: {
                               id: String(item.aniListId || item.malId || item.key),
-                              title: item.rec.title,
-                              type: item.rec.type,
+                              title: rec.title,
+                              type: rec.type,
                               precision: '',
-                              country: item.rec.country,
-                              coverUrl: item.rec.cover,
-                              rating: item.rec.score || null,
+                              country: rec.country,
+                              coverUrl: rec.cover,
+                              rating: rec.score || null,
                               episodes: item.episodes,
                             },
-                            record: item.rec,
+                            record: rec,
                             skipAnnFetch: true,
                           })
                         }

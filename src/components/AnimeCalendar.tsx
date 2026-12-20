@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   ChevronLeft,
@@ -12,7 +12,7 @@ import {
   Tv,
 } from 'lucide-react';
 import type { AnimeRecord } from '../types/anime';
-import { recordFromPartial } from '../services/anime-resolver';
+import { recordFromPartial, resolveAnime } from '../services/anime-resolver';
 import { animeStore } from '../services/anime-store';
 import { type AnnAnime } from '../services/ann-api';
 import {
@@ -25,8 +25,10 @@ import {
   type CalendarEntry,
   type CalendarSource,
 } from '../services/ann-calendar';
+import { clearCache, getCached, setCache } from '../services/data-cache';
 import { getMonthActivityDots } from '../services/month-dots';
 import { seasonIndexStore } from '../services/season-index';
+import { getConfiguredRegion, getTmdbKey } from '../services/tmdb-api';
 import { UnifiedAnimeCard } from './AnimeCard';
 import { AnimeDetailModal } from './AnimeDetailModal';
 import { AnimeModeHeader } from './AnimeModeHeader';
@@ -110,6 +112,13 @@ export function AnimeCalendar() {
   }));
   const [indexDots, setIndexDots] = useState<Set<string>>(() => new Set());
   const [indexVersion, setIndexVersion] = useState(0);
+  const region = getConfiguredRegion();
+  const hasTmdbKey = Boolean(getTmdbKey());
+  const resolvedCacheKey = `calendar-resolved-v1:${region}`;
+  const [resolvedMap, setResolvedMap] = useState<Map<string, AnimeRecord>>(
+    () => getCached<Map<string, AnimeRecord>>(resolvedCacheKey) ?? new Map(),
+  );
+  const attemptedEnrichRef = useRef<Set<string>>(new Set());
   const [addedIds, setAddedIds] = useState<Set<string>>(
     () => new Set(animeStore.getAll().map((a) => a.id)),
   );
@@ -165,8 +174,30 @@ export function AnimeCalendar() {
   const isPast = selectedKey < todayKey;
 
   const fetchWeek = useCallback(async (date: Date, forceRefresh = false) => {
+    const wk = toLocalDateKey(getWeekStart(date));
+    const memKey = `calendar-week-v1:${wk}`;
+    if (!forceRefresh) {
+      const hit = getCached<{
+        entries: CalendarEntry[];
+        weekKey: string;
+        source: CalendarSource;
+        diagnostic: string;
+        error?: string;
+      }>(memKey);
+      if (hit) {
+        setWeekEntries(hit.entries);
+        setLoadedWeekKey(hit.weekKey);
+        setSource(hit.source);
+        setDiagnostic(hit.diagnostic);
+        setError(hit.error ?? null);
+        setLoading(false);
+        return;
+      }
+    }
+
     if (forceRefresh) {
       setRefreshing(true);
+      clearCache(memKey);
       clearGlobalWeekCache(date);
     } else {
       setLoading(true);
@@ -174,6 +205,13 @@ export function AnimeCalendar() {
     setError(null);
     try {
       const res = await loadGlobalWeekSchedule(date, forceRefresh);
+      setCache(memKey, {
+        entries: res.entries,
+        weekKey: res.weekKey,
+        source: res.source,
+        diagnostic: res.diagnostic,
+        error: res.error,
+      });
       setWeekEntries(res.entries);
       setLoadedWeekKey(res.weekKey);
       setSource(res.source);
@@ -194,18 +232,31 @@ export function AnimeCalendar() {
 
   const fetchPastDay = useCallback(async (date: Date, forceRefresh = false) => {
     const key = toLocalDateKey(date);
+    const memKey = `calendar-past-v1:${key}`;
+    if (!forceRefresh) {
+      const hit = getCached<{ entries: CalendarEntry[]; info: string }>(memKey);
+      if (hit) {
+        setPastDayEntries(hit.entries);
+        setPastLoadedKey(key);
+        setPastInfo(hit.info);
+        setLoadingPast(false);
+        return;
+      }
+    }
+
     if (forceRefresh) {
+      clearCache(memKey);
       clearPastDayCache(date);
     }
     setLoadingPast(true);
     setPastInfo('');
     try {
       const res = await loadPastDayEpisodes(date, forceRefresh);
+      const info = `${res.entries.length} ep. exactos (${res.candidatesChecked} series activas${res.fromCache ? ' · caché' : ''})`;
+      setCache(memKey, { entries: res.entries, info });
       setPastDayEntries(res.entries);
       setPastLoadedKey(key);
-      setPastInfo(
-        `${res.entries.length} ep. exactos (${res.candidatesChecked} series activas${res.fromCache ? ' · caché' : ''})`,
-      );
+      setPastInfo(info);
     } catch {
       setPastDayEntries([]);
       setPastLoadedKey(key);
@@ -226,6 +277,18 @@ export function AnimeCalendar() {
       return;
     }
     if (pastLoadedKey === selectedKey) return;
+
+    const memHit = getCached<{ entries: CalendarEntry[]; info: string }>(
+      `calendar-past-v1:${selectedKey}`,
+    );
+    if (memHit) {
+      setPastDayEntries(memHit.entries);
+      setPastLoadedKey(selectedKey);
+      setPastInfo(memHit.info);
+      setLoadingPast(false);
+      return;
+    }
+
     let cancelled = false;
     setLoadingPast(true);
     setPastInfo('');
@@ -233,11 +296,11 @@ export function AnimeCalendar() {
     void loadPastDayEpisodes(selectedDate, false)
       .then((res) => {
         if (cancelled) return;
+        const info = `${res.entries.length} ep. exactos (${res.candidatesChecked} series activas${res.fromCache ? ' · caché' : ''})`;
+        setCache(`calendar-past-v1:${selectedKey}`, { entries: res.entries, info });
         setPastDayEntries(res.entries);
         setPastLoadedKey(selectedKey);
-        setPastInfo(
-          `${res.entries.length} ep. exactos (${res.candidatesChecked} series activas${res.fromCache ? ' · caché' : ''})`,
-        );
+        setPastInfo(info);
       })
       .catch(() => {
         if (cancelled) return;
@@ -306,6 +369,58 @@ export function AnimeCalendar() {
     }
     return { map, total: filtered.length };
   }, [weekEntries, pastDayEntries, pastLoadedKey, isPast, selectedKey, typeFilter]);
+
+  // Enrich visible calendar entries with canonical AniList + TMDB providers in background
+  useEffect(() => {
+    if (!hasTmdbKey || groupedDayEntries.total === 0) return;
+    const flat = Object.values(groupedDayEntries.map).flat();
+    const uniqueAniListIds = Array.from(
+      new Set(
+        flat
+          .filter(
+            (e) =>
+              /^\d+$/.test(e.animeId) &&
+              !resolvedMap.has(e.animeId) &&
+              !attemptedEnrichRef.current.has(e.animeId),
+          )
+          .map((e) => e.animeId),
+      ),
+    ).slice(0, 20);
+    if (uniqueAniListIds.length === 0) return;
+
+    uniqueAniListIds.forEach((id) => attemptedEnrichRef.current.add(id));
+
+    let cancelled = false;
+    void (async () => {
+      const updates = new Map<string, AnimeRecord>();
+      for (let i = 0; i < uniqueAniListIds.length; i += 3) {
+        if (cancelled) break;
+        const slice = uniqueAniListIds.slice(i, i + 3);
+        await Promise.all(
+          slice.map(async (idStr) => {
+            try {
+              const rec = await resolveAnime(Number(idStr), region);
+              if (rec) updates.set(idStr, rec);
+            } catch {
+              // Skip failed enrichment
+            }
+          }),
+        );
+      }
+      if (!cancelled && updates.size > 0) {
+        setResolvedMap((prev) => {
+          const next = new Map(prev);
+          updates.forEach((rec, key) => next.set(key, rec));
+          setCache(resolvedCacheKey, next);
+          return next;
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [groupedDayEntries, hasTmdbKey, region, resolvedCacheKey, resolvedMap]);
 
   const weekStart = weekDays[0];
   const weekEnd = weekDays[6];
@@ -499,7 +614,8 @@ export function AnimeCalendar() {
                   {typeEntries.map((entry) => {
                     const isAdded = addedIds.has(entry.animeId);
                     const isAniListId = /^\d+$/.test(entry.animeId);
-                    const rec = recordFromPartial({
+                    const resolved = resolvedMap.get(entry.animeId);
+                    const rec = resolved ?? recordFromPartial({
                       aniListId: isAniListId ? Number(entry.animeId) : 0,
                       annId: isAniListId ? undefined : entry.animeId,
                       title: entry.title,
@@ -517,25 +633,26 @@ export function AnimeCalendar() {
                       setSelectedModal({
                         anime: {
                           id: entry.animeId,
-                          title: entry.title,
+                          title: rec.title,
                           type: entry.type,
                           precision: '',
-                          country: entry.country || 'JP',
+                          country: rec.country || 'JP',
                           vintage: entry.airDateKey,
-                          coverUrl: entry.imageUrl,
-                          rating: entry.rating ?? null,
-                          genres: entry.genres,
-                          synopsis: entry.synopsis,
-                          episodes: entry.totalEpisodes ?? null,
+                          coverUrl: rec.cover ?? entry.imageUrl,
+                          rating: rec.score > 0 ? rec.score : (entry.rating ?? null),
+                          genres: rec.genres?.length ? rec.genres : entry.genres,
+                          synopsis: rec.synopsis || entry.synopsis,
+                          episodes: rec.episodes ?? entry.totalEpisodes ?? null,
                         },
                         record: rec,
                         skipAnnFetch: entry.source !== 'ann',
-                        externalUrl: entry.externalUrl,
+                        externalUrl: rec.externalUrl || entry.externalUrl,
                       });
                     return (
                       <UnifiedAnimeCard
                         key={entry.key}
                         rec={rec}
+                        region={region}
                         date={entry.airDateKey}
                         kind={entry.kind}
                         epLabel={entry.label}

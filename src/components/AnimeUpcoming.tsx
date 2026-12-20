@@ -10,6 +10,7 @@ import {
   type AnnAnime,
 } from '../services/ann-api';
 import { animeStore } from '../services/anime-store';
+import { clearCache, getCached, setCache } from '../services/data-cache';
 import { getConfiguredRegion } from '../services/tmdb-api';
 import { UnifiedAnimeCard } from './AnimeCard';
 import { AnimeDetailModal } from './AnimeDetailModal';
@@ -22,16 +23,30 @@ interface UpcomingRow {
   daysUntil: number;
 }
 
+interface UpcomingCachedPayload {
+  tracked: UpcomingRow[];
+  seasonal: AnnAnime[];
+}
+
+const UPCOMING_DATA_CACHE_KEY = 'upcoming-data-v1';
+
 export function AnimeUpcoming() {
-  const [trackedUpcoming, setTrackedUpcoming] = useState<UpcomingRow[]>([]);
-  const [seasonal, setSeasonal] = useState<AnnAnime[]>([]);
-  const [resolvedMap, setResolvedMap] = useState<Map<string, AnimeRecord>>(() => new Map());
-  const [loading, setLoading] = useState(true);
+  const region = getConfiguredRegion();
+  const resolvedCacheKey = `upcoming-resolved-v1:${region}`;
+  const initialData = getCached<UpcomingCachedPayload>(UPCOMING_DATA_CACHE_KEY);
+
+  const [trackedUpcoming, setTrackedUpcoming] = useState<UpcomingRow[]>(
+    initialData?.tracked ?? [],
+  );
+  const [seasonal, setSeasonal] = useState<AnnAnime[]>(initialData?.seasonal ?? []);
+  const [resolvedMap, setResolvedMap] = useState<Map<string, AnimeRecord>>(
+    () => getCached<Map<string, AnimeRecord>>(resolvedCacheKey) ?? new Map(),
+  );
+  const [loading, setLoading] = useState(!initialData);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<{ anime: AnnAnime; rec: AnimeRecord } | null>(null);
   const mountedRef = useRef(true);
-  const region = getConfiguredRegion();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -41,10 +56,15 @@ export function AnimeUpcoming() {
   }, []);
 
   const enrichItems = useCallback(
-    async (items: AnnAnime[]) => {
-      if (items.length === 0) return;
+    async (items: AnnAnime[], force = false) => {
+      const existing = force
+        ? new Map<string, AnimeRecord>()
+        : (getCached<Map<string, AnimeRecord>>(resolvedCacheKey) ?? new Map<string, AnimeRecord>());
+      const missing = force ? items : items.filter((a) => !existing.has(a.id));
+      if (missing.length === 0) return;
+
       const map = await resolveAnimeBatch(
-        items.map((a) => ({
+        missing.map((a) => ({
           annId: a.id,
           title: a.title,
           type: a.type,
@@ -58,18 +78,39 @@ export function AnimeUpcoming() {
       );
       if (!mountedRef.current || map.size === 0) return;
       setResolvedMap((prev) => {
-        const next = new Map(prev);
+        const next = force ? new Map<string, AnimeRecord>() : new Map(prev);
         map.forEach((rec, key) => next.set(key, rec));
+        setCache(resolvedCacheKey, next);
         return next;
       });
     },
-    [region],
+    [region, resolvedCacheKey],
   );
 
   const loadData = useCallback(
     async (forceRefresh = false) => {
-      if (forceRefresh) setRefreshing(true);
-      else setLoading(true);
+      if (!forceRefresh) {
+        const cached = getCached<UpcomingCachedPayload>(UPCOMING_DATA_CACHE_KEY);
+        if (cached) {
+          setTrackedUpcoming(cached.tracked);
+          setSeasonal(cached.seasonal);
+          setLoading(false);
+          const unique = new Map<string, AnnAnime>();
+          for (const r of cached.tracked) unique.set(r.anime.id, r.anime);
+          for (const a of cached.seasonal.slice(0, 30)) unique.set(a.id, a);
+          void enrichItems(Array.from(unique.values()), false);
+          return;
+        }
+      }
+
+      if (forceRefresh) {
+        clearCache(UPCOMING_DATA_CACHE_KEY);
+        clearCache(resolvedCacheKey);
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+
       setError(null);
       try {
         const tracked = animeStore.getAll();
@@ -107,6 +148,10 @@ export function AnimeUpcoming() {
           .filter((x): x is UpcomingRow => x !== null)
           .sort((a, b) => a.daysUntil - b.daysUntil);
 
+        setCache(UPCOMING_DATA_CACHE_KEY, {
+          tracked: sortedTracked,
+          seasonal: upcomingRes.items,
+        });
         setTrackedUpcoming(sortedTracked);
         setSeasonal(upcomingRes.items);
         if (upcomingRes.error) setError(upcomingRes.error);
@@ -114,7 +159,7 @@ export function AnimeUpcoming() {
         const uniqueToResolve = new Map<string, AnnAnime>();
         for (const r of sortedTracked) uniqueToResolve.set(r.anime.id, r.anime);
         for (const a of upcomingRes.items.slice(0, 30)) uniqueToResolve.set(a.id, a);
-        void enrichItems(Array.from(uniqueToResolve.values()));
+        void enrichItems(Array.from(uniqueToResolve.values()), forceRefresh);
       } catch (err) {
         setError(
           err instanceof Error ? err.message : 'No se pudo cargar Upcoming desde ANN.',
@@ -124,7 +169,7 @@ export function AnimeUpcoming() {
         setRefreshing(false);
       }
     },
-    [enrichItems],
+    [enrichItems, resolvedCacheKey],
   );
 
   useEffect(() => {
@@ -176,6 +221,7 @@ export function AnimeUpcoming() {
                   <UnifiedAnimeCard
                     key={`${row.anime.id}-${row.label}`}
                     rec={rec}
+                    region={region}
                     epTitle={row.label}
                     date={row.date}
                     daysUntil={row.daysUntil}
@@ -201,6 +247,7 @@ export function AnimeUpcoming() {
                   <UnifiedAnimeCard
                     key={anime.id}
                     rec={rec}
+                    region={region}
                     onOpenDetails={() => setSelected({ anime, rec })}
                   />
                 );

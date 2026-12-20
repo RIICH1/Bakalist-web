@@ -10,19 +10,31 @@ import {
   type AnnAnime,
 } from '../services/ann-api';
 import { animeStore } from '../services/anime-store';
+import { getCached, setCache } from '../services/data-cache';
 import { getConfiguredRegion } from '../services/tmdb-api';
 import { UnifiedAnimeCard } from './AnimeCard';
 import { AnimeDetailModal } from './AnimeDetailModal';
 import { AnimeModeHeader } from './AnimeModeHeader';
 
+const SEASONAL_CACHE_KEY = 'discover-seasonal-v1';
+
 export function AnimeDiscover() {
+  const region = getConfiguredRegion();
+  const resolvedCacheKey = `discover-resolved-v1:${region}`;
+
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<AnnAnime[]>([]);
-  const [seasonal, setSeasonal] = useState<AnnAnime[]>([]);
-  const [resolvedMap, setResolvedMap] = useState<Map<string, AnimeRecord>>(() => new Map());
+  const [seasonal, setSeasonal] = useState<AnnAnime[]>(
+    () => getCached<AnnAnime[]>(SEASONAL_CACHE_KEY) ?? [],
+  );
+  const [resolvedMap, setResolvedMap] = useState<Map<string, AnimeRecord>>(
+    () => getCached<Map<string, AnimeRecord>>(resolvedCacheKey) ?? new Map(),
+  );
   const [searchedQuery, setSearchedQuery] = useState('');
   const [loading, setLoading] = useState(false);
-  const [loadingSeasonal, setLoadingSeasonal] = useState(true);
+  const [loadingSeasonal, setLoadingSeasonal] = useState(
+    () => !getCached<AnnAnime[]>(SEASONAL_CACHE_KEY),
+  );
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<{ anime: AnnAnime; rec: AnimeRecord } | null>(null);
   const [addedIds, setAddedIds] = useState<Set<string>>(
@@ -31,7 +43,6 @@ export function AnimeDiscover() {
   const [notice, setNotice] = useState<string | null>(null);
   const [addingId, setAddingId] = useState<string | null>(null);
   const mountedRef = useRef(true);
-  const region = getConfiguredRegion();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -46,9 +57,10 @@ export function AnimeDiscover() {
   }, []);
 
   async function enrichWithCanonical(items: AnnAnime[]) {
-    if (items.length === 0) return;
+    const missing = items.filter((item) => !resolvedMap.has(item.id));
+    if (missing.length === 0) return;
     const enriched = await resolveAnimeBatch(
-      items.map((a) => ({
+      missing.map((a) => ({
         annId: a.id,
         title: a.title,
         type: a.type,
@@ -64,17 +76,27 @@ export function AnimeDiscover() {
     setResolvedMap((prev) => {
       const next = new Map(prev);
       enriched.forEach((rec, key) => next.set(key, rec));
+      setCache(resolvedCacheKey, next);
       return next;
     });
   }
 
   useEffect(() => {
+    const cachedSeasonal = getCached<AnnAnime[]>(SEASONAL_CACHE_KEY);
+    if (cachedSeasonal && cachedSeasonal.length > 0) {
+      setSeasonal(cachedSeasonal);
+      setLoadingSeasonal(false);
+      void enrichWithCanonical(cachedSeasonal);
+      return;
+    }
+
     let active = true;
     setLoadingSeasonal(true);
     getUpcomingAnime(false)
       .then((res) => {
         if (!active) return;
         const sliced = res.items.slice(0, 20);
+        setCache(SEASONAL_CACHE_KEY, sliced);
         setSeasonal(sliced);
         setLoadingSeasonal(false);
         void enrichWithCanonical(sliced);
@@ -96,11 +118,22 @@ export function AnimeDiscover() {
   async function handleSearch() {
     const clean = query.trim();
     if (!clean) return;
-    setLoading(true);
-    setError(null);
+    const searchCacheKey = `discover-search-v1:${clean.toLowerCase()}`;
     setSearchedQuery(clean);
+    setError(null);
+
+    const cachedSearch = getCached<AnnAnime[]>(searchCacheKey);
+    if (cachedSearch) {
+      setResults(cachedSearch);
+      setLoading(false);
+      void enrichWithCanonical(cachedSearch);
+      return;
+    }
+
+    setLoading(true);
     try {
       const data = await searchAnime(clean);
+      setCache(searchCacheKey, data);
       setResults(data);
       setLoading(false);
       void enrichWithCanonical(data);
@@ -248,6 +281,7 @@ export function AnimeDiscover() {
               <UnifiedAnimeCard
                 key={anime.id}
                 rec={rec}
+                region={region}
                 added={addedIds.has(anime.id)}
                 adding={addingId === anime.id}
                 onAdd={() => void handleToggleTrack(anime, rec)}

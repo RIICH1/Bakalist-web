@@ -18,7 +18,7 @@ import type { AnimeRecord, ReleaseConfidence } from '../types/anime';
 import { formatTypeBadgeClass, formatTypeLabel } from '../services/anime-resolver';
 import { animeTypeBadgeClass, normalizeAnimeType } from '../services/ann-api';
 import { getCountryFlag } from '../services/provider-logos';
-import type { StreamProvider } from '../services/tmdb-api';
+import { getConfiguredRegion, type StreamProvider } from '../services/tmdb-api';
 import { AnimeStreams } from './AnimeStreams';
 
 export interface UnifiedAnimeCardProps {
@@ -90,9 +90,10 @@ export function UnifiedAnimeCard({
   adding = false,
   onOpenDetails,
   showStreams = false,
-  region = 'AR',
+  region,
   hasTmdbKey = false,
 }: UnifiedAnimeCardProps) {
+  const effectiveRegion = (region || getConfiguredRegion() || 'AR').toUpperCase();
   const [imgError, setImgError] = useState(false);
 
   useEffect(() => {
@@ -126,6 +127,8 @@ export function UnifiedAnimeCard({
             <img
               src={rec.cover}
               alt={rec.title}
+              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setImgError(true)}
               className="h-24 w-16 shrink-0 rounded-lg bg-[#0B0F1A] object-cover"
@@ -204,17 +207,26 @@ export function UnifiedAnimeCard({
             </div>
 
             {providers.length > 0 && !showStreams && (
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                {providers.slice(0, 4).map((p) => (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] font-medium text-[#8A93A6]">
+                  {getCountryFlag(effectiveRegion)} {effectiveRegion}
+                </span>
+                {providers.slice(0, 5).map((p) => (
                   <span
                     key={p.providerId}
                     title={p.name}
                     className="inline-flex items-center gap-1 rounded bg-[#0B0F1A] px-1.5 py-0.5 text-[10px] font-medium text-[#CBD5E1]"
                   >
                     {p.logoUrl && (
-                      <img src={p.logoUrl} alt={p.name} className="h-3.5 w-3.5 rounded object-cover" />
+                      <img
+                        src={p.logoUrl}
+                        alt={p.name}
+                        loading="lazy"
+                        decoding="async"
+                        className="h-4 w-4 rounded object-contain bg-[#1A2233]"
+                      />
                     )}
-                    <span className="max-w-[72px] truncate">{p.name}</span>
+                    <span className="max-w-[76px] truncate">{p.name}</span>
                   </span>
                 ))}
                 {rec.latinDub === 'likely' && (
@@ -284,7 +296,7 @@ export function UnifiedAnimeCard({
       </div>
 
       {showStreams && hasTmdbKey && (
-        <AnimeStreams providers={providers} region={region} hasTmdbKey={hasTmdbKey} />
+        <AnimeStreams providers={providers} region={effectiveRegion} hasTmdbKey={hasTmdbKey} />
       )}
     </div>
   );
@@ -330,6 +342,8 @@ export function AnimeCard({ d }: { d: AnimeCardData }) {
             <img
               src={d.posterUrl}
               alt={d.title}
+              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setImgError(true)}
               className="h-full w-full object-cover"

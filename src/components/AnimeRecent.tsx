@@ -10,6 +10,7 @@ import {
   type AnnAnime,
 } from '../services/ann-api';
 import { animeStore } from '../services/anime-store';
+import { clearCache, getCached, setCache } from '../services/data-cache';
 import { getConfiguredRegion } from '../services/tmdb-api';
 import { UnifiedAnimeCard } from './AnimeCard';
 import { AnimeDetailModal } from './AnimeDetailModal';
@@ -23,15 +24,27 @@ interface RecentRow {
   timestamp: number;
 }
 
+interface RecentCachedPayload {
+  tracked: RecentRow[];
+  ann: AnnAnime[];
+}
+
+const RECENT_DATA_CACHE_KEY = 'recent-data-v1';
+
 export function AnimeRecent() {
-  const [recentTracked, setRecentTracked] = useState<RecentRow[]>([]);
-  const [recentAnn, setRecentAnn] = useState<AnnAnime[]>([]);
-  const [resolvedMap, setResolvedMap] = useState<Map<string, AnimeRecord>>(() => new Map());
-  const [loading, setLoading] = useState(true);
+  const region = getConfiguredRegion();
+  const resolvedCacheKey = `recent-resolved-v1:${region}`;
+  const initialData = getCached<RecentCachedPayload>(RECENT_DATA_CACHE_KEY);
+
+  const [recentTracked, setRecentTracked] = useState<RecentRow[]>(initialData?.tracked ?? []);
+  const [recentAnn, setRecentAnn] = useState<AnnAnime[]>(initialData?.ann ?? []);
+  const [resolvedMap, setResolvedMap] = useState<Map<string, AnimeRecord>>(
+    () => getCached<Map<string, AnimeRecord>>(resolvedCacheKey) ?? new Map(),
+  );
+  const [loading, setLoading] = useState(!initialData);
   const [refreshing, setRefreshing] = useState(false);
   const [selected, setSelected] = useState<{ anime: AnnAnime; rec: AnimeRecord } | null>(null);
   const mountedRef = useRef(true);
-  const region = getConfiguredRegion();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -41,10 +54,15 @@ export function AnimeRecent() {
   }, []);
 
   const enrichItems = useCallback(
-    async (items: AnnAnime[]) => {
-      if (items.length === 0) return;
+    async (items: AnnAnime[], force = false) => {
+      const existing = force
+        ? new Map<string, AnimeRecord>()
+        : (getCached<Map<string, AnimeRecord>>(resolvedCacheKey) ?? new Map<string, AnimeRecord>());
+      const missing = force ? items : items.filter((a) => !existing.has(a.id));
+      if (missing.length === 0) return;
+
       const map = await resolveAnimeBatch(
-        items.map((a) => ({
+        missing.map((a) => ({
           annId: a.id,
           title: a.title,
           type: a.type,
@@ -58,18 +76,39 @@ export function AnimeRecent() {
       );
       if (!mountedRef.current || map.size === 0) return;
       setResolvedMap((prev) => {
-        const next = new Map(prev);
+        const next = force ? new Map<string, AnimeRecord>() : new Map(prev);
         map.forEach((rec, key) => next.set(key, rec));
+        setCache(resolvedCacheKey, next);
         return next;
       });
     },
-    [region],
+    [region, resolvedCacheKey],
   );
 
   const loadData = useCallback(
     async (forceRefresh = false) => {
-      if (forceRefresh) setRefreshing(true);
-      else setLoading(true);
+      if (!forceRefresh) {
+        const cached = getCached<RecentCachedPayload>(RECENT_DATA_CACHE_KEY);
+        if (cached) {
+          setRecentTracked(cached.tracked);
+          setRecentAnn(cached.ann);
+          setLoading(false);
+          const unique = new Map<string, AnnAnime>();
+          for (const r of cached.tracked) unique.set(r.anime.id, r.anime);
+          for (const a of cached.ann) unique.set(a.id, a);
+          void enrichItems(Array.from(unique.values()), false);
+          return;
+        }
+      }
+
+      if (forceRefresh) {
+        clearCache(RECENT_DATA_CACHE_KEY);
+        clearCache(resolvedCacheKey);
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+
       try {
         const tracked = animeStore.getAll();
         const now = Date.now();
@@ -120,19 +159,20 @@ export function AnimeRecent() {
           .slice(0, 20);
         const annSlice = annRes.items.slice(0, 20);
 
+        setCache(RECENT_DATA_CACHE_KEY, { tracked: trackedFlat, ann: annSlice });
         setRecentTracked(trackedFlat);
         setRecentAnn(annSlice);
 
         const uniqueToResolve = new Map<string, AnnAnime>();
         for (const r of trackedFlat) uniqueToResolve.set(r.anime.id, r.anime);
         for (const a of annSlice) uniqueToResolve.set(a.id, a);
-        void enrichItems(Array.from(uniqueToResolve.values()));
+        void enrichItems(Array.from(uniqueToResolve.values()), forceRefresh);
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [enrichItems],
+    [enrichItems, resolvedCacheKey],
   );
 
   useEffect(() => {
@@ -178,6 +218,7 @@ export function AnimeRecent() {
                   <UnifiedAnimeCard
                     key={`${row.anime.id}-${row.epKey}`}
                     rec={rec}
+                    region={region}
                     epLabel={row.epKey}
                     epTitle={row.label}
                     date={row.date}
@@ -203,6 +244,7 @@ export function AnimeRecent() {
                   <UnifiedAnimeCard
                     key={anime.id}
                     rec={rec}
+                    region={region}
                     onOpenDetails={() => setSelected({ anime, rec })}
                   />
                 );
