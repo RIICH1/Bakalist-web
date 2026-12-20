@@ -1,52 +1,41 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { AnimeRecord } from '../types/anime';
-import { recordFromPartial, resolveAnimeBatch } from '../services/anime-resolver';
-import {
-  computeAiringState,
-  getAnimeEpisodes,
-  getCurrentSeasonLabel,
-  getUpcomingAnime,
-  type AnnAnime,
-} from '../services/ann-api';
+import { resolveAnime } from '../services/anime-resolver';
 import { animeStore } from '../services/anime-store';
+import {
+  clearUpcomingCache,
+  getCachedUpcomingSeasons,
+  loadUpcomingSeasons,
+  type UpcomingSeason,
+} from '../services/anime-upcoming';
+import { type AnnAnime } from '../services/ann-api';
 import { clearCache, getCached, setCache } from '../services/data-cache';
-import { getConfiguredRegion } from '../services/tmdb-api';
+import { getConfiguredRegion, getTmdbKey } from '../services/tmdb-api';
 import { UnifiedAnimeCard } from './AnimeCard';
 import { AnimeDetailModal } from './AnimeDetailModal';
 import { AnimeModeHeader } from './AnimeModeHeader';
 
-interface UpcomingRow {
-  anime: AnnAnime;
-  label: string;
-  date: string;
-  daysUntil: number;
-}
-
-interface UpcomingCachedPayload {
-  tracked: UpcomingRow[];
-  seasonal: AnnAnime[];
-}
-
-const UPCOMING_DATA_CACHE_KEY = 'upcoming-data-v1';
-
 export function AnimeUpcoming() {
   const region = getConfiguredRegion();
-  const resolvedCacheKey = `upcoming-resolved-v1:${region}`;
-  const initialData = getCached<UpcomingCachedPayload>(UPCOMING_DATA_CACHE_KEY);
+  const hasTmdbKey = Boolean(getTmdbKey());
+  const resolvedCacheKey = `upcoming-resolved-v2:${region}`;
 
-  const [trackedUpcoming, setTrackedUpcoming] = useState<UpcomingRow[]>(
-    initialData?.tracked ?? [],
+  const [seasons, setSeasons] = useState<UpcomingSeason[]>(
+    () => getCachedUpcomingSeasons(region) ?? [],
   );
-  const [seasonal, setSeasonal] = useState<AnnAnime[]>(initialData?.seasonal ?? []);
-  const [resolvedMap, setResolvedMap] = useState<Map<string, AnimeRecord>>(
-    () => getCached<Map<string, AnimeRecord>>(resolvedCacheKey) ?? new Map(),
+  const [resolvedMap, setResolvedMap] = useState<Map<number, AnimeRecord>>(
+    () => getCached<Map<number, AnimeRecord>>(resolvedCacheKey) ?? new Map(),
   );
-  const [loading, setLoading] = useState(!initialData);
+  const [loading, setLoading] = useState(() => !getCachedUpcomingSeasons(region));
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<{ anime: AnnAnime; rec: AnimeRecord } | null>(null);
+  const [addedIds, setAddedIds] = useState<Set<string>>(
+    () => new Set(animeStore.getAll().map((a) => a.id)),
+  );
   const mountedRef = useRef(true);
+  const attemptedEnrichRef = useRef<Set<number>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -55,57 +44,27 @@ export function AnimeUpcoming() {
     };
   }, []);
 
-  const enrichItems = useCallback(
-    async (items: AnnAnime[], force = false) => {
-      const existing = force
-        ? new Map<string, AnimeRecord>()
-        : (getCached<Map<string, AnimeRecord>>(resolvedCacheKey) ?? new Map<string, AnimeRecord>());
-      const missing = force ? items : items.filter((a) => !existing.has(a.id));
-      if (missing.length === 0) return;
-
-      const map = await resolveAnimeBatch(
-        missing.map((a) => ({
-          annId: a.id,
-          title: a.title,
-          type: a.type,
-          country: a.country || 'JP',
-          cover: a.coverUrl ?? null,
-          score: a.rating ?? null,
-          startDate: a.vintage,
-        })),
-        region,
-        4,
-      );
-      if (!mountedRef.current || map.size === 0) return;
-      setResolvedMap((prev) => {
-        const next = force ? new Map<string, AnimeRecord>() : new Map(prev);
-        map.forEach((rec, key) => next.set(key, rec));
-        setCache(resolvedCacheKey, next);
-        return next;
-      });
-    },
-    [region, resolvedCacheKey],
-  );
+  useEffect(() => {
+    return animeStore.subscribe(() => {
+      setAddedIds(new Set(animeStore.getAll().map((a) => a.id)));
+    });
+  }, []);
 
   const loadData = useCallback(
     async (forceRefresh = false) => {
       if (!forceRefresh) {
-        const cached = getCached<UpcomingCachedPayload>(UPCOMING_DATA_CACHE_KEY);
+        const cached = getCachedUpcomingSeasons(region);
         if (cached) {
-          setTrackedUpcoming(cached.tracked);
-          setSeasonal(cached.seasonal);
+          setSeasons(cached);
           setLoading(false);
-          const unique = new Map<string, AnnAnime>();
-          for (const r of cached.tracked) unique.set(r.anime.id, r.anime);
-          for (const a of cached.seasonal.slice(0, 30)) unique.set(a.id, a);
-          void enrichItems(Array.from(unique.values()), false);
           return;
         }
       }
 
       if (forceRefresh) {
-        clearCache(UPCOMING_DATA_CACHE_KEY);
+        clearUpcomingCache();
         clearCache(resolvedCacheKey);
+        attemptedEnrichRef.current.clear();
         setRefreshing(true);
       } else {
         setLoading(true);
@@ -113,86 +72,104 @@ export function AnimeUpcoming() {
 
       setError(null);
       try {
-        const tracked = animeStore.getAll();
-        const [upcomingRes, trackedRows] = await Promise.all([
-          getUpcomingAnime(forceRefresh),
-          Promise.all(
-            tracked.map(async (t): Promise<UpcomingRow | null> => {
-              const eps = await getAnimeEpisodes(t.id);
-              const state = computeAiringState(eps, undefined, t.watchedEpisodes);
-              if (!state.nextEpisode) return null;
-              const airTs = state.nextEpisode.airdate
-                ? new Date(state.nextEpisode.airdate).getTime()
-                : NaN;
-              const daysUntil = Number.isFinite(airTs)
-                ? Math.max(0, Math.ceil((airTs - Date.now()) / 86400000))
-                : Number.MAX_SAFE_INTEGER;
-              return {
-                anime: {
-                  id: t.id,
-                  title: t.title,
-                  type: t.type || 'TV',
-                  precision: '',
-                  country: t.country,
-                  coverUrl: t.posterUrl,
-                },
-                label: `${state.nextEpisode.season}x${String(state.nextEpisode.number).padStart(2, '0')} ${state.nextEpisode.title}`.trim(),
-                date: state.nextEpisode.airdate,
-                daysUntil,
-              };
-            }),
-          ),
-        ]);
-
-        const sortedTracked = trackedRows
-          .filter((x): x is UpcomingRow => x !== null)
-          .sort((a, b) => a.daysUntil - b.daysUntil);
-
-        setCache(UPCOMING_DATA_CACHE_KEY, {
-          tracked: sortedTracked,
-          seasonal: upcomingRes.items,
-        });
-        setTrackedUpcoming(sortedTracked);
-        setSeasonal(upcomingRes.items);
-        if (upcomingRes.error) setError(upcomingRes.error);
-
-        const uniqueToResolve = new Map<string, AnnAnime>();
-        for (const r of sortedTracked) uniqueToResolve.set(r.anime.id, r.anime);
-        for (const a of upcomingRes.items.slice(0, 30)) uniqueToResolve.set(a.id, a);
-        void enrichItems(Array.from(uniqueToResolve.values()), forceRefresh);
+        const res = await loadUpcomingSeasons(region, forceRefresh);
+        if (!mountedRef.current) return;
+        setSeasons(res.seasons);
+        if (res.error) setError(res.error);
       } catch (err) {
+        if (!mountedRef.current) return;
         setError(
-          err instanceof Error ? err.message : 'No se pudo cargar Upcoming desde ANN.',
+          err instanceof Error
+            ? err.message
+            : 'No se pudieron cargar los próximos estrenos desde AniList.',
         );
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (mountedRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
-    [enrichItems, resolvedCacheKey],
+    [region, resolvedCacheKey],
   );
 
   useEffect(() => {
     void loadData(false);
   }, [loadData]);
 
-  const toRecord = (anime: AnnAnime): AnimeRecord =>
-    resolvedMap.get(anime.id) ??
-    recordFromPartial({
-      annId: anime.id,
-      title: anime.title,
-      type: anime.type,
-      country: anime.country || 'JP',
-      cover: anime.coverUrl ?? null,
-      score: anime.rating ?? null,
-      startDate: anime.vintage,
+  // Enrich top premieres per season in background for TMDB providers & latin dub signal
+  useEffect(() => {
+    if (!hasTmdbKey || seasons.length === 0) return;
+    const toEnrich: number[] = [];
+    for (const season of seasons) {
+      for (const item of season.items.slice(0, 10)) {
+        const id = item.rec.aniListId;
+        if (id > 0 && !resolvedMap.has(id) && !attemptedEnrichRef.current.has(id)) {
+          toEnrich.push(id);
+          if (toEnrich.length >= 24) break;
+        }
+      }
+      if (toEnrich.length >= 24) break;
+    }
+    if (toEnrich.length === 0) return;
+
+    toEnrich.forEach((id) => attemptedEnrichRef.current.add(id));
+
+    let cancelled = false;
+    void (async () => {
+      const updates = new Map<number, AnimeRecord>();
+      for (let i = 0; i < toEnrich.length; i += 3) {
+        if (cancelled) break;
+        const slice = toEnrich.slice(i, i + 3);
+        await Promise.all(
+          slice.map(async (id) => {
+            try {
+              const rec = await resolveAnime(id, region);
+              if (rec) updates.set(id, rec);
+            } catch {
+              // Skip failed enrichment silently
+            }
+          }),
+        );
+      }
+      if (!cancelled && mountedRef.current && updates.size > 0) {
+        setResolvedMap((prev) => {
+          const next = new Map(prev);
+          updates.forEach((rec, key) => next.set(key, rec));
+          setCache(resolvedCacheKey, next);
+          return next;
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seasons, hasTmdbKey, region, resolvedCacheKey]);
+
+  const handleToggleAdd = useCallback((rec: AnimeRecord) => {
+    const id = String(rec.aniListId);
+    if (animeStore.has(id)) {
+      animeStore.remove(id);
+      return;
+    }
+    animeStore.add({
+      id,
+      title: rec.title,
+      posterUrl: rec.cover,
+      country: rec.country || 'JP',
+      type: rec.type,
     });
+  }, []);
+
+  const totalItems = seasons.reduce((acc, s) => acc + s.items.length, 0);
 
   return (
     <div className="mx-auto max-w-4xl px-4 pt-4 pb-24">
       <AnimeModeHeader
         title="Upcoming"
-        subtitle={`Temporada actual: ${getCurrentSeasonLabel()}`}
+        subtitle="Próximos estrenos por temporada"
         onRefresh={() => void loadData(true)}
         refreshing={refreshing}
       />
@@ -206,54 +183,70 @@ export function AnimeUpcoming() {
       {loading ? (
         <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-white/[0.06] bg-[#1A2233]/60 py-14 text-xs text-[#A3AFC4]">
           <Loader2 className="h-6 w-6 animate-spin text-[#8B5CF6]" />
-          <span>Cargando próximos episodios...</span>
+          <span>Cargando próximos estrenos por temporada...</span>
+        </div>
+      ) : totalItems === 0 ? (
+        <div className="rounded-2xl border border-dashed border-white/10 bg-[#1A2233]/60 px-4 py-12 text-center text-xs text-[#8A93A6]">
+          No se encontraron estrenos futuros disponibles en este momento.
         </div>
       ) : (
-        <div className="space-y-5">
-          {trackedUpcoming.length > 0 && (
-            <section className="space-y-2.5">
-              <h2 className="text-xs font-bold uppercase tracking-wide text-[#A78BFA]">
-                Tus series seguidas
+        <div className="space-y-6">
+          {seasons.map((season) => (
+            <section key={`${season.season}-${season.year}`}>
+              <h2 className="sticky top-0 z-10 mb-3 bg-[#0B0F1A]/95 py-2 text-base font-bold text-[#A78BFA] backdrop-blur">
+                {season.label} ({season.items.length})
               </h2>
-              {trackedUpcoming.map((row) => {
-                const rec = toRecord(row.anime);
-                return (
-                  <UnifiedAnimeCard
-                    key={`${row.anime.id}-${row.label}`}
-                    rec={rec}
-                    region={region}
-                    epTitle={row.label}
-                    date={row.date}
-                    daysUntil={row.daysUntil}
-                    onOpenDetails={() => setSelected({ anime: row.anime, rec })}
-                  />
-                );
-              })}
-            </section>
-          )}
 
-          <section className="space-y-2.5">
-            <h2 className="text-xs font-bold uppercase tracking-wide text-[#8A93A6]">
-              Calendario ANN ({seasonal.length})
-            </h2>
-            {seasonal.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-white/10 bg-[#1A2233]/60 px-4 py-10 text-center text-xs text-[#8A93A6]">
-                Sin datos disponibles por ahora.
-              </div>
-            ) : (
-              seasonal.map((anime) => {
-                const rec = toRecord(anime);
-                return (
-                  <UnifiedAnimeCard
-                    key={anime.id}
-                    rec={rec}
-                    region={region}
-                    onOpenDetails={() => setSelected({ anime, rec })}
-                  />
-                );
-              })
-            )}
-          </section>
+              {season.items.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-white/10 bg-[#1A2233]/60 px-4 py-6 text-center text-xs text-[#8A93A6]">
+                  Sin estrenos confirmados aún para {season.label}.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {season.items.map((item) => {
+                    const enriched = resolvedMap.get(item.rec.aniListId);
+                    const rec: AnimeRecord = enriched
+                      ? {
+                          ...item.rec,
+                          ...enriched,
+                          cover: item.rec.cover || enriched.cover,
+                          startDate: item.startDate || enriched.startDate,
+                          score: item.rec.score > 0 ? item.rec.score : enriched.score,
+                        }
+                      : item.rec;
+                    const added = addedIds.has(String(rec.aniListId));
+                    return (
+                      <UnifiedAnimeCard
+                        key={`${season.season}-${season.year}-${rec.aniListId}`}
+                        rec={rec}
+                        region={region}
+                        kind="premiere"
+                        epLabel="Estreno"
+                        date={item.startDate}
+                        added={added}
+                        onAdd={() => handleToggleAdd(rec)}
+                        onOpenDetails={() =>
+                          setSelected({
+                            anime: {
+                              id: String(rec.aniListId),
+                              title: rec.title,
+                              type: rec.type,
+                              precision: '',
+                              country: rec.country,
+                              coverUrl: rec.cover,
+                              rating: rec.score || null,
+                              episodes: rec.episodes ?? null,
+                            },
+                            rec,
+                          })
+                        }
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ))}
         </div>
       )}
 
@@ -261,6 +254,7 @@ export function AnimeUpcoming() {
         <AnimeDetailModal
           anime={selected.anime}
           record={selected.rec}
+          skipAnnFetch
           onClose={() => setSelected(null)}
         />
       )}
