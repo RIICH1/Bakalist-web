@@ -24,6 +24,7 @@ import { AnimeStreams } from './AnimeStreams';
 export interface UnifiedAnimeCardProps {
   rec: AnimeRecord;
   date?: string;
+  epDate?: string;
   kind?: 'premiere' | 'episode' | 'finale';
   epLabel?: string;
   epTitle?: string;
@@ -73,6 +74,7 @@ function originBadgeMeta(origin: 'anilist' | 'mal' | 'both'): { label: string; c
 export function UnifiedAnimeCard({
   rec,
   date,
+  epDate,
   kind,
   epLabel,
   epTitle,
@@ -102,7 +104,7 @@ export function UnifiedAnimeCard({
 
   const typeLabel = formatTypeLabel(rec.type);
   const country = (rec.country || 'JP').toUpperCase();
-  const displayDate = formatDisplayDate(date || rec.startDate);
+  const displayDate = formatDisplayDate(epDate || date || rec.startDate);
   const providers = rec.providers ?? [];
   const originMeta = originBadge ? originBadgeMeta(originBadge) : null;
 

@@ -1129,6 +1129,56 @@ export async function findKitsuEpisodesForDate(
   return entry.eps.filter((e) => e.d === targetYMD);
 }
 
+const EP_NUMBER_CACHE_TTL_MS = 30 * 86400 * 1000;
+
+/**
+ * Resolves the YYYY-MM-DD air date for a specific episode number from Kitsu,
+ * reusing the same localStorage cache populated by the Calendar.
+ */
+export async function findKitsuEpisodeByNumber(
+  kitsuId: string,
+  epNum: number,
+): Promise<string | null> {
+  if (!kitsuId || !Number.isInteger(epNum) || epNum < 1) return null;
+
+  const allCache = readJsonStorage<Record<string, CachedKitsuAnimeEps>>(KITSU_EPS_CACHE_KEY, {});
+  const hit = allCache[kitsuId];
+  const isFresh = hit && Date.now() - hit.ts < EP_NUMBER_CACHE_TTL_MS;
+
+  if (isFresh) {
+    const cachedEp = hit.eps.find((e) => e.n === epNum);
+    if (cachedEp?.d) return cachedEp.d;
+    if (hit.complete) return null;
+  }
+
+  const offset = Math.floor((epNum - 1) / KITSU_PAGE_LIMIT) * KITSU_PAGE_LIMIT;
+  try {
+    const raw = await fetchKitsuEpisodePage(kitsuId, offset);
+    const parsed = parseKitsuPage(raw);
+    if (parsed.eps.length > 0) {
+      const entry: CachedKitsuAnimeEps = isFresh
+        ? { ...hit }
+        : { ts: Date.now(), count: parsed.count, eps: [], ranges: [] };
+      entry.eps = mergeKitsuEps(entry.eps, parsed.eps);
+      if (parsed.count > 0) entry.count = parsed.count;
+      if (parsed.minDate && parsed.maxDate) {
+        entry.ranges.push([parsed.minDate, parsed.maxDate]);
+      }
+      if (parsed.count > 0 && parsed.count <= KITSU_PAGE_LIMIT && offset === 0) {
+        entry.complete = true;
+      }
+      entry.ts = Date.now();
+      saveKitsuEpsCacheEntry(kitsuId, entry);
+      const found = entry.eps.find((e) => e.n === epNum);
+      return found?.d || null;
+    }
+  } catch {
+    // Graceful fallback to next cascade source
+  }
+
+  return null;
+}
+
 async function fetchPastCandidatesForDate(targetYMD: string): Promise<PastCandidate[]> {
   const targetDt = parseLocalYMD(targetYMD);
   if (!targetDt) return [];

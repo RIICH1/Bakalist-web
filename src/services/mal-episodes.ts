@@ -160,3 +160,54 @@ export async function findMalEpisodesForDate(
 
   return collected.filter((e) => e.airdate === targetYMD);
 }
+
+/**
+ * Resolves the YYYY-MM-DD air date for a specific episode number from Jikan v4 (MAL),
+ * reusing the exact same 30-day cache populated by the Calendar.
+ */
+export async function findMalEpisodeByNumber(
+  idMal: number | null | undefined,
+  epNum: number,
+): Promise<string | null> {
+  if (!idMal || idMal <= 0 || !Number.isInteger(epNum) || epNum < 1) return null;
+  const cacheKey = String(idMal);
+  const cache = readCache();
+  const hit = cache[cacheKey];
+
+  if (hit && Date.now() - hit.ts < JIKAN_CACHE_TTL_MS && hit.eps.length > 0) {
+    const cachedEp = hit.eps.find((e) => e.number === epNum);
+    if (cachedEp?.airdate) return cachedEp.airdate;
+    if (hit.complete) return null;
+  }
+
+  const page = Math.max(1, Math.floor((epNum - 1) / 100) + 1);
+  try {
+    const url = `https://api.jikan.moe/v4/anime/${encodeURIComponent(cacheKey)}/episodes?page=${page}`;
+    const res = await requestJson<JikanEpisodesResponse>(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      timeoutMs: 8000,
+    });
+    const parsed = parseJikanPage(res);
+    if (parsed.length > 0) {
+      const collected: MalEpisode[] = hit?.eps ? [...hit.eps] : [];
+      const seen = new Set<number>(collected.map((e) => e.number));
+      for (const ep of parsed) {
+        if (!seen.has(ep.number)) {
+          seen.add(ep.number);
+          collected.push(ep);
+        }
+      }
+      collected.sort((a, b) => a.number - b.number);
+      const complete = Boolean(hit?.complete) || (page === 1 && !res?.pagination?.has_next_page);
+      cache[cacheKey] = { ts: Date.now(), eps: collected, complete };
+      writeCache(cache);
+      const found = collected.find((e) => e.number === epNum);
+      return found?.airdate || null;
+    }
+  } catch {
+    // Graceful fallback if Jikan is rate-limited or unreachable
+  }
+
+  return null;
+}

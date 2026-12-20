@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, PlusCircle } from 'lucide-react';
 import type { AnimeRecord } from '../types/anime';
+import { useEpisodeDate } from '../hooks/useEpisodeDate';
 import { useSettings } from '../hooks/useSettings';
 import {
   formatTypeLabel,
@@ -69,6 +70,79 @@ function parseDateMs(raw?: string): number {
   }
   const parsed = Date.parse(trimmed);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+interface AddedMergedRowProps {
+  item: MergedAddedItem;
+  rec: AnimeRecord;
+  region: string;
+  originBadge: 'anilist' | 'mal' | 'both';
+  incrementing: boolean;
+  incrementDisabled: boolean;
+  onIncrement: () => void;
+  onOpenDetails: () => void;
+}
+
+function AddedMergedRow({
+  item,
+  rec,
+  region,
+  originBadge,
+  incrementing,
+  incrementDisabled,
+  onIncrement,
+  onOpenDetails,
+}: AddedMergedRowProps) {
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (visible) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const el = rowRef.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          obs.disconnect();
+        }
+      },
+      { rootMargin: '200px' },
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [visible]);
+
+  const epDate = useEpisodeDate(
+    {
+      idMal: item.malId ?? rec.malId ?? undefined,
+      title: rec.title,
+      anidbId: rec.anidbId,
+    },
+    item.progress,
+    rec.startDate,
+    visible,
+  );
+
+  return (
+    <div ref={rowRef}>
+      <UnifiedAnimeCard
+        rec={rec}
+        region={region}
+        epDate={epDate}
+        originBadge={originBadge}
+        progressText={`Ep ${item.progress}/${item.episodes ?? '?'}`}
+        onIncrement={onIncrement}
+        incrementing={incrementing}
+        incrementDisabled={incrementDisabled}
+        onOpenDetails={onOpenDetails}
+      />
+    </div>
+  );
 }
 
 export function AnimeAdded({
@@ -543,12 +617,12 @@ export function AnimeAdded({
                           : 'anilist';
                     const atEnd = item.episodes !== null && item.progress >= item.episodes;
                     return (
-                      <UnifiedAnimeCard
+                      <AddedMergedRow
                         key={item.key}
+                        item={item}
                         rec={rec}
                         region={region}
                         originBadge={originBadge}
-                        progressText={`Ep ${item.progress}/${item.episodes ?? '?'}`}
                         onIncrement={() => void handleIncrementMerged(item)}
                         incrementing={syncingKey === item.key}
                         incrementDisabled={atEnd}
