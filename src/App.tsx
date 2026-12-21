@@ -63,6 +63,7 @@ import type {
   ViewMode,
 } from './types';
 import { flushMuQueue } from './services/mu-sync-queue';
+import { migrateAddedAt, setAddedAt } from './services/mylist-storage';
 import { cleanupDisposableCaches } from './utils/safeStorage';
 import { AccountScreen } from './components/AccountScreen';
 import { AgendaScreen } from './components/AgendaScreen';
@@ -323,6 +324,9 @@ export function App() {
         verifySession().catch(() => ({ valid: true })),
       ]);
       setMyList(res.items);
+      if (res.items.length > 0) {
+        migrateAddedAt(res.items);
+      }
       setSessionExpired(Boolean(res.sessionExpired || sessionStatus.valid === false));
       setMyListError(res.error ?? null);
       if (!res.error) {
@@ -369,6 +373,12 @@ export function App() {
       cleanupTap();
     };
   }, []);
+
+  useEffect(() => {
+    if (myList.length > 0) {
+      migrateAddedAt(myList);
+    }
+  }, [myList.length]);
 
   const handleBannerDownloadUpdate = useCallback(async () => {
     if (!releaseCheck?.downloadUrl) return;
@@ -654,6 +664,7 @@ export function App() {
       readVolumes: 0,
       updatedAt: Date.now(),
     };
+    setAddedAt(seriesId);
     const next = [newItem, ...myList];
     setMyList(next);
     saveLocalMyList(next);
@@ -680,6 +691,7 @@ export function App() {
       readVolumes: 0,
       updatedAt: Date.now(),
     };
+    setAddedAt(detail.seriesId);
     const next = [newItem, ...myList];
     setMyList(next);
     saveLocalMyList(next);

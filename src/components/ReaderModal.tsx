@@ -149,6 +149,7 @@ export function ReaderModal({
   const finalizedChaptersRef = useRef<Set<string>>(new Set());
   const restoredChapterRef = useRef<string | null>(null);
   const loadingMoreRef = useRef(false);
+  const loadingNextPagedRef = useRef(false);
   const failedAppendKeyRef = useRef<string | null>(null);
   const endToastShownRef = useRef<string | null>(null);
   const blobUrlsRef = useRef<string[]>([]);
@@ -440,6 +441,7 @@ export function ReaderModal({
       setPageRetries({});
       setNativeImageFallbacks({});
       attemptedNativeRef.current = {};
+      loadingNextPagedRef.current = false;
       failedAppendKeyRef.current = null;
       endToastShownRef.current = null;
       revokeBlobUrls();
@@ -847,14 +849,59 @@ export function ReaderModal({
     }
   }, [prevForActive]);
 
-  const handleNextChapter = useCallback(() => {
-    if (activeBlock) {
-      void finalizeChapter(activeBlock);
+  const handleNextChapter = useCallback(async () => {
+    if (loadingNextPagedRef.current) return;
+    console.log('[Reader] loadNextChapter', {
+      currentChapterId: activeBlock?.chapterId ?? chapterId ?? null,
+      currentChapterNumber: activeBlock?.chapterNumber ?? chapter,
+      hasNextChapter: Boolean(nextForActive),
+      chaptersLength: sortedChapters.length,
+    });
+    if (!nextForActive) {
+      if (activeBlock) {
+        await finalizeChapter(activeBlock);
+        if (endToastShownRef.current !== activeBlock.chapterKey) {
+          endToastShownRef.current = activeBlock.chapterKey;
+          onNotifyRef.current?.('Fin de la serie ✓');
+        }
+      }
+      return;
     }
-    if (nextForActive && onSelectChapterRef.current) {
-      onSelectChapterRef.current(nextForActive);
+
+    loadingNextPagedRef.current = true;
+    try {
+      if (activeBlock) {
+        await finalizeChapter(activeBlock);
+      }
+      if (onSelectChapterRef.current) {
+        onSelectChapterRef.current(nextForActive);
+      } else {
+        const res = await fetchChapterBlock(nextForActive);
+        if (res.block) {
+          setBlocks([res.block]);
+          setActiveBlockIdx(0);
+          setCurrentPage(0);
+          setIsAtEnd(false);
+          setSeekSignal((s) => s + 1);
+          loadingNextPagedRef.current = false;
+        } else {
+          onNotifyRef.current?.(res.error || 'No se pudo cargar el siguiente capítulo');
+          loadingNextPagedRef.current = false;
+        }
+      }
+    } catch (e) {
+      console.error('[Reader] loadNextChapter falló', e);
+      loadingNextPagedRef.current = false;
     }
-  }, [activeBlock, finalizeChapter, nextForActive]);
+  }, [
+    activeBlock,
+    chapter,
+    chapterId,
+    fetchChapterBlock,
+    finalizeChapter,
+    nextForActive,
+    sortedChapters.length,
+  ]);
 
   const toolbarChapter = activeBlock?.chapterNumber ?? formatCleanChapterNumber(chapter);
   const toolbarSource = activeBlock?.sourceName ?? (sourceName || sourceId);
@@ -966,6 +1013,7 @@ export function ReaderModal({
             restoreSignal={restoreSignal}
             loadingMore={loadingMore}
             hasMoreChapters={hasMoreAfterLast}
+            hasPrevChapter={Boolean(prevForActive && onSelectChapter)}
             failedPages={failedPages}
             pageRetries={pageRetries}
             getPageSrc={getPageSrc}
@@ -976,6 +1024,8 @@ export function ReaderModal({
             onBlockPassed={handleBlockPassed}
             onReachEnd={() => void appendNextChapter()}
             onReachEndChange={setIsAtEnd}
+            onNextChapter={() => void handleNextChapter()}
+            onPrevChapter={handlePrevChapter}
             onToggleToolbar={handleToggleToolbar}
           />
         )}
@@ -991,7 +1041,7 @@ export function ReaderModal({
           hasNextChapter={Boolean(nextForActive && onSelectChapter)}
           onSeek={handleSeekPage}
           onPrevChapter={handlePrevChapter}
-          onNextChapter={handleNextChapter}
+          onNextChapter={() => void handleNextChapter()}
         />
       )}
 

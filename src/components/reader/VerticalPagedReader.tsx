@@ -21,6 +21,8 @@ interface VerticalPagedReaderProps {
   onRetryPage: (idx: number) => void;
   onVisiblePageChange: (page: number) => void;
   onReachEndChange: (atEnd: boolean) => void;
+  onNextChapter?: () => void;
+  hasNextChapter?: boolean;
   onToggleToolbar: () => void;
 }
 
@@ -42,6 +44,8 @@ export function VerticalPagedReader({
   onRetryPage,
   onVisiblePageChange,
   onReachEndChange,
+  onNextChapter,
+  hasNextChapter = false,
   onToggleToolbar,
 }: VerticalPagedReaderProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -49,6 +53,7 @@ export function VerticalPagedReader({
   const lastSeekRef = useRef(0);
   const lastRestoreRef = useRef(0);
   const restoringUntilRef = useRef(0);
+  const touchStartYRef = useRef<number | null>(null);
 
   const zoom = useZoom({
     doubleTapEnabled: doubleTapToZoom,
@@ -115,13 +120,34 @@ export function VerticalPagedReader({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pages[0], pages.length]);
 
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    zoom.handlePinchStart(e);
+    if (e.touches.length === 1) {
+      touchStartYRef.current = e.touches[0]?.clientY ?? null;
+    } else {
+      touchStartYRef.current = null;
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    zoom.handlePinchEnd();
+    if (zoom.isZoomed || touchStartYRef.current === null) return;
+    const endY = e.changedTouches[0]?.clientY ?? touchStartYRef.current;
+    const deltaY = touchStartYRef.current - endY;
+    touchStartYRef.current = null;
+    if (deltaY > 50 && currentPage >= pages.length - 1 && hasNextChapter && onNextChapter) {
+      console.log('[Vertical] swipe up at last page → next chapter', { currentPage, pagesLength: pages.length });
+      onNextChapter();
+    }
+  };
+
   return (
     <div
       ref={containerRef}
-      onTouchStart={zoom.handlePinchStart}
+      onTouchStart={handleTouchStart}
       onTouchMove={zoom.handlePinchMove}
-      onTouchEnd={zoom.handlePinchEnd}
-      className="h-full w-full snap-y snap-mandatory overflow-y-auto bg-black"
+      onTouchEnd={handleTouchEnd}
+      className="no-scrollbar relative h-full w-full snap-y snap-mandatory overflow-y-auto bg-black"
     >
       {pages.map((rawSrc, idx) => (
         <div
@@ -179,6 +205,11 @@ export function VerticalPagedReader({
           )}
         </div>
       ))}
+      {currentPage === pages.length - 1 && hasNextChapter && (
+        <div className="pointer-events-none fixed bottom-3 left-1/2 z-20 -translate-x-1/2 text-[11px] text-[#8A93A6]">
+          Deslizá hacia arriba ↑
+        </div>
+      )}
     </div>
   );
 }

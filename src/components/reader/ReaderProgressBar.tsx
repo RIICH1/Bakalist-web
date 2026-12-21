@@ -52,16 +52,20 @@ export function ReaderProgressBar({
         />
       </div>
 
-      {/* Expanded interactive Mihon-style bar when toolbar is visible */}
+      {/* Expanded interactive Mihon-style bar when toolbar is visible — never blocks swipes outside the pill */}
       <div
-        className={`fixed right-0 bottom-0 left-0 z-30 bg-gradient-to-t from-black/95 via-black/80 to-transparent px-4 pt-6 pb-4 transition-all duration-200 ${
+        className={`pointer-events-none fixed right-0 bottom-0 left-0 z-30 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-4 pt-6 pb-4 transition-all duration-200 ${
           visible
             ? 'translate-y-0 opacity-100'
-            : 'pointer-events-none translate-y-full opacity-0'
+            : 'translate-y-full opacity-0'
         }`}
-        onClick={(e) => e.stopPropagation()}
       >
-        <div className="mx-auto flex max-w-2xl items-center gap-3 rounded-2xl border border-white/10 bg-[#111827]/90 px-3 py-2.5 backdrop-blur-md">
+        <div
+          className={`mx-auto flex max-w-2xl items-center gap-3 rounded-2xl border border-white/10 bg-[#111827]/90 px-3 py-2.5 backdrop-blur-md ${
+            visible ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+          onClick={(e) => e.stopPropagation()}
+        >
           <button
             type="button"
             disabled={!hasPrevChapter || !onPrevChapter}

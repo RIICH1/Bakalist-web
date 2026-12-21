@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, Download, Edit3, Plus, RefreshCw, Search, 
 import type { AccountSettings, ListStatus, MyListItem, UserProfile, ViewMode } from '../types';
 import { getOriginFlag } from '../origin';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
+import { getAddedAt } from '../services/mylist-storage';
 import { getReadChaptersCount, subscribeChapterProgress } from '../services/chapter-progress';
 import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
 
@@ -133,6 +134,8 @@ export function MyListScreen({
         const pendB = Math.max(0, (b.totalChapters ?? b.readChapters) - b.readChapters);
         return pendB - pendA;
       }
+      const addedDiff = getAddedAt(b.seriesId) - getAddedAt(a.seriesId);
+      if (addedDiff !== 0) return addedDiff;
       return b.updatedAt - a.updatedAt;
     });
     return out;

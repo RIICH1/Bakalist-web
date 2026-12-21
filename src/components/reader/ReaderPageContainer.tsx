@@ -12,6 +12,7 @@ interface ReaderPageContainerProps {
   restoreSignal?: number;
   loadingMore: boolean;
   hasMoreChapters: boolean;
+  hasPrevChapter?: boolean;
   failedPages: Record<string, boolean>;
   pageRetries: Record<string, number>;
   getPageSrc: (block: ChapterBlock, rawSrc: string, idx: number) => string;
@@ -21,6 +22,8 @@ interface ReaderPageContainerProps {
   onVisibleBlockPage: (blockIdx: number, pageIdx: number) => void;
   onBlockPassed: (block: ChapterBlock) => void;
   onReachEnd: () => void;
+  onNextChapter?: () => void;
+  onPrevChapter?: () => void;
   onReachEndChange: (atEnd: boolean) => void;
   onToggleToolbar: () => void;
 }
@@ -34,6 +37,7 @@ export function ReaderPageContainer({
   restoreSignal = 0,
   loadingMore,
   hasMoreChapters,
+  hasPrevChapter = false,
   failedPages,
   pageRetries,
   getPageSrc,
@@ -43,6 +47,8 @@ export function ReaderPageContainer({
   onVisibleBlockPage,
   onBlockPassed,
   onReachEnd,
+  onNextChapter,
+  onPrevChapter,
   onReachEndChange,
   onToggleToolbar,
 }: ReaderPageContainerProps) {
@@ -82,6 +88,10 @@ export function ReaderPageContainer({
           onPageError={(rawSrc, idx) => onPageError(activeBlock, rawSrc, idx)}
           onRetryPage={(idx) => onRetryPage(activeBlock, idx)}
           onPageChange={(page) => onVisibleBlockPage(activeBlockIdx, page)}
+          onNextChapter={onNextChapter}
+          onPrevChapter={onPrevChapter}
+          hasNextChapter={hasMoreChapters}
+          hasPrevChapter={hasPrevChapter}
           onToggleToolbar={onToggleToolbar}
         />
       );
@@ -105,6 +115,10 @@ export function ReaderPageContainer({
           onPageError={(rawSrc, idx) => onPageError(activeBlock, rawSrc, idx)}
           onRetryPage={(idx) => onRetryPage(activeBlock, idx)}
           onPageChange={(page) => onVisibleBlockPage(activeBlockIdx, page)}
+          onNextChapter={onNextChapter}
+          onPrevChapter={onPrevChapter}
+          hasNextChapter={hasMoreChapters}
+          hasPrevChapter={hasPrevChapter}
           onToggleToolbar={onToggleToolbar}
         />
       );
@@ -128,6 +142,8 @@ export function ReaderPageContainer({
           onRetryPage={(idx) => onRetryPage(activeBlock, idx)}
           onVisiblePageChange={(page) => onVisibleBlockPage(activeBlockIdx, page)}
           onReachEndChange={onReachEndChange}
+          onNextChapter={onNextChapter}
+          hasNextChapter={hasMoreChapters}
           onToggleToolbar={onToggleToolbar}
         />
       );

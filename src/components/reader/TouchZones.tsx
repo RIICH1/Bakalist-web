@@ -7,7 +7,11 @@ interface TouchZonesProps {
   direction: 'ltr' | 'rtl';
   zones: ReaderTouchZones;
   invert?: ReaderInvertTouchZones;
+  hasNextChapter?: boolean;
+  hasPrevChapter?: boolean;
   onPageChange: (nextPage: number) => void;
+  onNextChapter?: () => void;
+  onPrevChapter?: () => void;
   onToggleToolbar: () => void;
 }
 
@@ -17,7 +21,11 @@ export function TouchZones({
   direction,
   zones,
   invert = 'none',
+  hasNextChapter = false,
+  hasPrevChapter = false,
   onPageChange,
+  onNextChapter,
+  onPrevChapter,
   onToggleToolbar,
 }: TouchZonesProps) {
   const invertH = invert === 'horizontal' || invert === 'both';
@@ -29,6 +37,10 @@ export function TouchZones({
     const target = effective === 'next' ? currentPage + 1 : currentPage - 1;
     if (target >= 0 && target < totalPages) {
       onPageChange(target);
+    } else if (effective === 'next' && target >= totalPages && hasNextChapter && onNextChapter) {
+      onNextChapter();
+    } else if (effective === 'prev' && target < 0 && hasPrevChapter && onPrevChapter) {
+      onPrevChapter();
     }
   };
 

@@ -23,6 +23,10 @@ interface PagedReaderProps {
   onPageError: (rawSrc: string, idx: number) => void;
   onRetryPage: (idx: number) => void;
   onPageChange: (page: number) => void;
+  onNextChapter?: () => void;
+  onPrevChapter?: () => void;
+  hasNextChapter?: boolean;
+  hasPrevChapter?: boolean;
   onToggleToolbar: () => void;
 }
 
@@ -46,6 +50,10 @@ export function PagedReader({
   onPageError,
   onRetryPage,
   onPageChange,
+  onNextChapter,
+  onPrevChapter,
+  hasNextChapter = false,
+  hasPrevChapter = false,
   onToggleToolbar,
 }: PagedReaderProps) {
   const touchStartXRef = useRef<number | null>(null);
@@ -113,8 +121,20 @@ export function PagedReader({
     const isLeftSwipe = distance > 0;
     const delta = direction === 'ltr' ? (isLeftSwipe ? 1 : -1) : isLeftSwipe ? -1 : 1;
     const target = currentPage + delta;
+    console.log('[Paged] swipe:', {
+      direction,
+      distance: Math.round(distance),
+      currentPage,
+      pagesLength: pages.length,
+      hasNextChapter,
+      hasPrevChapter,
+    });
     if (target >= 0 && target < pages.length) {
       onPageChange(target);
+    } else if (delta > 0 && target >= pages.length && hasNextChapter && onNextChapter) {
+      onNextChapter();
+    } else if (delta < 0 && target < 0 && hasPrevChapter && onPrevChapter) {
+      onPrevChapter();
     }
   };
 
@@ -184,16 +204,27 @@ export function PagedReader({
           direction={direction}
           zones={touchZones}
           invert={invertTouchZones}
+          hasNextChapter={hasNextChapter}
+          hasPrevChapter={hasPrevChapter}
           onPageChange={onPageChange}
+          onNextChapter={onNextChapter}
+          onPrevChapter={onPrevChapter}
           onToggleToolbar={onToggleToolbar}
         />
       )}
 
       {/* Subtle page counter pill when zoomed or idle */}
-      <div className="pointer-events-none absolute bottom-3 left-1/2 z-20 -translate-x-1/2 rounded-full bg-black/65 px-3 py-1 text-[11px] font-semibold text-white tabular-nums backdrop-blur-sm">
+      <div className="pointer-events-none absolute bottom-10 left-1/2 z-20 -translate-x-1/2 rounded-full bg-black/65 px-3 py-1 text-[11px] font-semibold text-white tabular-nums backdrop-blur-sm">
         {currentPage + 1} / {pages.length}
         {zoom.isZoomed ? ` · ${zoom.scale.toFixed(1)}x` : ''}
       </div>
+
+      {/* Subtle hint on last page when next chapter is available */}
+      {currentPage === pages.length - 1 && hasNextChapter && (
+        <div className="pointer-events-none absolute bottom-3 left-1/2 z-20 -translate-x-1/2 text-[11px] text-[#8A93A6]">
+          {direction === 'rtl' ? 'Deslizá a la derecha →' : 'Deslizá a la izquierda →'}
+        </div>
+      )}
     </div>
   );
 }
