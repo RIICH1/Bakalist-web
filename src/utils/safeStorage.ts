@@ -23,10 +23,22 @@ const DISPOSABLE_CACHE_PREFIXES = [
   'bakalist-season-v3-',
 ] as const;
 
+// Permanent user-data keys that must NEVER be purged during cache cleanup
+const PROTECTED_USER_KEYS = new Set<string>([
+  'bakalist-read-position',
+  'bakalist-read-position-offline',
+  'bakalist-mu-sync-queue',
+  'bakalist-chapter-progress',
+  'bakalist-reader-settings',
+  'bakalist-reader-settings-v1',
+  'bakalist_offline_chapters_index_v1',
+  'bakalist-offline-chapters-index-v1',
+]);
+
 export function cleanupDisposableCaches(exceptKey?: string): void {
   if (typeof localStorage === 'undefined') return;
   for (const oldKey of DISPOSABLE_CACHE_KEYS) {
-    if (oldKey === exceptKey) continue;
+    if (oldKey === exceptKey || PROTECTED_USER_KEYS.has(oldKey)) continue;
     try {
       localStorage.removeItem(oldKey);
     } catch {
@@ -37,7 +49,7 @@ export function cleanupDisposableCaches(exceptKey?: string): void {
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const k = localStorage.key(i);
-      if (!k || k === exceptKey) continue;
+      if (!k || k === exceptKey || PROTECTED_USER_KEYS.has(k)) continue;
       if (DISPOSABLE_CACHE_PREFIXES.some((prefix) => k.startsWith(prefix))) {
         keysToRemove.push(k);
       }

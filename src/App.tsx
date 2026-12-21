@@ -62,6 +62,7 @@ import type {
   UserProfile,
   ViewMode,
 } from './types';
+import { flushMuQueue } from './services/mu-sync-queue';
 import { cleanupDisposableCaches } from './utils/safeStorage';
 import { AccountScreen } from './components/AccountScreen';
 import { AgendaScreen } from './components/AgendaScreen';
@@ -339,6 +340,12 @@ export function App() {
   useEffect(() => {
     cleanupDisposableCaches();
     autoCleanupResidualApksOnStartup();
+    void flushMuQueue();
+    const handleOnline = () => {
+      void flushMuQueue();
+    };
+    window.addEventListener('online', handleOnline);
+
     checkGithubLatestRelease()
       .then((res) => {
         setReleaseCheck(res);
@@ -358,6 +365,7 @@ export function App() {
     });
 
     return () => {
+      window.removeEventListener('online', handleOnline);
       cleanupTap();
     };
   }, []);
@@ -695,6 +703,22 @@ export function App() {
     }
     showToast(`Capítulo ${chapter} marcado como leído (+25 XP)`);
   }
+
+  const handleSelectChapterFromReader = useCallback((next: ReaderChapterItem) => {
+    setReaderState((prev) =>
+      prev
+        ? {
+            ...prev,
+            chapterId: next.chapterId,
+            chapter: next.chapter,
+            sourceId: next.sourceId,
+            sourceName: next.sourceName,
+            chapterUrl: next.chapterUrl,
+            baseUrl: next.baseUrl,
+          }
+        : prev,
+    );
+  }, []);
 
   function handleSyncReadProgressOnOpen(seriesId: number, chapter: number) {
     if (!seriesId || chapter <= 0) return;
@@ -1350,23 +1374,10 @@ export function App() {
           chapters={readerState.chapters}
           listId={myList.find((m) => m.seriesId === readerState.seriesId)?.listId}
           customHeaders={settings.sourceHeaders?.[readerState.sourceId]}
-          onSelectChapter={(next: ReaderChapterItem) =>
-            setReaderState((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    chapterId: next.chapterId,
-                    chapter: next.chapter,
-                    sourceId: next.sourceId,
-                    sourceName: next.sourceName,
-                    chapterUrl: next.chapterUrl,
-                    baseUrl: next.baseUrl,
-                  }
-                : prev,
-            )
-          }
+          onSelectChapter={handleSelectChapterFromReader}
           onClose={() => setReaderState(null)}
           onMarkRead={handleMarkReadFromReader}
+          onNotify={showToast}
         />
       )}
 

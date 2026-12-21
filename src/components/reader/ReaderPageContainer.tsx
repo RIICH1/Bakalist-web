@@ -8,6 +8,7 @@ interface ReaderPageContainerProps {
   pages: string[];
   currentPage: number;
   seekSignal: number;
+  restoreSignal?: number;
   sourceName: string;
   failedPages: Record<number, boolean>;
   pageRetries: Record<number, number>;
@@ -25,6 +26,7 @@ export function ReaderPageContainer({
   pages,
   currentPage,
   seekSignal,
+  restoreSignal = 0,
   sourceName,
   failedPages,
   pageRetries,
@@ -91,6 +93,7 @@ export function ReaderPageContainer({
           pages={pages}
           currentPage={currentPage}
           seekSignal={seekSignal}
+          restoreSignal={restoreSignal}
           sidePaddingPct={sidePaddingPct}
           cropBorders={settings.cropBorders}
           doubleTapToZoom={settings.doubleTapToZoom}
@@ -114,6 +117,7 @@ export function ReaderPageContainer({
           gap={16}
           currentPage={currentPage}
           seekSignal={seekSignal}
+          restoreSignal={restoreSignal}
           sidePaddingPct={sidePaddingPct}
           cropBorders={settings.cropBorders}
           doubleTapToZoom={settings.doubleTapToZoom}
@@ -139,6 +143,7 @@ export function ReaderPageContainer({
           gap={0}
           currentPage={currentPage}
           seekSignal={seekSignal}
+          restoreSignal={restoreSignal}
           sidePaddingPct={sidePaddingPct}
           cropBorders={settings.cropBorders}
           doubleTapToZoom={settings.doubleTapToZoom}

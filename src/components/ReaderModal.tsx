@@ -19,7 +19,17 @@ import {
   chapterDownloader,
   type LocalPageAsset,
 } from '../services/chapter-downloader';
-import { markChapterAsRead } from '../services/chapter-progress';
+import { isChapterRead, markChapterAsRead } from '../services/chapter-progress';
+import {
+  getActiveBakaUpdatesToken,
+  queueMuRetry,
+} from '../services/mu-sync-queue';
+import {
+  clearReadPosition,
+  flushReadPosition,
+  getReadPositionAsync,
+  setReadPosition,
+} from '../services/read-position';
 import {
   formatCleanChapterNumber,
   getAutoReaderMode,
@@ -28,7 +38,6 @@ import {
   saveReaderSettings,
   type ReaderSettings as ReaderSettingsData,
 } from '../services/reader-settings';
-import { readStoredUserSettings } from '../services/user-settings-storage';
 import { getChapterStateKey, useAppStore } from '../store/appStore';
 import type { ReaderChapterItem, SourceCustomHeaders } from '../types';
 import { getRefererForSource } from './ProxyImage';
@@ -55,6 +64,7 @@ export function ReaderModal({
   onSelectChapter,
   onClose,
   onMarkRead,
+  onNotify,
 }: {
   seriesId: number;
   mangaKey?: string;
@@ -73,6 +83,7 @@ export function ReaderModal({
   onSelectChapter?: (next: ReaderChapterItem) => void;
   onClose: () => void;
   onMarkRead: (seriesId: number, chapter: number) => void;
+  onNotify?: (msg: string) => void;
 }) {
   const [pages, setPages] = useState<string[]>([]);
   const [localAssets, setLocalAssets] = useState<LocalPageAsset[]>([]);
@@ -83,6 +94,7 @@ export function ReaderModal({
   const [resolvedSourceName, setResolvedSourceName] = useState(sourceName || sourceId);
   const [currentPage, setCurrentPage] = useState(0);
   const [seekSignal, setSeekSignal] = useState(0);
+  const [restoreSignal, setRestoreSignal] = useState(0);
   const [isAtEnd, setIsAtEnd] = useState(false);
   const [autoAdvanceCountdown, setAutoAdvanceCountdown] = useState<number | null>(null);
   const [marked, setMarked] = useState(false);
@@ -96,6 +108,19 @@ export function ReaderModal({
   const [toolbarVisible, setToolbarVisible] = useState(true);
 
   const seriesSettingsKey = mangaKey || String(seriesId);
+  const chapterStateKey = useMemo(
+    () =>
+      getChapterStateKey({
+        url: chapterUrl,
+        id: chapterId,
+        sourceId,
+        number: chapter,
+        title,
+      }),
+    [chapter, chapterId, chapterUrl, sourceId, title],
+  );
+  const posSeriesKey = seriesSettingsKey;
+  const posChapterKey = chapterId || chapterStateKey;
   const chapterKey = `${seriesSettingsKey}::${chapterId || ''}::${chapterUrl || ''}::${chapter}`;
   const cleanChapter = formatCleanChapterNumber(chapter);
   const [readerSettings, setReaderSettings] = useState<ReaderSettingsData>(() =>
@@ -119,31 +144,73 @@ export function ReaderModal({
 
   const attemptedNativeRef = useRef<Record<number, boolean>>({});
   const completedChapterRef = useRef<string | null>(null);
+  const restoredChapterRef = useRef<string | null>(null);
+  const endToastShownRef = useRef<string | null>(null);
+  const autoAdvanceTimerRef = useRef<number | null>(null);
+  const autoAdvanceTickRef = useRef<number | null>(null);
+  const autoAdvanceChapterRef = useRef<string | null>(null);
   const extensionHeadersRef = useRef<Record<string, string>>({});
   const blobUrlsRef = useRef<string[]>([]);
 
-  const { prevChapter, nextChapter } = useMemo<{
+  // Keep parent callbacks in refs so re-renders (e.g. toast/list updates) NEVER cancel the auto-advance timer
+  const onSelectChapterRef = useRef(onSelectChapter);
+  const onMarkReadRef = useRef(onMarkRead);
+  const onNotifyRef = useRef(onNotify);
+  useEffect(() => {
+    onSelectChapterRef.current = onSelectChapter;
+  }, [onSelectChapter]);
+  useEffect(() => {
+    onMarkReadRef.current = onMarkRead;
+  }, [onMarkRead]);
+  useEffect(() => {
+    onNotifyRef.current = onNotify;
+  }, [onNotify]);
+
+  // Normalize chapters in ascending numeric order so nextChapter is always accurate regardless of caller order
+  const sortedChapters = useMemo<ReaderChapterItem[]>(() => {
+    if (!chapters || chapters.length === 0) return [];
+    return [...chapters].sort((a, b) => a.chapter - b.chapter);
+  }, [chapters]);
+
+  const { prevChapter, nextChapter, currentChapterIndex } = useMemo<{
     prevChapter: ReaderChapterItem | null;
     nextChapter: ReaderChapterItem | null;
+    currentChapterIndex: number;
   }>(() => {
-    if (!chapters || chapters.length === 0) {
-      return { prevChapter: null, nextChapter: null };
+    if (sortedChapters.length === 0) {
+      return { prevChapter: null, nextChapter: null, currentChapterIndex: -1 };
     }
-    const exactIdx = chapters.findIndex(
+    const exactIdx = sortedChapters.findIndex(
       (c) =>
         (chapterId && c.chapterId && c.chapterId === chapterId) ||
         (chapterUrl && c.chapterUrl && c.chapterUrl === chapterUrl),
     );
     if (exactIdx >= 0) {
       return {
-        prevChapter: chapters[exactIdx - 1] ?? null,
-        nextChapter: chapters[exactIdx + 1] ?? null,
+        prevChapter: sortedChapters[exactIdx - 1] ?? null,
+        nextChapter: sortedChapters[exactIdx + 1] ?? null,
+        currentChapterIndex: exactIdx,
       };
     }
-    const lower = [...chapters].reverse().find((c) => c.chapter < chapter) ?? null;
-    const higher = chapters.find((c) => c.chapter > chapter) ?? null;
-    return { prevChapter: lower, nextChapter: higher };
-  }, [chapter, chapterId, chapterUrl, chapters]);
+    const numIdx = sortedChapters.findIndex((c) => c.chapter === chapter);
+    if (numIdx >= 0) {
+      return {
+        prevChapter: sortedChapters[numIdx - 1] ?? null,
+        nextChapter: sortedChapters[numIdx + 1] ?? null,
+        currentChapterIndex: numIdx,
+      };
+    }
+    const lower = [...sortedChapters].reverse().find((c) => c.chapter < chapter) ?? null;
+    const higher = sortedChapters.find((c) => c.chapter > chapter) ?? null;
+    return { prevChapter: lower, nextChapter: higher, currentChapterIndex: -1 };
+  }, [chapter, chapterId, chapterUrl, sortedChapters]);
+
+  const nextChapterRef = useRef<ReaderChapterItem | null>(nextChapter);
+  useEffect(() => {
+    nextChapterRef.current = nextChapter;
+  }, [nextChapter]);
+
+  const hasNextChapter = Boolean(nextChapter && onSelectChapter);
 
   const isPagedMode =
     effectiveSettings.readingMode === 'ltr' ||
@@ -161,6 +228,16 @@ export function ReaderModal({
     setAutoAdvanceCountdown(null);
     setToolbarVisible(true);
     completedChapterRef.current = null;
+    endToastShownRef.current = null;
+    autoAdvanceChapterRef.current = null;
+    if (autoAdvanceTickRef.current !== null) {
+      window.clearTimeout(autoAdvanceTickRef.current);
+      autoAdvanceTickRef.current = null;
+    }
+    if (autoAdvanceTimerRef.current !== null) {
+      window.clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
   }, [chapterKey]);
 
   // Auto-hide toolbar after 3.5s when reading (stays open during load/error/settings)
@@ -279,20 +356,80 @@ export function ReaderModal({
     void loadPages();
   }, [loadPages]);
 
+  // Flush any pending debounced reading position when leaving/hiding the app or closing the reader
+  useEffect(() => {
+    const handleFlush = () => {
+      flushReadPosition();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushReadPosition();
+      }
+    };
+    window.addEventListener('pagehide', handleFlush);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', handleFlush);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      flushReadPosition();
+    };
+  }, []);
+
+  // Restore exact saved page (online & offline) when opening an unfinished chapter
+  useEffect(() => {
+    if (loading || pages.length === 0) return;
+    if (restoredChapterRef.current === chapterKey) return;
+
+    let cancelled = false;
+    const targetChapterKey = chapterKey;
+    const targetSeriesKey = posSeriesKey;
+    const targetPosChapterKey = posChapterKey;
+    const targetStateKey = chapterStateKey;
+
+    (async () => {
+      const saved = await getReadPositionAsync(targetSeriesKey, targetPosChapterKey);
+      if (cancelled || restoredChapterRef.current === targetChapterKey) return;
+      restoredChapterRef.current = targetChapterKey;
+
+      const alreadyRead =
+        isChapterRead(targetSeriesKey, targetPosChapterKey) ||
+        isChapterRead(targetSeriesKey, targetStateKey) ||
+        (seriesId > 0 && isChapterRead(String(seriesId), targetPosChapterKey)) ||
+        (seriesId > 0 && isChapterRead(String(seriesId), targetStateKey));
+
+      if (!alreadyRead && saved && saved.page > 0 && saved.page < pages.length) {
+        setCurrentPage(saved.page);
+        setRestoreSignal((s) => s + 1);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [chapterKey, chapterStateKey, loading, pages.length, posChapterKey, posSeriesKey, seriesId]);
+
   const markChapterCompleted = useCallback(async () => {
-    if (completedChapterRef.current === chapterKey) return;
+    console.log('[Reader] handleChapterEnd llamado', {
+      alreadyMarkedThisSession: completedChapterRef.current === chapterKey,
+      chapter,
+      currentChapterIndex,
+      totalChapters: sortedChapters.length,
+      nextChapter: nextChapterRef.current
+        ? { id: nextChapterRef.current.chapterId, chapter: nextChapterRef.current.chapter }
+        : null,
+      chapterId: posChapterKey,
+      seriesId: posSeriesKey,
+    });
+
+    if (completedChapterRef.current === chapterKey) {
+      console.log('[Reader] Ya estaba marcado en esta sesión, manteniendo auto-avance');
+      return;
+    }
     completedChapterRef.current = chapterKey;
 
-    const stateKey = getChapterStateKey({
-      url: chapterUrl,
-      id: chapterId,
-      sourceId,
-      number: chapter,
-      title,
-    });
     const readAt = new Date().toISOString();
     const progressPayload = {
-      chapterId: chapterId || stateKey,
+      chapterId: posChapterKey,
       chapterNumber: cleanChapter,
       readAt,
       pagesRead: pages.length,
@@ -302,57 +439,84 @@ export function ReaderModal({
     // 1. Persist local chapter progress under both mangaKey and numeric seriesId
     if (mangaKey) {
       markChapterAsRead({ seriesId: mangaKey, ...progressPayload });
-      useAppStore.getState().setChapterState(mangaKey, stateKey, { read: true });
+      useAppStore.getState().setChapterState(mangaKey, chapterStateKey, { read: true });
     }
     if (seriesId > 0 && String(seriesId) !== mangaKey) {
       markChapterAsRead({ seriesId: String(seriesId), ...progressPayload });
     }
+    console.log('[Reader] Capítulo marcado como leído');
 
-    // 2. Update myList readChapters, RPG XP, and show toast
-    onMarkRead(seriesId, chapter);
+    // 2. Clear saved reading position (rereading a completed chapter starts from page 1)
+    clearReadPosition(posSeriesKey, posChapterKey);
+
+    // 3. Update myList readChapters, RPG XP, and show toast
+    onMarkReadRef.current(seriesId, chapter);
     setMarked(true);
 
-    // 3. Sync Baka-Updates if user configured a token
-    const bakaToken = readStoredUserSettings().bakaUpdatesToken?.trim();
-    if (bakaToken) {
-      try {
-        const muId = seriesId > 0 ? String(seriesId) : await findBakaUpdatesId(title);
-        if (muId) {
-          await updateBakaUpdatesProgress(bakaToken, muId, chapter, listId);
+    // 4. Auto-sync chapter to MangaUpdates (Baka-Updates) — no button required
+    let muId: string | null = null;
+    try {
+      muId = seriesId > 0 ? String(seriesId) : await findBakaUpdatesId(title);
+      if (!muId) return;
+
+      const token = getActiveBakaUpdatesToken();
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        queueMuRetry(muId, cleanChapter, listId);
+        return;
+      }
+
+      if (token) {
+        const synced = await updateBakaUpdatesProgress(token, muId, chapter, listId);
+        if (synced) {
+          onNotifyRef.current?.(`Capítulo ${cleanChapter} subido a MangaUpdates ✓`);
+        } else {
+          queueMuRetry(muId, cleanChapter, listId);
         }
-      } catch {
-        // Keep local completion even if Baka-Updates sync fails
+      } else {
+        queueMuRetry(muId, cleanChapter, listId);
+      }
+    } catch (e) {
+      console.warn('[MU] auto-sync falló:', e);
+      if (muId) {
+        queueMuRetry(muId, cleanChapter, listId);
       }
     }
   }, [
     chapter,
-    chapterId,
     chapterKey,
-    chapterUrl,
+    chapterStateKey,
     cleanChapter,
+    currentChapterIndex,
     listId,
     mangaKey,
-    onMarkRead,
     pages.length,
+    posChapterKey,
+    posSeriesKey,
     seriesId,
-    sourceId,
+    sortedChapters.length,
     title,
   ]);
 
   const handleNextChapter = useCallback(() => {
     setAutoAdvanceCountdown(null);
-    void markChapterCompleted();
-    if (nextChapter && onSelectChapter) {
-      onSelectChapter(nextChapter);
+    const targetNext = nextChapterRef.current;
+    console.log('[Reader] Ejecutando loadChapter...', {
+      nextChapter: targetNext
+        ? { id: targetNext.chapterId, chapter: targetNext.chapter }
+        : null,
+      hasHandler: Boolean(onSelectChapterRef.current),
+    });
+    if (targetNext && onSelectChapterRef.current) {
+      onSelectChapterRef.current(targetNext);
     }
-  }, [markChapterCompleted, nextChapter, onSelectChapter]);
+  }, []);
 
   const handlePrevChapter = useCallback(() => {
     setAutoAdvanceCountdown(null);
-    if (prevChapter && onSelectChapter) {
-      onSelectChapter(prevChapter);
+    if (prevChapter && onSelectChapterRef.current) {
+      onSelectChapterRef.current(prevChapter);
     }
-  }, [prevChapter, onSelectChapter]);
+  }, [prevChapter]);
 
   // Track end-of-chapter in paged modes (LTR/RTL)
   useEffect(() => {
@@ -367,49 +531,97 @@ export function ReaderModal({
 
   // Automatically mark chapter as read once the user reaches the last page
   useEffect(() => {
-    if (
-      !isAtEnd ||
-      loading ||
-      pages.length === 0 ||
-      completedChapterRef.current === chapterKey
-    ) {
+    if (!isAtEnd || loading || pages.length === 0) {
       return;
     }
     void markChapterCompleted();
-  }, [chapterKey, isAtEnd, loading, markChapterCompleted, pages.length]);
+  }, [isAtEnd, loading, markChapterCompleted, pages.length]);
 
-  // Silent auto-advance countdown at chapter end when enabled
+  // Clear pending auto-advance timers on unmount
   useEffect(() => {
-    if (
-      !isAtEnd ||
-      loading ||
-      pages.length === 0 ||
-      !readerSettings.autoAdvance ||
-      !nextChapter ||
-      !onSelectChapter ||
-      showSettings
-    ) {
+    return () => {
+      if (autoAdvanceTickRef.current !== null) {
+        window.clearTimeout(autoAdvanceTickRef.current);
+      }
+      if (autoAdvanceTimerRef.current !== null) {
+        window.clearTimeout(autoAdvanceTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Silent auto-advance at chapter end — decoupled from unstable parent callbacks so re-renders never cancel the timer
+  useEffect(() => {
+    const clearTimers = () => {
+      if (autoAdvanceTickRef.current !== null) {
+        window.clearTimeout(autoAdvanceTickRef.current);
+        autoAdvanceTickRef.current = null;
+      }
+      if (autoAdvanceTimerRef.current !== null) {
+        window.clearTimeout(autoAdvanceTimerRef.current);
+        autoAdvanceTimerRef.current = null;
+      }
+    };
+
+    if (!isAtEnd || loading || pages.length === 0) {
+      clearTimers();
+      autoAdvanceChapterRef.current = null;
       setAutoAdvanceCountdown(null);
       return;
     }
+
+    if (showSettings || !readerSettings.autoAdvance) {
+      clearTimers();
+      autoAdvanceChapterRef.current = null;
+      setAutoAdvanceCountdown(null);
+      return;
+    }
+
+    if (!hasNextChapter) {
+      clearTimers();
+      setAutoAdvanceCountdown(null);
+      if (endToastShownRef.current !== chapterKey) {
+        endToastShownRef.current = chapterKey;
+        console.warn('[Reader] NO hay nextChapter — fin de serie o no calculado', {
+          chapter,
+          currentChapterIndex,
+          totalChapters: sortedChapters.length,
+        });
+        onNotifyRef.current?.('Fin de la serie ✓');
+      }
+      return;
+    }
+
+    // Avoid restarting the countdown if it is already running for this chapter
+    if (autoAdvanceChapterRef.current === chapterKey && autoAdvanceTimerRef.current !== null) {
+      return;
+    }
+
+    clearTimers();
+    autoAdvanceChapterRef.current = chapterKey;
+    const upcoming = nextChapterRef.current;
+    console.log('[Reader] Auto-avance en 1500ms →', upcoming?.chapter);
     setAutoAdvanceCountdown(2);
-    const tick = window.setTimeout(() => setAutoAdvanceCountdown(1), 1000);
-    const advance = window.setTimeout(() => {
+
+    autoAdvanceTickRef.current = window.setTimeout(() => {
+      setAutoAdvanceCountdown(1);
+    }, 750);
+
+    autoAdvanceTimerRef.current = window.setTimeout(() => {
+      autoAdvanceTimerRef.current = null;
       handleNextChapter();
-    }, 2000);
-    return () => {
-      window.clearTimeout(tick);
-      window.clearTimeout(advance);
-    };
+    }, 1500);
   }, [
+    chapter,
+    chapterKey,
+    currentChapterIndex,
     handleNextChapter,
+    hasNextChapter,
     isAtEnd,
     loading,
-    nextChapter,
-    onSelectChapter,
     pages.length,
     readerSettings.autoAdvance,
     showSettings,
+    sortedChapters.length,
   ]);
 
   // Keyboard navigation
@@ -539,10 +751,26 @@ export function ReaderModal({
     setPageRetries((prev) => ({ ...prev, [idx]: (prev[idx] ?? 0) + 1 }));
   }, []);
 
-  const handleSeekPage = useCallback((page: number) => {
-    setCurrentPage(page);
-    setSeekSignal((s) => s + 1);
-  }, []);
+  const handleVisiblePage = useCallback(
+    (page: number) => {
+      setCurrentPage(page);
+      if (
+        restoredChapterRef.current === chapterKey &&
+        completedChapterRef.current !== chapterKey
+      ) {
+        setReadPosition(posSeriesKey, posChapterKey, page, effectiveSettings.readingMode);
+      }
+    },
+    [chapterKey, effectiveSettings.readingMode, posChapterKey, posSeriesKey],
+  );
+
+  const handleSeekPage = useCallback(
+    (page: number) => {
+      handleVisiblePage(page);
+      setSeekSignal((s) => s + 1);
+    },
+    [handleVisiblePage],
+  );
 
   const handleToggleToolbar = useCallback(() => {
     setToolbarVisible((v) => !v);
@@ -652,6 +880,7 @@ export function ReaderModal({
             pages={pages}
             currentPage={currentPage}
             seekSignal={seekSignal}
+            restoreSignal={restoreSignal}
             sourceName={resolvedSourceName}
             failedPages={failedPages}
             pageRetries={pageRetries}
@@ -659,7 +888,7 @@ export function ReaderModal({
             getPageReferer={getPageReferer}
             onPageError={(rawSrc, idx) => void handlePageError(rawSrc, idx)}
             onRetryPage={retrySinglePage}
-            onPageChange={setCurrentPage}
+            onPageChange={handleVisiblePage}
             onReachEndChange={setIsAtEnd}
             onToggleToolbar={handleToggleToolbar}
           />

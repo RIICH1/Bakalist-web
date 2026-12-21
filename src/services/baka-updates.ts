@@ -1,3 +1,4 @@
+import { getStoredToken } from '../api';
 import { isNativeRuntime } from '../nativeHttp';
 
 const BAKA_UPDATES_API = 'https://api.mangaupdates.com/v1';
@@ -91,12 +92,12 @@ export async function findBakaUpdatesId(title: string): Promise<string | null> {
  * On web, falls back to `/api/lists/series/update` if direct CORS fetch fails.
  */
 export async function updateBakaUpdatesProgress(
-  token: string,
+  token: string | null | undefined,
   seriesId: string | number,
   chapterNumber: string | number,
   listId?: number,
 ): Promise<boolean> {
-  const cleanToken = token.trim();
+  const cleanToken = (token?.trim() || getStoredToken()?.trim() || '').trim();
   if (!cleanToken) return false;
 
   const numericSeriesId = parsePositiveInt(seriesId);

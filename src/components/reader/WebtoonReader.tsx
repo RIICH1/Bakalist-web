@@ -8,6 +8,7 @@ interface WebtoonReaderProps {
   gap?: number;
   currentPage: number;
   seekSignal: number;
+  restoreSignal?: number;
   sidePaddingPct: number;
   cropBorders: boolean;
   doubleTapToZoom: boolean;
@@ -38,6 +39,7 @@ export function WebtoonReader({
   gap = 0,
   currentPage,
   seekSignal,
+  restoreSignal = 0,
   sidePaddingPct,
   cropBorders,
   doubleTapToZoom,
@@ -56,6 +58,8 @@ export function WebtoonReader({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const pageRefs = useRef<Array<HTMLDivElement | null>>([]);
   const lastSeekRef = useRef(0);
+  const lastRestoreRef = useRef(0);
+  const restoringUntilRef = useRef(0);
   const tapTimerRef = useRef<number | null>(null);
   const prevRetriesRef = useRef<Record<number, number>>({});
 
@@ -178,7 +182,7 @@ export function WebtoonReader({
             bestIdx = idx;
           }
         }
-        if (bestIdx >= 0) {
+        if (bestIdx >= 0 && Date.now() >= restoringUntilRef.current) {
           onVisiblePageChange(bestIdx);
         }
       },
@@ -194,6 +198,29 @@ export function WebtoonReader({
 
     return () => visibilityObserver.disconnect();
   }, [onVisiblePageChange, pages[0], pages.length]);
+
+  // Instant restore to saved reading page when reopening an unfinished chapter
+  useEffect(() => {
+    if (restoreSignal === 0 || restoreSignal === lastRestoreRef.current) return;
+    lastRestoreRef.current = restoreSignal;
+    restoringUntilRef.current = Date.now() + 450;
+    setActivatedPages((prev) => {
+      const next = new Set(prev);
+      const start = Math.max(0, currentPage - 1);
+      const end = Math.min(pages.length - 1, currentPage + 2);
+      for (let i = start; i <= end; i += 1) {
+        next.add(i);
+      }
+      return next;
+    });
+    const raf = requestAnimationFrame(() => {
+      const target = pageRefs.current[currentPage];
+      if (target) {
+        target.scrollIntoView({ behavior: 'auto', block: 'start' });
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [currentPage, pages.length, restoreSignal]);
 
   // Scroll to target page when progress bar is clicked
   useEffect(() => {
@@ -211,21 +238,49 @@ export function WebtoonReader({
     }
   }, [currentPage, seekSignal]);
 
-  const handleScroll = () => {
+  const lastEndLogRef = useRef<boolean | null>(null);
+
+  const evaluateScrollEnd = (source: 'scroll' | 'load' | 'init') => {
     const el = containerRef.current;
     if (!el || pages.length === 0) return;
     const { scrollTop, clientHeight, scrollHeight } = el;
     const maxScroll = Math.max(0, scrollHeight - clientHeight);
+    const isAtBottom =
+      maxScroll <= 24 || scrollTop + clientHeight >= scrollHeight - 50;
+
+    if (source !== 'load' || isAtBottom !== lastEndLogRef.current) {
+      if (isAtBottom !== lastEndLogRef.current) {
+        lastEndLogRef.current = isAtBottom;
+        console.log('[Webtoon] scroll:', {
+          source,
+          scrollTop: Math.round(scrollTop),
+          scrollHeight: Math.round(scrollHeight),
+          clientHeight: Math.round(clientHeight),
+          isAtEnd: isAtBottom,
+        });
+        if (isAtBottom) {
+          console.log('[Webtoon] onEnd disparado');
+        }
+      }
+    }
+
     if (maxScroll <= 24) {
       onReachEndChange(true);
-      onVisiblePageChange(pages.length - 1);
+      if (Date.now() >= restoringUntilRef.current) {
+        onVisiblePageChange(pages.length - 1);
+      }
       return;
     }
-    onReachEndChange(scrollTop + clientHeight >= scrollHeight - 100);
+    onReachEndChange(isAtBottom);
+  };
+
+  const handleScroll = () => {
+    evaluateScrollEnd('scroll');
   };
 
   useEffect(() => {
-    const timer = window.setTimeout(handleScroll, 250);
+    lastEndLogRef.current = null;
+    const timer = window.setTimeout(() => evaluateScrollEnd('init'), 250);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pages[0], pages.length]);
@@ -262,6 +317,8 @@ export function WebtoonReader({
       next.add(idx);
       return next;
     });
+    // Recalculate end-of-chapter once image dimensions settle into scrollHeight
+    requestAnimationFrame(() => evaluateScrollEnd('load'));
   };
 
   return (

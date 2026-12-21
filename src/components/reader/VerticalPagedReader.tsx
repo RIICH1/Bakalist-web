@@ -7,6 +7,7 @@ interface VerticalPagedReaderProps {
   pages: string[];
   currentPage: number;
   seekSignal: number;
+  restoreSignal?: number;
   sidePaddingPct: number;
   cropBorders: boolean;
   doubleTapToZoom: boolean;
@@ -27,6 +28,7 @@ export function VerticalPagedReader({
   pages,
   currentPage,
   seekSignal,
+  restoreSignal = 0,
   sidePaddingPct,
   cropBorders,
   doubleTapToZoom,
@@ -45,6 +47,8 @@ export function VerticalPagedReader({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const pageRefs = useRef<Array<HTMLDivElement | null>>([]);
   const lastSeekRef = useRef(0);
+  const lastRestoreRef = useRef(0);
+  const restoringUntilRef = useRef(0);
 
   const zoom = useZoom({
     doubleTapEnabled: doubleTapToZoom,
@@ -65,7 +69,7 @@ export function VerticalPagedReader({
           if (entry.isIntersecting && entry.intersectionRatio >= 0.55) {
             const idxAttr = (entry.target as HTMLElement).dataset.pageIndex;
             const idx = idxAttr ? Number(idxAttr) : -1;
-            if (idx >= 0) {
+            if (idx >= 0 && Date.now() >= restoringUntilRef.current) {
               onVisiblePageChange(idx);
               onReachEndChange(idx >= pages.length - 1);
             }
@@ -80,6 +84,19 @@ export function VerticalPagedReader({
     }
     return () => observer.disconnect();
   }, [onReachEndChange, onVisiblePageChange, pages.length]);
+
+  useEffect(() => {
+    if (restoreSignal === 0 || restoreSignal === lastRestoreRef.current) return;
+    lastRestoreRef.current = restoreSignal;
+    restoringUntilRef.current = Date.now() + 450;
+    const raf = requestAnimationFrame(() => {
+      const target = pageRefs.current[currentPage];
+      if (target) {
+        target.scrollIntoView({ behavior: 'auto', block: 'start' });
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [currentPage, restoreSignal]);
 
   useEffect(() => {
     if (seekSignal === 0 || seekSignal === lastSeekRef.current) return;
