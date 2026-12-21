@@ -1,5 +1,6 @@
 const memoryCache = new Map<string, { data: unknown; ts: number }>();
 const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutos
+export const RANKING_CACHE_TTL = 24 * 60 * 60 * 1000; // 24 horas
 
 export function getCached<T>(key: string, ttlMs = DEFAULT_CACHE_TTL_MS): T | null {
   const hit = memoryCache.get(key);

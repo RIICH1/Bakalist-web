@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   CalendarDays,
-  Clock,
   Hourglass,
   LayoutGrid,
   List,
@@ -16,7 +15,7 @@ import type { AppMode } from '../hooks/useMode';
 import type { TopDestination } from '../types';
 import { SearchBadge } from './SearchBadge';
 
-export type AnimeTabId = 'added' | 'discover' | 'calendar' | 'upcoming' | 'recent' | 'account';
+export type AnimeTabId = 'added' | 'discover' | 'calendar' | 'upcoming' | 'ranking' | 'account';
 
 const NAV_ITEMS: Array<{
   id: TopDestination;
@@ -41,7 +40,7 @@ const ANIME_NAV_ITEMS: Array<{
   { id: 'discover', label: 'Discover', icon: Search },
   { id: 'calendar', label: 'Calendar', icon: CalendarDays },
   { id: 'upcoming', label: 'Upcoming', icon: Hourglass },
-  { id: 'recent', label: 'Recent', icon: Clock },
+  { id: 'ranking', label: 'Ranking', icon: Trophy },
   { id: 'account', label: 'Account', icon: UserCircle2 },
 ];
 

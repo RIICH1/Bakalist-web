@@ -68,7 +68,7 @@ import { AgendaScreen } from './components/AgendaScreen';
 import { AnimeAdded } from './components/AnimeAdded';
 import { AnimeDiscover } from './components/AnimeDiscover';
 import { AnimeCalendar } from './components/AnimeCalendar';
-import { AnimeRecent } from './components/AnimeRecent';
+import { AnimeRanking } from './components/AnimeRanking';
 import { AnimeUpcoming } from './components/AnimeUpcoming';
 import { BackgroundSearchIndicator } from './components/BackgroundSearchIndicator';
 import { BottomNav, type AnimeTabId } from './components/BottomNav';
@@ -960,7 +960,7 @@ export function App() {
                     </button>
                   </div>
                   <p className="mt-2.5 text-[11px] text-[#8A93A6]">
-                    Tracker anime: Added, Discover, Calendar, Upcoming y Recent.
+                    Tracker anime: Added, Discover, Calendar, Upcoming y Ranking.
                   </p>
                 </div>
 
@@ -991,8 +991,8 @@ export function App() {
           <AnimeCalendar />
         ) : animeTab === 'upcoming' ? (
           <AnimeUpcoming />
-        ) : animeTab === 'recent' ? (
-          <AnimeRecent />
+        ) : animeTab === 'ranking' ? (
+          <AnimeRanking />
         ) : (
           <AnimeAdded onGoToDiscover={() => setAnimeTab('discover')} />
         )}
