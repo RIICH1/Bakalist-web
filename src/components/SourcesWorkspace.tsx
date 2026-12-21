@@ -33,6 +33,11 @@ import {
   loadBakalistBridgeExtensions,
   useBakalistBridgeState,
 } from '../services/bakalistBridge';
+import {
+  getReadChaptersCount,
+  isChapterRead,
+  subscribeChapterProgress,
+} from '../services/chapter-progress';
 import { chapterDownloader } from '../services/chapter-downloader';
 import {
   getFavoriteSource,
@@ -157,6 +162,8 @@ export function SourcesWorkspace({
   seriesId = 0,
   initialQuery = '',
   initialAlternativeTitles = [],
+  countryCode,
+  seriesType,
   directSourceManga = null,
   installedSources,
   settings,
@@ -166,13 +173,15 @@ export function SourcesWorkspace({
   onOpenSourcesManager,
   onOpenReader,
   onChaptersCountChange,
-  onSyncReadProgress,
+  onSyncReadProgress: _onSyncReadProgress,
   onNotify,
   openChapterControlSignal = 0,
 }: {
   seriesId?: number;
   initialQuery?: string;
   initialAlternativeTitles?: string[];
+  countryCode?: string;
+  seriesType?: string;
   directSourceManga?: SourceMangaResult | null;
   installedSources: CatalogSourceItem[];
   settings: AccountSettings;
@@ -294,7 +303,12 @@ export function SourcesWorkspace({
   const [downloadSyncTick, setDownloadSyncTick] = useState(0);
   const [chapterControlOpen, setChapterControlOpen] = useState(false);
   const [localToast, setLocalToast] = useState<string | null>(null);
+  const [progressVersion, setProgressVersion] = useState(0);
   const lastControlSignalRef = useRef(openChapterControlSignal);
+
+  useEffect(() => {
+    return subscribeChapterProgress(() => setProgressVersion((v) => v + 1));
+  }, []);
 
   const chapterPrefs = useAppStore((s) => s.chapterPrefs) ?? DEFAULT_CHAPTER_FILTER_PREFS;
   const selectedScanlator = useAppStore(
@@ -1402,6 +1416,25 @@ export function SourcesWorkspace({
                 <SlidersHorizontal className="h-3.5 w-3.5" />
                 <span>Filtrar</span>
               </button>
+              {chapters.length > 0 && (() => {
+                void progressVersion;
+                const readCount = Math.max(
+                  filteredChapters.filter((entry) => {
+                    const idKey = entry.raw.id || entry.stateKey;
+                    return (
+                      entry.model.read ||
+                      isChapterRead(mangaKey, idKey) ||
+                      (seriesId > 0 && isChapterRead(String(seriesId), idKey))
+                    );
+                  }).length,
+                  getReadChaptersCount(mangaKey),
+                );
+                return (
+                  <span className="inline-flex min-h-[36px] items-center rounded-lg border border-white/10 bg-[#0B0F1A] px-2.5 py-1.5 text-[11px] font-semibold text-[#34D399] tabular-nums">
+                    {readCount}/{chapters.length} leídos
+                  </span>
+                );
+              })()}
               <button
                 type="button"
                 onClick={() => loadChapters(selectedSourceId, linkedManga ?? undefined, true)}
@@ -1507,6 +1540,12 @@ export function SourcesWorkspace({
                   model,
                   chapterPrefs.showChapterNumberOnly,
                 );
+                void progressVersion;
+                const progressChId = ch.id || item.stateKey;
+                const isChRead =
+                  model.read ||
+                  isChapterRead(mangaKey, progressChId) ||
+                  (seriesId > 0 && isChapterRead(String(seriesId), progressChId));
                 const metaParts: string[] = [];
                 if (chapterPrefs.showScanlator && model.scanlator) {
                   metaParts.push(model.scanlator);
@@ -1514,8 +1553,10 @@ export function SourcesWorkspace({
                 if (chapterPrefs.showUploadDate && ch.date) {
                   metaParts.push(ch.date);
                 }
-                if (model.read) {
-                  metaParts.push('Leído');
+                if (isChRead) {
+                  metaParts.push('Leído ✓');
+                } else {
+                  metaParts.push('Sin leer');
                 }
 
                 return (
@@ -1523,15 +1564,11 @@ export function SourcesWorkspace({
                     key={`${ch.id || ch.url || ch.number}-${ch.lang || ''}-${idx}`}
                     className={`flex w-full items-center gap-0.5 rounded-xl border bg-[#0B0F1A] pr-1 transition hover:border-[#2D5BFF] ${
                       model.downloaded ? 'border-[#00D68F]/25' : 'border-white/[0.06]'
-                    } ${model.read ? 'opacity-65' : ''}`}
+                    } ${isChRead ? 'opacity-70' : ''}`}
                   >
                     <button
                       type="button"
                       onClick={() => {
-                        setChapterState(mangaKey, item.stateKey, { read: true });
-                        if (seriesId > 0) {
-                          onSyncReadProgress?.(seriesId, chapterNum);
-                        }
                         const readerChapters = [...filteredChapters]
                           .sort((a, b) => a.model.chapterNumber - b.model.chapterNumber)
                           .map((entry) => ({
@@ -1553,6 +1590,8 @@ export function SourcesWorkspace({
                           sourceName: ch.sourceName,
                           chapterUrl: ch.url,
                           baseUrl: ch.baseUrl,
+                          countryCode,
+                          seriesType,
                           chapters: readerChapters,
                         });
                       }}
@@ -1567,7 +1606,7 @@ export function SourcesWorkspace({
                           )}
                           <p
                             className={`truncate text-xs font-bold sm:text-sm ${
-                              model.read ? 'text-[#8A93A6]' : 'text-white'
+                              isChRead ? 'text-[#8A93A6]' : 'text-white'
                             }`}
                           >
                             {displayTitle}
@@ -1579,11 +1618,19 @@ export function SourcesWorkspace({
                           </p>
                         )}
                       </div>
-                      <BookOpen
-                        className={`h-4 w-4 shrink-0 ${
-                          model.read ? 'text-[#64748B]' : 'text-[#6EA8FF]'
-                        }`}
-                      />
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {isChRead && (
+                          <Check
+                            aria-label="Leído"
+                            className="h-4 w-4 text-[#34D399]"
+                          />
+                        )}
+                        <BookOpen
+                          className={`h-4 w-4 ${
+                            isChRead ? 'text-[#64748B]' : 'text-[#6EA8FF]'
+                          }`}
+                        />
+                      </div>
                     </button>
 
                     <button

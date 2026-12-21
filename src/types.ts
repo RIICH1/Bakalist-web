@@ -426,6 +426,8 @@ export interface ReaderOpenPayload {
   sourceName?: string;
   chapterUrl?: string;
   baseUrl?: string;
+  countryCode?: string;
+  seriesType?: string;
   chapters?: ReaderChapterItem[];
 }
 

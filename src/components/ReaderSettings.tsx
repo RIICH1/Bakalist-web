@@ -10,7 +10,7 @@ import {
 } from '../services/reader-settings';
 
 const READING_MODE_OPTIONS: Array<{ value: ReaderMode; label: string }> = [
-  { value: 'original', label: 'Original' },
+  { value: 'original', label: 'Auto (según país)' },
   { value: 'ltr', label: 'Izquierda a derecha' },
   { value: 'rtl', label: 'Derecha a izquierda' },
   { value: 'vertical', label: 'Vertical paginado' },

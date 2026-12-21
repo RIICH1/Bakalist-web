@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { ProxyImage } from '../ProxyImage';
 import { useZoom } from './useZoom';
@@ -22,6 +22,15 @@ interface WebtoonReaderProps {
   onVisiblePageChange: (page: number) => void;
   onReachEndChange: (atEnd: boolean) => void;
   onToggleToolbar: () => void;
+}
+
+function getInitialActivatedPages(total: number): Set<number> {
+  const initial = new Set<number>();
+  const eagerCount = Math.min(3, total);
+  for (let i = 0; i < eagerCount; i += 1) {
+    initial.add(i);
+  }
+  return initial;
 }
 
 export function WebtoonReader({
@@ -48,6 +57,12 @@ export function WebtoonReader({
   const pageRefs = useRef<Array<HTMLDivElement | null>>([]);
   const lastSeekRef = useRef(0);
   const tapTimerRef = useRef<number | null>(null);
+  const prevRetriesRef = useRef<Record<number, number>>({});
+
+  const [activatedPages, setActivatedPages] = useState<Set<number>>(() =>
+    getInitialActivatedPages(pages.length),
+  );
+  const [loadedPages, setLoadedPages] = useState<Set<number>>(() => new Set());
 
   const zoom = useZoom({
     doubleTapEnabled: doubleTapToZoom,
@@ -58,13 +73,95 @@ export function WebtoonReader({
     pageRefs.current = pageRefs.current.slice(0, pages.length);
   }, [pages.length]);
 
-  // Track visible page via IntersectionObserver
+  // Reset activation, load state, scroll, and zoom when switching chapters
+  useEffect(() => {
+    setActivatedPages(getInitialActivatedPages(pages.length));
+    setLoadedPages(new Set());
+    prevRetriesRef.current = {};
+    if (containerRef.current) {
+      containerRef.current.scrollTop = 0;
+    }
+    zoom.resetZoom();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pages[0], pages.length]);
+
+  // Reset loaded state for a specific page when the user retries it
+  useEffect(() => {
+    const prev = prevRetriesRef.current;
+    const toClear: number[] = [];
+    for (const [key, count] of Object.entries(pageRetries)) {
+      const idx = Number(key);
+      if ((prev[idx] ?? 0) !== count) {
+        toClear.push(idx);
+      }
+    }
+    prevRetriesRef.current = { ...pageRetries };
+    if (toClear.length > 0) {
+      setLoadedPages((curr) => {
+        const next = new Set(curr);
+        for (const idx of toClear) next.delete(idx);
+        return next;
+      });
+      setActivatedPages((curr) => {
+        const next = new Set(curr);
+        for (const idx of toClear) next.add(idx);
+        return next;
+      });
+    }
+  }, [pageRetries]);
+
+  // Preload upcoming pages 200px before they enter the viewport
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root || pages.length === 0) return;
+
+    const preloadObserver = new IntersectionObserver(
+      (entries) => {
+        const newlyVisible: number[] = [];
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const idxAttr = (entry.target as HTMLElement).dataset.pageIndex;
+          const idx = idxAttr ? Number(idxAttr) : -1;
+          if (idx >= 0) {
+            newlyVisible.push(idx);
+            preloadObserver.unobserve(entry.target);
+          }
+        }
+        if (newlyVisible.length > 0) {
+          setActivatedPages((prev) => {
+            let changed = false;
+            const next = new Set(prev);
+            for (const idx of newlyVisible) {
+              if (!next.has(idx)) {
+                next.add(idx);
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
+        }
+      },
+      {
+        root,
+        rootMargin: '200px',
+        threshold: 0.01,
+      },
+    );
+
+    for (const el of pageRefs.current) {
+      if (el) preloadObserver.observe(el);
+    }
+
+    return () => preloadObserver.disconnect();
+  }, [pages[0], pages.length]);
+
+  // Track the currently visible page accurately inside the viewport
   useEffect(() => {
     const root = containerRef.current;
     if (!root || pages.length === 0) return;
 
     const ratios = new Map<number, number>();
-    const observer = new IntersectionObserver(
+    const visibilityObserver = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
           const idxAttr = (entry.target as HTMLElement).dataset.pageIndex;
@@ -92,48 +189,46 @@ export function WebtoonReader({
     );
 
     for (const el of pageRefs.current) {
-      if (el) observer.observe(el);
+      if (el) visibilityObserver.observe(el);
     }
 
-    return () => observer.disconnect();
-  }, [onVisiblePageChange, pages.length]);
+    return () => visibilityObserver.disconnect();
+  }, [onVisiblePageChange, pages[0], pages.length]);
 
   // Scroll to target page when progress bar is clicked
   useEffect(() => {
     if (seekSignal === 0 || seekSignal === lastSeekRef.current) return;
     lastSeekRef.current = seekSignal;
+    setActivatedPages((prev) => {
+      if (prev.has(currentPage)) return prev;
+      const next = new Set(prev);
+      next.add(currentPage);
+      return next;
+    });
     const target = pageRefs.current[currentPage];
     if (target) {
       target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }, [currentPage, seekSignal]);
 
-  // Reset scroll to top when chapter pages change
-  useEffect(() => {
-    if (containerRef.current) {
-      containerRef.current.scrollTop = 0;
-    }
-    zoom.resetZoom();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pages[0], pages.length]);
-
   const handleScroll = () => {
     const el = containerRef.current;
     if (!el || pages.length === 0) return;
-    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    const { scrollTop, clientHeight, scrollHeight } = el;
+    const maxScroll = Math.max(0, scrollHeight - clientHeight);
     if (maxScroll <= 24) {
       onReachEndChange(true);
       onVisiblePageChange(pages.length - 1);
       return;
     }
-    onReachEndChange(maxScroll - el.scrollTop <= 140);
+    onReachEndChange(scrollTop + clientHeight >= scrollHeight - 100);
   };
 
   useEffect(() => {
     const timer = window.setTimeout(handleScroll, 250);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pages.length]);
+  }, [pages[0], pages.length]);
 
   useEffect(() => {
     return () => {
@@ -160,6 +255,15 @@ export function WebtoonReader({
     onToggleToolbar();
   };
 
+  const handlePageLoad = (idx: number) => {
+    setLoadedPages((prev) => {
+      if (prev.has(idx)) return prev;
+      const next = new Set(prev);
+      next.add(idx);
+      return next;
+    });
+  };
+
   return (
     <div
       ref={containerRef}
@@ -167,7 +271,7 @@ export function WebtoonReader({
       onTouchStart={zoom.handlePinchStart}
       onTouchMove={zoom.handlePinchMove}
       onTouchEnd={zoom.handlePinchEnd}
-      className="h-full w-full overflow-x-auto overflow-y-auto bg-black"
+      className="no-scrollbar h-full w-full overflow-x-auto overflow-y-auto scroll-smooth overscroll-none bg-black"
     >
       <div
         className="mx-auto max-w-2xl origin-top transition-transform duration-150"
@@ -178,50 +282,63 @@ export function WebtoonReader({
         }}
         onClick={handleSurfaceClick}
       >
-        {pages.map((rawSrc, idx) => (
-          <div
-            key={`${idx}-${rawSrc}`}
-            data-page-index={idx}
-            ref={(el) => {
-              pageRefs.current[idx] = el;
-            }}
-            className="relative w-full bg-black"
-            style={{ marginBottom: idx < pages.length - 1 ? gap : 0 }}
-          >
-            {failedPages[idx] ? (
-              <div
-                className="flex flex-col items-center justify-center gap-2 border border-white/10 bg-[#111827] py-16 text-center"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <AlertTriangle className="h-5 w-5 text-[#FFB800]" />
-                <p className="text-xs text-[#8A93A6]">
-                  Error al cargar la página {idx + 1}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => onRetryPage(idx)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#8B5CF6] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#7C3AED]"
+        {pages.map((rawSrc, idx) => {
+          const isFailed = Boolean(failedPages[idx]);
+          const isActivated = activatedPages.has(idx);
+          const isLoaded = loadedPages.has(idx);
+
+          return (
+            <div
+              key={`${idx}-${rawSrc}`}
+              data-page-index={idx}
+              ref={(el) => {
+                pageRefs.current[idx] = el;
+              }}
+              className={`relative w-full overflow-hidden bg-black ${
+                !isLoaded && !isFailed ? 'aspect-[2/3]' : ''
+              }`}
+              style={{ marginBottom: idx < pages.length - 1 ? gap : 0 }}
+            >
+              {isFailed ? (
+                <div
+                  className="flex flex-col items-center justify-center gap-2 border border-white/10 bg-[#111827] py-16 text-center"
+                  onClick={(e) => e.stopPropagation()}
                 >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Reintentar página {idx + 1}
-                </button>
-              </div>
-            ) : (
-              <ProxyImage
-                src={getPageSrc(rawSrc, idx)}
-                referer={getPageReferer(rawSrc)}
-                sourceName={sourceName}
-                alt={`Página ${idx + 1}`}
-                loading={idx < 3 ? 'eager' : 'lazy'}
-                retryCount={pageRetries[idx] ?? 0}
-                onError={() => onPageError(rawSrc, idx)}
-                className={`mx-auto block w-full select-none ${cropBorders ? 'object-cover' : ''}`}
-              />
-            )}
-          </div>
-        ))}
-        {/* Breathing room so last page clears bottom progress/next-chapter overlay */}
-        <div className="h-28 w-full bg-black" />
+                  <AlertTriangle className="h-5 w-5 text-[#FFB800]" />
+                  <p className="text-xs text-[#8A93A6]">
+                    Error al cargar la página {idx + 1}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onRetryPage(idx)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#8B5CF6] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#7C3AED]"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Reintentar página {idx + 1}
+                  </button>
+                </div>
+              ) : (
+                isActivated && (
+                  <ProxyImage
+                    src={getPageSrc(rawSrc, idx)}
+                    referer={getPageReferer(rawSrc)}
+                    sourceName={sourceName}
+                    alt={`Página ${idx + 1}`}
+                    loading={idx < 3 ? 'eager' : 'lazy'}
+                    draggable={false}
+                    retryCount={pageRetries[idx] ?? 0}
+                    onLoad={() => handlePageLoad(idx)}
+                    onError={() => onPageError(rawSrc, idx)}
+                    className={`mx-auto block w-full select-none ${
+                      isLoaded ? 'relative h-auto' : 'absolute inset-0 h-full object-contain'
+                    } ${cropBorders ? 'object-cover' : ''}`}
+                  />
+                )
+              )}
+            </div>
+          );
+        })}
+        <div className="h-10 w-full bg-black" />
       </div>
     </div>
   );

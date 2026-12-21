@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, Edit3, Plus, RefreshCw, Search, Share2, Star, X } from 'lucide-react';
 import type { AccountSettings, ListStatus, MyListItem, UserProfile, ViewMode } from '../types';
 import { getOriginFlag } from '../origin';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
+import { getReadChaptersCount, subscribeChapterProgress } from '../services/chapter-progress';
 import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
 
 const STATUS_TABS: Array<{ id: ListStatus; label: string }> = [
@@ -56,6 +57,11 @@ export function MyListScreen({
   const [order, setOrder] = useState('Último añadido');
   const [editingItem, setEditingItem] = useState<MyListItem | null>(null);
   const [draftRating, setDraftRating] = useState<number>(0);
+  const [progressVersion, setProgressVersion] = useState(0);
+
+  useEffect(() => {
+    return subscribeChapterProgress(() => setProgressVersion((v) => v + 1));
+  }, []);
 
   const sensitivePolicy = useMemo(
     () => resolveEffectiveSensitivePolicy(user, settings),
@@ -320,7 +326,13 @@ export function MyListScreen({
           <div className="py-12 text-center text-sm text-[#8A93A6]">Sin series en este estado</div>
         ) : settings.viewMode === 'GRID' ? (
           <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-5">
-            {filtered.map((item) => (
+            {filtered.map((item) => {
+              void progressVersion;
+              const effectiveRead = Math.max(
+                item.readChapters,
+                getReadChaptersCount(String(item.seriesId)),
+              );
+              return (
               <button
                 key={item.id}
                 type="button"
@@ -332,18 +344,24 @@ export function MyListScreen({
                   {item.title}
                 </span>
                 <span className="text-[11px] text-[#6EA8FF]">
-                  Cap. {item.readChapters}
-                  {item.totalChapters ? `/${item.totalChapters}` : ''}
+                  {effectiveRead}
+                  {item.totalChapters ? `/${item.totalChapters}` : ''} leídos
                 </span>
               </button>
-            ))}
+              );
+            })}
           </div>
         ) : (
           <div className="space-y-2">
             {filtered.map((item) => {
+              void progressVersion;
+              const effectiveRead = Math.max(
+                item.readChapters,
+                getReadChaptersCount(String(item.seriesId)),
+              );
               const total = item.totalChapters;
-              const pct = total && total > 0 ? Math.min(100, Math.round((item.readChapters / total) * 100)) : null;
-              const pending = total && total > item.readChapters ? total - item.readChapters : 0;
+              const pct = total && total > 0 ? Math.min(100, Math.round((effectiveRead / total) * 100)) : null;
+              const pending = total && total > effectiveRead ? total - effectiveRead : 0;
               return (
                 <div
                   key={item.id}
@@ -371,8 +389,8 @@ export function MyListScreen({
 
                     <div className="mt-1.5 flex items-center justify-between text-xs">
                       <span className="font-medium text-[#6EA8FF]">
-                        Cap. {item.readChapters}
-                        {total ? ` / ${total}` : ''}
+                        {effectiveRead}
+                        {total ? `/${total}` : ''} leídos
                         {item.readVolumes > 0 ? ` · Vol. ${item.readVolumes}` : ''}
                       </span>
                       <div className="flex items-center gap-1.5">

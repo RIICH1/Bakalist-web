@@ -1,12 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowLeft,
-  ArrowRight,
-  Check,
   HardDrive,
   RefreshCw,
-  X,
 } from 'lucide-react';
 import { fetchReaderPages } from '../api';
 import {
@@ -23,9 +19,12 @@ import {
   chapterDownloader,
   type LocalPageAsset,
 } from '../services/chapter-downloader';
+import { markChapterAsRead } from '../services/chapter-progress';
 import {
   formatCleanChapterNumber,
+  getAutoReaderMode,
   getReaderSettings,
+  inferCountryCode,
   saveReaderSettings,
   type ReaderSettings as ReaderSettingsData,
 } from '../services/reader-settings';
@@ -48,6 +47,8 @@ export function ReaderModal({
   sourceName,
   chapterUrl,
   baseUrl,
+  countryCode,
+  seriesType,
   chapters,
   listId,
   customHeaders,
@@ -64,6 +65,8 @@ export function ReaderModal({
   sourceName?: string;
   chapterUrl?: string;
   baseUrl?: string;
+  countryCode?: string;
+  seriesType?: string;
   chapters?: ReaderChapterItem[];
   listId?: number;
   customHeaders?: SourceCustomHeaders;
@@ -82,7 +85,6 @@ export function ReaderModal({
   const [seekSignal, setSeekSignal] = useState(0);
   const [isAtEnd, setIsAtEnd] = useState(false);
   const [autoAdvanceCountdown, setAutoAdvanceCountdown] = useState<number | null>(null);
-  const [autoAdvanceCancelled, setAutoAdvanceCancelled] = useState(false);
   const [marked, setMarked] = useState(false);
   const [failedPages, setFailedPages] = useState<Record<number, boolean>>({});
   const [pageRetries, setPageRetries] = useState<Record<number, number>>({});
@@ -99,6 +101,21 @@ export function ReaderModal({
   const [readerSettings, setReaderSettings] = useState<ReaderSettingsData>(() =>
     getReaderSettings(seriesSettingsKey),
   );
+
+  // Auto-detect reading mode by series country/type only when user hasn't chosen a manual mode
+  const effectiveCountryCode = useMemo(
+    () => inferCountryCode({ countryCode, type: seriesType }),
+    [countryCode, seriesType],
+  );
+  const effectiveSettings = useMemo<ReaderSettingsData>(() => {
+    if (!readerSettings.readingMode || readerSettings.readingMode === 'original') {
+      return {
+        ...readerSettings,
+        readingMode: getAutoReaderMode(effectiveCountryCode),
+      };
+    }
+    return readerSettings;
+  }, [effectiveCountryCode, readerSettings]);
 
   const attemptedNativeRef = useRef<Record<number, boolean>>({});
   const completedChapterRef = useRef<string | null>(null);
@@ -129,9 +146,9 @@ export function ReaderModal({
   }, [chapter, chapterId, chapterUrl, chapters]);
 
   const isPagedMode =
-    readerSettings.readingMode === 'ltr' ||
-    readerSettings.readingMode === 'rtl';
-  const isRtlMode = readerSettings.readingMode === 'rtl';
+    effectiveSettings.readingMode === 'ltr' ||
+    effectiveSettings.readingMode === 'rtl';
+  const isRtlMode = effectiveSettings.readingMode === 'rtl';
 
   useEffect(() => {
     setReaderSettings(getReaderSettings(seriesSettingsKey));
@@ -141,7 +158,6 @@ export function ReaderModal({
     setMarked(false);
     setIsAtEnd(false);
     setCurrentPage(0);
-    setAutoAdvanceCancelled(false);
     setAutoAdvanceCountdown(null);
     setToolbarVisible(true);
     completedChapterRef.current = null;
@@ -267,19 +283,36 @@ export function ReaderModal({
     if (completedChapterRef.current === chapterKey) return;
     completedChapterRef.current = chapterKey;
 
+    const stateKey = getChapterStateKey({
+      url: chapterUrl,
+      id: chapterId,
+      sourceId,
+      number: chapter,
+      title,
+    });
+    const readAt = new Date().toISOString();
+    const progressPayload = {
+      chapterId: chapterId || stateKey,
+      chapterNumber: cleanChapter,
+      readAt,
+      pagesRead: pages.length,
+      totalPages: pages.length,
+    };
+
+    // 1. Persist local chapter progress under both mangaKey and numeric seriesId
     if (mangaKey) {
-      const stateKey = getChapterStateKey({
-        url: chapterUrl,
-        id: chapterId,
-        sourceId,
-        number: chapter,
-        title,
-      });
+      markChapterAsRead({ seriesId: mangaKey, ...progressPayload });
       useAppStore.getState().setChapterState(mangaKey, stateKey, { read: true });
     }
+    if (seriesId > 0 && String(seriesId) !== mangaKey) {
+      markChapterAsRead({ seriesId: String(seriesId), ...progressPayload });
+    }
+
+    // 2. Update myList readChapters, RPG XP, and show toast
     onMarkRead(seriesId, chapter);
     setMarked(true);
 
+    // 3. Sync Baka-Updates if user configured a token
     const bakaToken = readStoredUserSettings().bakaUpdatesToken?.trim();
     if (bakaToken) {
       try {
@@ -296,9 +329,11 @@ export function ReaderModal({
     chapterId,
     chapterKey,
     chapterUrl,
+    cleanChapter,
     listId,
     mangaKey,
     onMarkRead,
+    pages.length,
     seriesId,
     sourceId,
     title,
@@ -330,7 +365,20 @@ export function ReaderModal({
     }
   }, [currentPage, isPagedMode, loading, pages.length]);
 
-  // Auto-advance countdown at chapter end when enabled
+  // Automatically mark chapter as read once the user reaches the last page
+  useEffect(() => {
+    if (
+      !isAtEnd ||
+      loading ||
+      pages.length === 0 ||
+      completedChapterRef.current === chapterKey
+    ) {
+      return;
+    }
+    void markChapterCompleted();
+  }, [chapterKey, isAtEnd, loading, markChapterCompleted, pages.length]);
+
+  // Silent auto-advance countdown at chapter end when enabled
   useEffect(() => {
     if (
       !isAtEnd ||
@@ -339,7 +387,6 @@ export function ReaderModal({
       !readerSettings.autoAdvance ||
       !nextChapter ||
       !onSelectChapter ||
-      autoAdvanceCancelled ||
       showSettings
     ) {
       setAutoAdvanceCountdown(null);
@@ -355,7 +402,6 @@ export function ReaderModal({
       window.clearTimeout(advance);
     };
   }, [
-    autoAdvanceCancelled,
     handleNextChapter,
     isAtEnd,
     loading,
@@ -547,35 +593,6 @@ export function ReaderModal({
         </div>
       )}
 
-      {/* Floating previous chapter pill on page 1 */}
-      {!loading &&
-        pages.length > 0 &&
-        currentPage === 0 &&
-        prevChapter &&
-        onSelectChapter && (
-          <div
-            className={`fixed left-1/2 z-20 -translate-x-1/2 transition-all duration-200 ${
-              toolbarVisible
-                ? isOfflineMode
-                  ? 'top-28'
-                  : 'top-20'
-                : 'top-4'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={handlePrevChapter}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-[#1A2233]/90 px-4 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur-md transition hover:bg-[#232D42]"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Capítulo anterior
-              {prevChapter.chapter
-                ? ` · Cap. ${formatCleanChapterNumber(prevChapter.chapter)}`
-                : ''}
-            </button>
-          </div>
-        )}
-
       <div className="relative h-full w-full flex-1 overflow-hidden">
         {loading ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center">
@@ -631,7 +648,7 @@ export function ReaderModal({
           </div>
         ) : (
           <ReaderPageContainer
-            settings={readerSettings}
+            settings={effectiveSettings}
             pages={pages}
             currentPage={currentPage}
             seekSignal={seekSignal}
@@ -663,60 +680,10 @@ export function ReaderModal({
         />
       )}
 
-      {isAtEnd && !loading && pages.length > 0 && (
-        <div className="fixed right-0 bottom-0 left-0 z-40 bg-gradient-to-t from-black via-black/95 to-transparent px-4 pt-8 pb-5">
-          <div className="mx-auto max-w-xl">
-            <div className="flex gap-2.5">
-              {nextChapter && onSelectChapter ? (
-                <button
-                  type="button"
-                  onClick={handleNextChapter}
-                  className="flex flex-1 items-center justify-center gap-2 rounded-full bg-[#8B5CF6] py-3 text-sm font-bold text-white shadow-lg transition hover:bg-[#7C3AED]"
-                >
-                  <span>
-                    {autoAdvanceCountdown !== null
-                      ? `Siguiente capítulo (${autoAdvanceCountdown}s)`
-                      : `Siguiente capítulo${nextChapter.chapter ? ` · Cap. ${formatCleanChapterNumber(nextChapter.chapter)}` : ''}`}
-                  </span>
-                  <ArrowRight className="h-4 w-4" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void markChapterCompleted()}
-                  className="flex flex-1 items-center justify-center gap-2 rounded-full bg-[#00D68F]/20 py-3 text-sm font-bold text-[#34D399]"
-                >
-                  <Check className="h-4 w-4" />
-                  <span>{marked ? 'Último capítulo leído' : 'Marcar último como leído'}</span>
-                </button>
-              )}
-              {autoAdvanceCountdown !== null && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAutoAdvanceCancelled(true);
-                    setAutoAdvanceCountdown(null);
-                  }}
-                  className="rounded-full bg-[#1A2233] px-4 py-3 text-xs font-semibold text-[#CBD5E1] hover:bg-[#232D42]"
-                >
-                  Pausar
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Cerrar lector"
-                className="rounded-full bg-[#1A2233] px-4 py-3 text-sm font-bold text-white hover:bg-[#232D42]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <p className="mt-2 text-center text-[11px] text-[#8A93A6]">
-              Capítulo {cleanChapter} completado
-              {nextChapter && onSelectChapter
-                ? ` · ${readerSettings.autoAdvance && !autoAdvanceCancelled ? 'Auto-avance activo' : 'Toca para continuar'}`
-                : ' · No hay más capítulos disponibles'}
-            </p>
+      {autoAdvanceCountdown !== null && !loading && pages.length > 0 && (
+        <div className="pointer-events-none fixed right-0 bottom-5 left-0 z-30 flex justify-center px-4">
+          <div className="rounded-full border border-white/10 bg-black/75 px-3.5 py-1.5 text-xs font-medium text-[#CBD5E1] backdrop-blur-md">
+            Siguiente capítulo en {autoAdvanceCountdown}s...
           </div>
         </div>
       )}
@@ -728,7 +695,6 @@ export function ReaderModal({
           onSave={(next) => {
             saveReaderSettings(seriesSettingsKey, next);
             setReaderSettings(next);
-            setAutoAdvanceCancelled(false);
             setShowSettings(false);
           }}
         />

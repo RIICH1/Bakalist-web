@@ -40,7 +40,7 @@ export interface ReaderSettings {
 }
 
 export const DEFAULT_READER_SETTINGS: ReaderSettings = {
-  readingMode: 'webtoon',
+  readingMode: 'webtoon', // continuous vertical Mihon-style scroll by default for all series
   rotation: 'original',
   touchZones: 'original',
   invertTouchZones: 'none',
@@ -50,10 +50,43 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   rotateWidePages: false,
   doubleTapToZoom: true,
   disableZoom: false,
-  autoAdvance: false,
+  autoAdvance: true, // automatic chapter advance without interrupting buttons
 };
 
 const READER_SETTINGS_KEY = 'bakalist-reader-settings-v1';
+
+/**
+ * Infers a 2-letter origin country code from explicit metadata or series type.
+ */
+export function inferCountryCode(input?: {
+  countryCode?: string | null;
+  origin?: string | null;
+  type?: string | null;
+}): string {
+  const rawCode = (input?.countryCode || input?.origin || '').trim().toUpperCase();
+  if (rawCode && rawCode !== 'UNKNOWN') return rawCode;
+
+  const rawType = (input?.type || '').trim().toLowerCase();
+  if (rawType.includes('manhwa') || rawType.includes('webtoon')) return 'KR';
+  if (rawType.includes('manhua')) return 'CN';
+  if (rawType.includes('manga') || rawType.includes('doujinshi') || rawType.includes('novel')) {
+    return 'JP';
+  }
+  return '';
+}
+
+/**
+ * Picks the default Mihon-style reading mode from the series origin country.
+ * JP -> RTL paged (Japanese manga)
+ * KR / CN -> Webtoon continuous vertical strip (manhwa / manhua)
+ */
+export function getAutoReaderMode(countryCode?: string | null): ReaderMode {
+  if (!countryCode) return 'webtoon';
+  const upper = countryCode.trim().toUpperCase();
+  if (upper === 'JP') return 'rtl';
+  if (upper === 'KR' || upper === 'CN') return 'webtoon';
+  return 'webtoon';
+}
 
 export function formatCleanChapterNumber(raw: string | number): string {
   const cleaned = String(raw ?? '')

@@ -815,6 +815,8 @@ export function SeriesDetailModal({
               seriesId={effectiveSeriesId}
               initialQuery={cleanSearchTitle}
               initialAlternativeTitles={(detail?.alternativeTitles ?? []).slice(0, 4)}
+              countryCode={effectiveOrigin !== 'UNKNOWN' ? effectiveOrigin : undefined}
+              seriesType={detail?.type ?? preview?.type ?? undefined}
               directSourceManga={directSourceManga}
               installedSources={installedSources}
               settings={settings}

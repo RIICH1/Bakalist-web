@@ -1345,6 +1345,8 @@ export function App() {
           sourceName={readerState.sourceName}
           chapterUrl={readerState.chapterUrl}
           baseUrl={readerState.baseUrl}
+          countryCode={readerState.countryCode}
+          seriesType={readerState.seriesType}
           chapters={readerState.chapters}
           listId={myList.find((m) => m.seriesId === readerState.seriesId)?.listId}
           customHeaders={settings.sourceHeaders?.[readerState.sourceId]}

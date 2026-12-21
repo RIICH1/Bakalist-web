@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { resolveApiUrl } from '../api';
 
 // Hosts/sources that enforce hotlink or Referer protection and benefit from the backend proxy.
@@ -113,7 +113,9 @@ export interface ProxyImageProps {
   alt: string;
   className?: string;
   loading?: 'eager' | 'lazy';
+  draggable?: boolean;
   retryCount?: number;
+  onLoad?: () => void;
   onError?: () => void;
 }
 
@@ -124,9 +126,12 @@ export function ProxyImage({
   alt,
   className,
   loading = 'lazy',
+  draggable = false,
   retryCount = 0,
+  onLoad,
   onError,
 }: ProxyImageProps) {
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const shouldUseProxy = useMemo(
     () => needsImageProxy(src, sourceName),
     [src, sourceName],
@@ -157,11 +162,22 @@ export function ProxyImage({
 
   const [imgSrc, setImgSrc] = useState<string>(initialSrc);
   const [triedDirectFallback, setTriedDirectFallback] = useState(false);
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     setImgSrc(initialSrc);
     setTriedDirectFallback(false);
+    setLoaded(false);
   }, [initialSrc]);
+
+  useEffect(() => {
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setLoaded(true);
+      onLoad?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [imgSrc]);
 
   if (!imgSrc) {
     return null;
@@ -169,11 +185,19 @@ export function ProxyImage({
 
   return (
     <img
+      ref={imgRef}
       src={imgSrc}
-      alt={alt}
-      className={className}
+      alt={loaded ? alt : ''}
+      draggable={draggable}
+      className={`${className ?? ''} transition-opacity duration-300 ease-in ${
+        loaded ? 'opacity-100' : 'opacity-0'
+      }`}
       loading={loading}
       referrerPolicy="no-referrer"
+      onLoad={() => {
+        setLoaded(true);
+        onLoad?.();
+      }}
       onError={() => {
         if (shouldUseProxy && !triedDirectFallback && isSafeImageSrc(src)) {
           const direct =
@@ -181,6 +205,7 @@ export function ProxyImage({
               ? `${src}${src.includes('?') ? '&' : '?'}_r=${retryCount}`
               : src;
           setTriedDirectFallback(true);
+          setLoaded(false);
           setImgSrc(direct);
           return;
         }
