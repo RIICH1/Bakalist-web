@@ -1377,6 +1377,7 @@ export function App() {
           onSelectChapter={handleSelectChapterFromReader}
           onClose={() => setReaderState(null)}
           onMarkRead={handleMarkReadFromReader}
+          onRefreshMyList={syncList}
           onNotify={showToast}
         />
       )}

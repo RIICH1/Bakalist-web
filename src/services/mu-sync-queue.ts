@@ -86,13 +86,13 @@ export async function flushMuQueue(): Promise<{ synced: number; remaining: numbe
   try {
     for (const item of q) {
       try {
-        const ok = await updateBakaUpdatesProgress(
+        const res = await updateBakaUpdatesProgress(
           token,
           item.buId,
           item.chapter,
           item.listId,
         );
-        if (ok) {
+        if (res.ok) {
           synced += 1;
         } else {
           remaining.push(item);

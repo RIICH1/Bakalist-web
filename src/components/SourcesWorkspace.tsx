@@ -45,6 +45,13 @@ import {
   setFavoriteSource,
   sortSourcesForManga,
 } from '../services/manga-sources';
+import {
+  favoriteSource as saveFavoriteSourceRecord,
+  getFavoriteSource as getFavoriteSourceRecord,
+  removeFavoriteSource as removeFavoriteSourceRecord,
+  subscribeFavoriteSource,
+  type FavoriteSource,
+} from '../services/favorite-source';
 import { useSourceReliability } from '../services/source-reliability';
 import {
   DEFAULT_CHAPTER_FILTER_PREFS,
@@ -225,9 +232,17 @@ export function SourcesWorkspace({
       }),
     [seriesId, directSourceManga, initialQuery],
   );
+  const [favVersion, setFavVersion] = useState(0);
+  useEffect(() => subscribeFavoriteSource(() => setFavVersion((v) => v + 1)), []);
+
+  const favoriteSourceRecord = useMemo<FavoriteSource | null>(() => {
+    void favVersion;
+    return getFavoriteSourceRecord(mangaKey);
+  }, [favVersion, mangaKey]);
+
   const favoriteSourceId = useMemo(
-    () => getFavoriteSource(mangaKey, settings),
-    [mangaKey, settings],
+    () => favoriteSourceRecord?.sourceId ?? getFavoriteSource(mangaKey, settings),
+    [favoriteSourceRecord, mangaKey, settings],
   );
 
   const {
@@ -257,9 +272,13 @@ export function SourcesWorkspace({
 
   const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
   const [showSearchResults, setShowSearchResults] = useState(
-    () =>
-      savedWorkspace?.showSearchResults ??
-      (Boolean(bgJob && (bgJob.status === 'running' || Object.keys(bgJob.groupsById).length > 0)) || !directSourceManga),
+    () => {
+      if (getFavoriteSourceRecord(mangaKey)) return false;
+      return (
+        savedWorkspace?.showSearchResults ??
+        (Boolean(bgJob && (bgJob.status === 'running' || Object.keys(bgJob.groupsById).length > 0)) || !directSourceManga)
+      );
+    },
   );
 
   const submittedQuery = bgJob?.query ?? '';
@@ -486,14 +505,66 @@ export function SourcesWorkspace({
     });
   }, [orderedSources, searchScope, langFilter]);
 
+  const loadChaptersRef = useRef<
+    ((srcId: string, overrideManga?: SourceMangaResult, forceRefresh?: boolean) => Promise<void>) | null
+  >(null);
+
   const handleToggleMangaFavoriteSource = useCallback(
-    (sourceId: string) => {
-      const currentFav = getFavoriteSource(mangaKey, settings);
-      const nextFav = currentFav === sourceId ? null : sourceId;
-      const updated = setFavoriteSource(mangaKey, nextFav, settings);
+    (sourceId: string, result?: SourceMangaResult) => {
+      const currentFavId =
+        getFavoriteSourceRecord(mangaKey)?.sourceId ?? getFavoriteSource(mangaKey, settings);
+
+      if (currentFavId === sourceId) {
+        removeFavoriteSourceRecord(mangaKey);
+        const updated = setFavoriteSource(mangaKey, null, settings);
+        onUpdateSettings?.(updated);
+        setShowSearchResults(true);
+        notifyMessage('Fuente favorita eliminada');
+        return;
+      }
+
+      const srcMeta = availableSources.find((s) => s.id === sourceId);
+      const chosen =
+        result ||
+        (linkedManga?.sourceId === sourceId ? linkedManga : undefined) ||
+        groupsById[sourceId]?.results?.[0];
+
+      const saved = saveFavoriteSourceRecord({
+        seriesId: mangaKey,
+        sourceId,
+        sourceName: chosen?.sourceName || srcMeta?.name || sourceId,
+        sourceSeriesId: chosen?.id || chosen?.url || mangaKey,
+        sourceUrl: chosen?.url,
+        sourceTitle: chosen?.title || initialQuery || query,
+        coverUrl: chosen?.coverUrl ?? undefined,
+        baseUrl: chosen?.baseUrl || srcMeta?.baseUrl,
+        bakaUpdatesId: seriesId > 0 ? String(seriesId) : undefined,
+        resolveTitle: initialQuery || query || chosen?.title,
+      });
+
+      const updated = setFavoriteSource(mangaKey, sourceId, settings);
       onUpdateSettings?.(updated);
+      notifyMessage(`Fuente favorita: ${saved.sourceName || sourceId}`);
+
+      if (chosen) {
+        setLinkedManga(chosen);
+        setSelectedSourceId(chosen.sourceId);
+        setShowSearchResults(false);
+        void loadChaptersRef.current?.(chosen.sourceId, chosen);
+      }
     },
-    [mangaKey, settings, onUpdateSettings],
+    [
+      availableSources,
+      groupsById,
+      initialQuery,
+      linkedManga,
+      mangaKey,
+      notifyMessage,
+      onUpdateSettings,
+      query,
+      seriesId,
+      settings,
+    ],
   );
 
   const loadChapters = useCallback(
@@ -607,6 +678,7 @@ export function SourcesWorkspace({
       notifyMessage,
     ],
   );
+  loadChaptersRef.current = loadChapters;
 
   async function handleSolveCloudflare(
     src: { id: string; baseUrl: string },
@@ -640,9 +712,39 @@ export function SourcesWorkspace({
     }
   }
 
-  // Only load chapters automatically if opened directly from an explicit source manga link
+  // Auto-load chapters from favorite source when available (hiding the 93-source list)
   useEffect(() => {
     if (initialChapterBootedRef.current) return;
+    if (favoriteSourceRecord) {
+      initialChapterBootedRef.current = true;
+      if (favoriteSourceRecord.bakaUpdatesId) {
+        console.log(
+          '[Series] bakaUpdatesId asociado desde fuente favorita:',
+          favoriteSourceRecord.bakaUpdatesId,
+        );
+      }
+      const alreadyLoadedFav =
+        savedWorkspace &&
+        savedWorkspace.selectedSourceId === favoriteSourceRecord.sourceId &&
+        savedWorkspace.chapters.length > 0;
+      setShowSearchResults(false);
+      if (alreadyLoadedFav) {
+        return;
+      }
+      const favSrcMeta = availableSources.find((s) => s.id === favoriteSourceRecord.sourceId);
+      const favManga: SourceMangaResult = {
+        id: favoriteSourceRecord.sourceSeriesId,
+        title: favoriteSourceRecord.sourceTitle || initialQuery || query,
+        url: favoriteSourceRecord.sourceUrl || '',
+        coverUrl: favoriteSourceRecord.coverUrl ?? null,
+        sourceId: favoriteSourceRecord.sourceId,
+        sourceName: favoriteSourceRecord.sourceName || favSrcMeta?.name || favoriteSourceRecord.sourceId,
+        lang: favSrcMeta?.lang || 'es',
+        baseUrl: favoriteSourceRecord.baseUrl || favSrcMeta?.baseUrl || '',
+      };
+      void loadChapters(favoriteSourceRecord.sourceId, favManga);
+      return;
+    }
     if (savedWorkspace && savedWorkspace.chapters.length > 0) {
       initialChapterBootedRef.current = true;
       return;
@@ -651,7 +753,15 @@ export function SourcesWorkspace({
       initialChapterBootedRef.current = true;
       loadChapters(directSourceManga.sourceId, directSourceManga);
     }
-  }, [savedWorkspace, directSourceManga, loadChapters]);
+  }, [
+    availableSources,
+    directSourceManga,
+    favoriteSourceRecord,
+    initialQuery,
+    loadChapters,
+    query,
+    savedWorkspace,
+  ]);
 
   const runSearch = useCallback(
     (
@@ -1318,6 +1428,34 @@ export function SourcesWorkspace({
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* FAVORITE SOURCE BANNER */}
+      {favoriteSourceRecord && !showSearchResults && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#8B5CF6]/50 bg-[#8B5CF6]/15 px-3 py-2.5">
+          <div className="min-w-0">
+            <p className="text-[10px] font-bold tracking-wider text-[#C4B5FD] uppercase">
+              Fuente favorita
+            </p>
+            <p className="truncate text-sm font-semibold text-white">
+              {favoriteSourceRecord.sourceName || selectedSourceMeta?.name || favoriteSourceRecord.sourceId}
+              {chapters.length > 0 ? ` · ${chapters.length} capítulos` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              removeFavoriteSourceRecord(mangaKey);
+              const updated = setFavoriteSource(mangaKey, null, settings);
+              onUpdateSettings?.(updated);
+              setShowSearchResults(true);
+              notifyMessage('Fuente favorita eliminada');
+            }}
+            className="shrink-0 rounded-lg bg-[#EF4444]/15 px-3 py-1.5 text-xs font-semibold text-[#FCA5A5] transition hover:bg-[#EF4444]/25"
+          >
+            Quitar favorita
+          </button>
         </div>
       )}
 

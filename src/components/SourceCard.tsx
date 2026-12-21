@@ -46,7 +46,7 @@ export function SourceCard({
   isSolvingCf: boolean;
   cfProgress: { elapsed: number; total: number } | null;
   canUseNativeCfSolver: boolean;
-  onToggleFavorite: (sourceId: string) => void;
+  onToggleFavorite: (sourceId: string, result?: SourceMangaResult) => void;
   onTogglePin?: (sourceId: string) => void;
   onSelectManga: (manga: SourceMangaResult) => void;
   onRetry: (source: CatalogSourceItem) => void;
@@ -221,7 +221,7 @@ export function SourceCard({
 
           <button
             type="button"
-            onClick={() => onToggleFavorite(source.id)}
+            onClick={() => onToggleFavorite(source.id, results[0])}
             title={
               isFavorite
                 ? 'Quitar fuente favorita de este manga'

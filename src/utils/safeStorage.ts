@@ -33,6 +33,7 @@ const PROTECTED_USER_KEYS = new Set<string>([
   'bakalist-reader-settings-v1',
   'bakalist_offline_chapters_index_v1',
   'bakalist-offline-chapters-index-v1',
+  'bakalist-favorite-sources',
 ]);
 
 export function cleanupDisposableCaches(exceptKey?: string): void {

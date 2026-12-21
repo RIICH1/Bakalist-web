@@ -2461,6 +2461,24 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
     }
   });
 
+  app.post('/api/lists/series', async (req, res) => {
+    const auth = req.headers.authorization;
+    if (!auth) {
+      res.status(401).json({ error: 'Sin token de sesión' });
+      return;
+    }
+    try {
+      const muRes = await fetchMuDirect('/lists/series', {
+        method: 'POST',
+        headers: { Authorization: auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify(req.body),
+      });
+      res.status(muRes.status).json({ ok: muRes.ok });
+    } catch {
+      res.status(502).json({ ok: false, error: 'No se pudo conectar con MangaUpdates' });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
