@@ -1348,7 +1348,6 @@ export function App() {
           chapters={readerState.chapters}
           listId={myList.find((m) => m.seriesId === readerState.seriesId)?.listId}
           customHeaders={settings.sourceHeaders?.[readerState.sourceId]}
-          preferNativeReader={settings.preferNativeReader}
           onSelectChapter={(next: ReaderChapterItem) =>
             setReaderState((prev) =>
               prev

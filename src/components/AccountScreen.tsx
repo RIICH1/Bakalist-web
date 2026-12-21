@@ -955,30 +955,6 @@ export function AccountScreen({
                 ))}
               </div>
             </div>
-
-            <div>
-              <p className="mb-1.5 text-xs text-[#8A93A6]">Lector de capítulos</p>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => onUpdateSettings({ ...settings, preferNativeReader: false })}
-                  className={`rounded-lg py-2 text-xs font-semibold ${
-                    !settings.preferNativeReader ? 'bg-[#2D5BFF] text-white' : 'bg-[#0B0F1A] text-[#8A93A6]'
-                  }`}
-                >
-                  Web (React)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onUpdateSettings({ ...settings, preferNativeReader: true })}
-                  className={`rounded-lg py-2 text-xs font-semibold ${
-                    settings.preferNativeReader ? 'bg-[#2D5BFF] text-white' : 'bg-[#0B0F1A] text-[#8A93A6]'
-                  }`}
-                >
-                  Nativo (Android)
-                </button>
-              </div>
-            </div>
           </div>
         </div>
 

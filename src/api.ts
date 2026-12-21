@@ -72,7 +72,6 @@ export const DEFAULT_SETTINGS: AccountSettings = {
   wifiOnly: true,
   offlineMaxMb: 500,
   extensionLang: 'Todos',
-  preferNativeReader: false,
   favoriteSources: {},
   sourceHeaders: {},
 };
