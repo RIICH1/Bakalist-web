@@ -45,10 +45,11 @@ query ($userId: Int!) {
 `;
 
 export const SAVE_PROGRESS_MUTATION = `
-mutation ($mediaId: Int!, $progress: Int!) {
-  SaveMediaListEntry(mediaId: $mediaId, progress: $progress) {
+mutation ($mediaId: Int!, $progress: Int!, $status: MediaListStatus) {
+  SaveMediaListEntry(mediaId: $mediaId, progress: $progress, status: $status) {
     id
     progress
+    status
   }
 }
 `;

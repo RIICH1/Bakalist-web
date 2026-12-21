@@ -1,10 +1,12 @@
 import { requestJson } from '../nativeHttp';
 import {
+  anilistAddToList,
   getUserAnimeList,
   updateAnimeProgress,
   type AniListMediaEntry,
   type AniListMediaListGroup,
   type AniListViewerStats,
+  type AniListWriteStatus,
   type UserAnimeList,
 } from './anilist-personal';
 import { ANILIST_GRAPHQL_URL, VIEWER_QUERY } from './anilist-queries';
@@ -13,6 +15,7 @@ export type {
   AniListMediaEntry,
   AniListMediaListGroup,
   AniListViewerStats,
+  AniListWriteStatus,
   UserAnimeList,
 };
 
@@ -84,12 +87,13 @@ export async function getViewerProfile(token: string): Promise<AniListViewerProf
   };
 }
 
-export { getUserAnimeList };
+export { anilistAddToList, getUserAnimeList };
 
 export async function updateMediaProgress(
   token: string,
   mediaId: number,
   episode: number,
-): Promise<{ id: number; progress: number }> {
-  return updateAnimeProgress(token, mediaId, episode);
+  status?: AniListWriteStatus,
+): Promise<{ id: number; progress: number; status?: string | null }> {
+  return updateAnimeProgress(token, mediaId, episode, status);
 }

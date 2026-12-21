@@ -204,23 +204,54 @@ export async function getMergedAdded(
 }
 
 /**
- * Increments progress on every connected tracker owning this entry without throwing if one fails.
+ * Computes the strict next episode progress: always current + 1, clamped to total when known.
+ * Never jumps straight to totalEpisodes.
+ */
+export function computeNextEpisode(current: number, total: number | null): {
+  next: number;
+  reachedEnd: boolean;
+} {
+  const safeCurrent = Math.max(0, Math.floor(current || 0));
+  const safeTotal = typeof total === 'number' && Number.isFinite(total) && total > 0 ? Math.floor(total) : 0;
+  const next = safeTotal > 0 ? Math.min(safeCurrent + 1, safeTotal) : safeCurrent + 1;
+  return {
+    next,
+    reachedEnd: safeTotal > 0 && next >= safeTotal,
+  };
+}
+
+/**
+ * Increments progress by exactly 1 on every connected tracker owning this entry without throwing if one fails.
+ * Marks COMPLETED only when next reaches total episodes (> 0).
  */
 export async function incrementMergedProgress(
   item: MergedAddedItem,
-  newProgress: number,
+  requestedNext: number | undefined,
   anilistToken: string | null,
   malConnected: boolean,
-): Promise<{ anilistOk: boolean; malOk: boolean; errors: string[] }> {
+): Promise<{
+  anilistOk: boolean;
+  malOk: boolean;
+  nextProgress: number;
+  nextStatus: MergedAddedItem['status'];
+  errors: string[];
+}> {
   const errors: string[] = [];
   let anilistOk = false;
   let malOk = false;
+
+  const { next, reachedEnd } = computeNextEpisode(item.progress, item.episodes);
+  const safeNext =
+    typeof requestedNext === 'number' && requestedNext === next ? requestedNext : next;
+  const alStatus = reachedEnd ? 'COMPLETED' : 'CURRENT';
+  const malStatus = reachedEnd ? 'completed' : 'watching';
+  const nextStatus: MergedAddedItem['status'] = reachedEnd ? 'COMPLETED' : 'CURRENT';
 
   const tasks: Promise<void>[] = [];
 
   if (anilistToken?.trim() && item.aniListId && item.sources.includes('anilist')) {
     tasks.push(
-      updateMediaProgress(anilistToken.trim(), item.aniListId, newProgress)
+      updateMediaProgress(anilistToken.trim(), item.aniListId, safeNext, alStatus)
         .then(() => {
           anilistOk = true;
         })
@@ -232,7 +263,7 @@ export async function incrementMergedProgress(
 
   if (malConnected && item.malId && item.sources.includes('mal')) {
     tasks.push(
-      updateMalProgress(item.malId, newProgress)
+      updateMalProgress(item.malId, safeNext, malStatus)
         .then(() => {
           malOk = true;
         })
@@ -243,5 +274,5 @@ export async function incrementMergedProgress(
   }
 
   await Promise.all(tasks);
-  return { anilistOk, malOk, errors };
+  return { anilistOk, malOk, nextProgress: safeNext, nextStatus, errors };
 }

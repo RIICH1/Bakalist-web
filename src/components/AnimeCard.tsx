@@ -229,11 +229,17 @@ export function UnifiedAnimeCard({
                 e.stopPropagation();
                 onIncrement();
               }}
-              aria-label="Sumar 1 episodio"
-              className="inline-flex h-9 items-center gap-1 rounded-xl bg-[#8B5CF6] px-3 text-xs font-bold text-white transition hover:bg-[#7C3AED] disabled:opacity-40"
+              aria-label={incrementDisabled ? 'Serie completada' : 'Sumar 1 episodio'}
+              className={`inline-flex h-9 items-center gap-1 rounded-xl px-3 text-xs font-bold transition ${
+                incrementDisabled
+                  ? 'bg-[#1A2233] text-[#8A93A6] opacity-75'
+                  : 'bg-[#8B5CF6] text-white hover:bg-[#7C3AED] disabled:opacity-40'
+              }`}
             >
               {incrementing ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : incrementDisabled ? (
+                '✓ Final'
               ) : (
                 <>
                   <Plus className="h-3.5 w-3.5" />1

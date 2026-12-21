@@ -36,31 +36,7 @@ import type {
 } from '../types';
 import { MangaCover, OriginFlag } from './Common';
 import { SourcesWorkspace } from './SourcesWorkspace';
-
-function ActivityStatCell({
-  label,
-  current,
-  previous,
-}: {
-  label: string;
-  current: number | null;
-  previous: number | null;
-}) {
-  const delta = current != null && previous != null ? previous - current : null;
-  return (
-    <div className="rounded-lg bg-[#0B0F1A] px-2.5 py-2">
-      <p className="text-[10px] font-medium text-[#8A93A6]">{label}</p>
-      <div className="mt-0.5 flex items-baseline gap-1.5">
-        <span className="text-xs font-bold text-white">{current != null ? `#${current}` : '—'}</span>
-        {delta != null && delta !== 0 && (
-          <span className={`text-[10px] font-semibold ${delta > 0 ? 'text-[#34D399]' : 'text-[#F87171]'}`}>
-            {delta > 0 ? `+${delta}` : delta}
-          </span>
-        )}
-      </div>
-    </div>
-  );
-}
+import { StatCard } from './modal/shared';
 
 export function SeriesDetailModal({
   seriesId,
@@ -637,27 +613,27 @@ export function SeriesDetailModal({
                     <div>
                       <p className="mb-1.5 text-[11px] font-semibold text-[#8A93A6]">Activity Stats (Ranking)</p>
                       <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-                        <ActivityStatCell
+                        <StatCard
                           label="Weekly Pos"
                           current={detail.activityStats.week}
                           previous={detail.activityStats.weekOld}
                         />
-                        <ActivityStatCell
+                        <StatCard
                           label="Monthly Pos"
                           current={detail.activityStats.month}
                           previous={detail.activityStats.monthOld}
                         />
-                        <ActivityStatCell
+                        <StatCard
                           label="3 Month Pos"
                           current={detail.activityStats.threeMonths}
                           previous={detail.activityStats.threeMonthsOld}
                         />
-                        <ActivityStatCell
+                        <StatCard
                           label="6 Month Pos"
                           current={detail.activityStats.sixMonths}
                           previous={detail.activityStats.sixMonthsOld}
                         />
-                        <ActivityStatCell
+                        <StatCard
                           label="Year Pos"
                           current={detail.activityStats.year}
                           previous={detail.activityStats.yearOld}

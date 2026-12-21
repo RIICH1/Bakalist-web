@@ -18,6 +18,7 @@ import { animeStore, type TrackedAnime } from '../services/anime-store';
 import { clearCache, getCached, setCache } from '../services/data-cache';
 import { getMalAuthStatus, subscribeMalAuthChange } from '../services/mal-auth';
 import {
+  computeNextEpisode,
   getMergedAdded,
   incrementMergedProgress,
   type MergedAddedItem,
@@ -341,10 +342,7 @@ export function AnimeAdded({
   }, [loadCards]);
 
   async function handleIncrementMerged(item: MergedAddedItem) {
-    const nextEp =
-      item.episodes !== null && item.progress >= item.episodes
-        ? item.progress
-        : item.progress + 1;
+    const { next: nextEp } = computeNextEpisode(item.progress, item.episodes);
     if (nextEp === item.progress) return;
 
     setSyncingKey(item.key);
@@ -356,7 +354,11 @@ export function AnimeAdded({
           if (!prev) return prev;
           const updated = {
             ...prev,
-            items: prev.items.map((x) => (x.key === item.key ? { ...x, progress: nextEp } : x)),
+            items: prev.items.map((x) =>
+              x.key === item.key
+                ? { ...x, progress: res.nextProgress, status: res.nextStatus }
+                : x,
+            ),
           };
           setCache(mergedCacheKey, updated);
           setCache(

@@ -6,6 +6,29 @@ export const MAL_REDIRECT_URI_NATIVE = 'bakalist://callback';
 export const MAL_TOKEN_STORAGE_KEY = 'bakalist-mal-token';
 const MAL_VERIFIER_STORAGE_KEY = 'bakalist-mal-verifier';
 const MAL_STATE_STORAGE_KEY = 'bakalist-mal-state';
+const MAL_READONLY_STORAGE_KEY = 'bakalist-mal-readonly';
+
+export function isMalReadOnlyFlagged(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    return localStorage.getItem(MAL_READONLY_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setMalReadOnlyFlag(readOnly: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (readOnly) {
+      localStorage.setItem(MAL_READONLY_STORAGE_KEY, '1');
+    } else {
+      localStorage.removeItem(MAL_READONLY_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export interface StoredMalToken {
   access_token: string;
@@ -167,6 +190,7 @@ export async function exchangeMalCode(
   };
 
   localStorage.setItem(MAL_TOKEN_STORAGE_KEY, JSON.stringify(stored));
+  setMalReadOnlyFlag(false);
   return stored;
 }
 
@@ -390,6 +414,7 @@ export async function logoutMal(): Promise<boolean> {
     localStorage.removeItem(MAL_TOKEN_STORAGE_KEY);
     localStorage.removeItem(MAL_VERIFIER_STORAGE_KEY);
     localStorage.removeItem(MAL_STATE_STORAGE_KEY);
+    setMalReadOnlyFlag(false);
   } catch {
     // Ignore storage errors
   }

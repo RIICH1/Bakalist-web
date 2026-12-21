@@ -23,6 +23,7 @@ import { getViewerProfile } from '../services/anilist-token';
 import { ANN_LOGIN_HONEST_NOTE, getAnnMyAnimeUrl } from '../services/ann-auth';
 import {
   getMalAuthStatus,
+  isMalReadOnlyFlagged,
   logoutMal,
   MAL_REDIRECT_URI_NATIVE,
   startMalOAuthPopup,
@@ -56,6 +57,7 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
   });
   const [connectingMal, setConnectingMal] = useState(false);
   const [malNotice, setMalNotice] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [malReadOnly, setMalReadOnly] = useState<boolean>(() => isMalReadOnlyFlagged());
   const [indexState, setIndexState] = useState<SeasonIndexState>(() =>
     seasonIndexStore.getState(),
   );
@@ -68,6 +70,7 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
     });
     const unsubMal = subscribeMalAuthChange((evt) => {
       void getMalAuthStatus().then(setMalAuth);
+      setMalReadOnly(isMalReadOnlyFlagged());
       setConnectingMal(false);
       if (evt.ok && evt.username !== undefined) {
         setMalNotice({
@@ -364,6 +367,12 @@ export function SettingsTab({ onBack }: { onBack?: () => void }) {
               </button>
             )}
           </div>
+
+          {malReadOnly && malAuth.connected && (
+            <p className="mt-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] font-medium text-amber-200">
+              ⚠️ Tu token MAL es de solo lectura, reconectá para permitir escritura (y verificá que tu app en MyAnimeList tenga permiso de actualizar listas).
+            </p>
+          )}
 
           {malNotice && (
             <p

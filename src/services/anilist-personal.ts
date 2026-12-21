@@ -101,6 +101,7 @@ interface SaveEntryResponse {
     SaveMediaListEntry?: {
       id: number;
       progress: number;
+      status?: string | null;
     } | null;
   };
   errors?: GraphQlErrorItem[];
@@ -209,15 +210,32 @@ export async function getUserAnimeList(token: string): Promise<UserAnimeList> {
   };
 }
 
+export type AniListWriteStatus =
+  | 'CURRENT'
+  | 'PLANNING'
+  | 'COMPLETED'
+  | 'PAUSED'
+  | 'DROPPED'
+  | 'REPEATING';
+
 export async function updateAnimeProgress(
   token: string,
   mediaId: number,
   episode: number,
-): Promise<{ id: number; progress: number }> {
+  status?: AniListWriteStatus,
+): Promise<{ id: number; progress: number; status?: string | null }> {
   const cleanToken = token.trim();
   if (!cleanToken) throw new Error('Falta el token de AniList.');
   if (!Number.isFinite(mediaId) || mediaId <= 0) {
     throw new Error('mediaId de AniList inválido.');
+  }
+
+  const variables: { mediaId: number; progress: number; status?: AniListWriteStatus } = {
+    mediaId,
+    progress: Math.max(0, Math.floor(episode)),
+  };
+  if (status) {
+    variables.status = status;
   }
 
   const res = await requestJson<SaveEntryResponse>(ANILIST_GRAPHQL_URL, {
@@ -229,7 +247,7 @@ export async function updateAnimeProgress(
     },
     body: {
       query: SAVE_PROGRESS_MUTATION,
-      variables: { mediaId, progress: Math.max(0, Math.floor(episode)) },
+      variables,
     },
     timeoutMs: 12000,
   });
@@ -243,6 +261,24 @@ export async function updateAnimeProgress(
   if (!saved) {
     throw new Error('AniList no confirmó el guardado de progreso.');
   }
-  console.log('[AniList] Updated progress:', { mediaId, progress: saved.progress });
+  console.log('[AniList] Updated progress:', {
+    mediaId,
+    progress: saved.progress,
+    status: saved.status,
+  });
   return saved;
+}
+
+export async function anilistAddToList(
+  token: string,
+  mediaId: number,
+  opts: { status: AniListWriteStatus; progress?: number },
+): Promise<boolean> {
+  try {
+    await updateAnimeProgress(token, mediaId, opts.progress ?? 0, opts.status);
+    return true;
+  } catch (err) {
+    console.error('[AniList] addToList failed:', mediaId, err);
+    return false;
+  }
 }

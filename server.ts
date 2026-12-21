@@ -398,7 +398,7 @@ async function startServer() {
     }
   });
 
-  app.patch('/api/mal/progress', async (req, res) => {
+  const handleMalProgressUpdate = async (req: express.Request, res: express.Response) => {
     if (!isAllowedRequestOrigin(req.headers.origin)) {
       res.status(403).json({ error: 'Invalid origin' });
       return;
@@ -409,19 +409,37 @@ async function startServer() {
       res.status(401).json({ error: 'MAL no conectado' });
       return;
     }
-    const body = (req.body ?? {}) as { malId?: number; progress?: number };
+    const body = (req.body ?? {}) as { malId?: number; progress?: number; status?: string };
     const malId = Number(body.malId);
-    const progress = Number(body.progress);
-    if (!Number.isInteger(malId) || malId <= 0 || !Number.isInteger(progress) || progress < 0) {
-      res.status(400).json({ error: 'Invalid malId or progress' });
+    const hasProgress = body.progress !== undefined && body.progress !== null;
+    const progress = hasProgress ? Number(body.progress) : undefined;
+    if (!Number.isInteger(malId) || malId <= 0) {
+      res.status(400).json({ error: 'Invalid malId' });
       return;
     }
+    if (progress !== undefined && (!Number.isInteger(progress) || progress < 0)) {
+      res.status(400).json({ error: 'Invalid progress' });
+      return;
+    }
+    const allowedStatuses = new Set([
+      'watching',
+      'completed',
+      'on_hold',
+      'dropped',
+      'plan_to_watch',
+    ]);
+    const safeStatus =
+      typeof body.status === 'string' && allowedStatuses.has(body.status)
+        ? body.status
+        : undefined;
     try {
-      const form = new URLSearchParams({ num_watched_episodes: String(progress) });
+      const form = new URLSearchParams();
+      if (safeStatus) form.set('status', safeStatus);
+      if (progress !== undefined) form.set('num_watched_episodes', String(progress));
       const upstream = await fetch(
         `https://api.myanimelist.net/v2/anime/${encodeURIComponent(String(malId))}/my_list_status`,
         {
-          method: 'PATCH',
+          method: 'PUT',
           headers: {
             Authorization: `Bearer ${session.accessToken}`,
             'Content-Type': 'application/x-www-form-urlencoded',
@@ -431,6 +449,7 @@ async function startServer() {
       );
       if (!upstream.ok) {
         const text = await upstream.text().catch(() => '');
+        console.error('[MAL] write status', upstream.status, malId, text.slice(0, 200));
         res.status(upstream.status).json({ error: text.slice(0, 200) || `MAL HTTP ${upstream.status}` });
         return;
       }
@@ -439,6 +458,93 @@ async function startServer() {
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Error al actualizar MAL',
+      });
+    }
+  };
+
+  app.patch('/api/mal/progress', handleMalProgressUpdate);
+  app.put('/api/mal/progress', handleMalProgressUpdate);
+
+  app.get('/api/mal/search', async (req, res) => {
+    const sessionId = req.cookies?.[MAL_SESSION_COOKIE_NAME] as string | undefined;
+    const session = getMalSession(sessionId);
+    if (!session) {
+      res.status(401).json({ error: 'MAL no conectado' });
+      return;
+    }
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (!q) {
+      res.status(400).json({ error: 'Missing query' });
+      return;
+    }
+    try {
+      const upstream = await fetch(
+        `https://api.myanimelist.net/v2/anime?q=${encodeURIComponent(q)}&limit=1&fields=id,title`,
+        {
+          headers: { Authorization: `Bearer ${session.accessToken}` },
+        },
+      );
+      if (!upstream.ok) {
+        const text = await upstream.text().catch(() => '');
+        console.error('[MAL] search status', upstream.status, q, text.slice(0, 200));
+        res.status(upstream.status).json({ error: text.slice(0, 200) || `MAL HTTP ${upstream.status}` });
+        return;
+      }
+      const data = await upstream.json();
+      res.json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Error al buscar en MAL',
+      });
+    }
+  });
+
+  app.get('/api/mal/anime/:malId', async (req, res) => {
+    const malId = Number(req.params.malId);
+    if (!Number.isInteger(malId) || malId <= 0) {
+      res.status(400).json({ error: 'malId inválido' });
+      return;
+    }
+    const sessionId = req.cookies?.[MAL_SESSION_COOKIE_NAME] as string | undefined;
+    const session = getMalSession(sessionId);
+    if (!session) {
+      res.status(401).json({ error: 'MAL no conectado' });
+      return;
+    }
+    try {
+      const fields = [
+        'id',
+        'rank',
+        'popularity',
+        'mean',
+        'num_scoring_users',
+        'num_list_users',
+        'average_episode_duration',
+        'rating',
+        'source',
+        'updated_at',
+        'broadcast',
+        'studios',
+        'statistics',
+      ].join(',');
+      const upstream = await fetch(
+        `https://api.myanimelist.net/v2/anime/${encodeURIComponent(String(malId))}?fields=${fields}`,
+        {
+          headers: { Authorization: `Bearer ${session.accessToken}` },
+          signal: AbortSignal.timeout(10000),
+        },
+      );
+      if (!upstream.ok) {
+        const text = await upstream.text().catch(() => '');
+        console.error('[MAL] anime details status', upstream.status, malId, text.slice(0, 200));
+        res.status(upstream.status).json({ error: text.slice(0, 200) || `MAL HTTP ${upstream.status}` });
+        return;
+      }
+      const data = await upstream.json();
+      res.json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Error al consultar detalles en MAL',
       });
     }
   });

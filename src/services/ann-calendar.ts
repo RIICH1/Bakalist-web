@@ -31,10 +31,12 @@ export interface SeasonAnime {
 export interface CalendarEntry {
   key: string;
   animeId: string;
+  idMal?: number | null;
   title: string;
   type: string;
   kind: 'premiere' | 'episode' | 'finale';
   label: string;
+  episodeNumber?: number;
   episodeTitle?: string;
   airDateKey: string;
   airTime?: string;
@@ -186,6 +188,7 @@ query ($page: Int!, $perPage: Int!, $start: Int!, $end: Int!) {
       episode
       media {
         id
+        idMal
         title { romaji english native }
         type
         format
@@ -209,6 +212,7 @@ query ($page: Int!, $perPage: Int!, $startInt: FuzzyDateInt!, $endInt: FuzzyDate
     }
     media(type: ANIME, format_in: [TV, TV_SHORT, ONA, OVA, MOVIE, SPECIAL, MUSIC], startDate_greater: $startInt, startDate_lesser: $endInt, sort: POPULARITY_DESC) {
       id
+      idMal
       title { romaji english native }
       format
       episodes
@@ -374,10 +378,12 @@ async function fetchAniListWeek(weekStart: Date): Promise<{ entries: CalendarEnt
       entries.push({
         key: `anilist-${dedupeKey}`,
         animeId: String(media.id),
+        idMal: media.idMal ?? null,
         title,
         type,
         kind,
         label,
+        episodeNumber: s.episode,
         airDateKey,
         airTime: dt.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }),
         imageUrl: media.coverImage?.large || media.coverImage?.medium || null,
@@ -445,10 +451,12 @@ async function fetchAniListWeek(weekStart: Date): Promise<{ entries: CalendarEnt
         entries.push({
           key: `anilist-prem-${media.id}-${airDateKey}`,
           animeId: String(media.id),
+          idMal: media.idMal ?? null,
           title,
           type,
           kind: 'premiere',
           label: 'Estreno',
+          episodeNumber: 0,
           airDateKey,
           imageUrl: media.coverImage?.large || media.coverImage?.medium || null,
           country: media.countryOfOrigin || 'JP',
@@ -513,10 +521,12 @@ async function fetchAniListWeek(weekStart: Date): Promise<{ entries: CalendarEnt
         entries.push({
           key: `anilist-fin-${media.id}-${airDateKey}`,
           animeId: String(media.id),
+          idMal: media.idMal ?? null,
           title,
           type,
           kind: 'finale',
           label: 'Final',
+          episodeNumber: media.episodes ?? undefined,
           airDateKey,
           imageUrl: media.coverImage?.large || media.coverImage?.medium || null,
           country: media.countryOfOrigin || 'JP',
@@ -670,6 +680,7 @@ function getReleasesForDate(season: SeasonAnime[], targetDate: Date): CalendarEn
             type: a.type,
             kind: isFinale ? 'finale' : 'episode',
             label: isFinale ? 'Final' : `Episodio ${epNum}`,
+            episodeNumber: epNum,
             airDateKey: target,
             imageUrl: a.imageUrl,
             country: a.country,
