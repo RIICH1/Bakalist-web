@@ -224,3 +224,46 @@ export async function findMalEpisodeByNumber(
 
   return null;
 }
+
+/**
+ * Fetches the episode list (number, title, airdate) for a MAL series via Jikan v4,
+ * reusing the 30-day cache populated by Calendar lookups.
+ */
+export async function fetchMalEpisodeList(
+  idMal: number | null | undefined,
+): Promise<MalEpisode[]> {
+  if (!idMal || idMal <= 0) return [];
+  const cacheKey = String(idMal);
+  const cache = readCache();
+  const hit = cache[cacheKey];
+  if (hit && Date.now() - hit.ts < JIKAN_CACHE_TTL_MS && hit.eps.length > 0) {
+    return hit.eps;
+  }
+
+  try {
+    const url = `https://api.jikan.moe/v4/anime/${encodeURIComponent(cacheKey)}/episodes?page=1`;
+    const res = await requestJson<JikanEpisodesResponse>(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      timeoutMs: 8000,
+    });
+    const parsed = parseJikanPage(res);
+    if (parsed.length > 0) {
+      parsed.sort((a, b) => a.number - b.number);
+      const complete = !res?.pagination?.has_next_page;
+      cache[cacheKey] = { ts: Date.now(), eps: parsed, complete };
+      writeCache(cache);
+      setCachedEpisodes(
+        buildAnimeEpisodeCacheKey(0, idMal),
+        parsed.map((e) => ({ n: e.number, t: e.title, d: e.airdate })),
+        'jikan',
+        complete,
+      );
+      return parsed;
+    }
+  } catch {
+    // Graceful fallback if Jikan is rate-limited or unreachable
+  }
+
+  return hit?.eps ?? [];
+}

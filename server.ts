@@ -565,6 +565,7 @@ async function startServer() {
   let fribbLoading: Promise<void> | null = null;
   let anidbByAnilist = new Map<number, number>();
   let anidbByMal = new Map<number, number>();
+  let malByAnilist = new Map<number, number>();
 
   const ensureFribbAniDbMap = async (): Promise<void> => {
     if (anidbByAnilist.size > 0 && Date.now() - fribbLoadedAt < FRIBB_TTL_MS) {
@@ -588,17 +589,22 @@ async function startServer() {
         }>;
         const nextAnilist = new Map<number, number>();
         const nextMal = new Map<number, number>();
+        const nextMalByAnilist = new Map<number, number>();
         for (const row of rows) {
           const aid = Number(row?.anidb_id);
-          if (!Number.isInteger(aid) || aid <= 0) continue;
           const alId = Number(row?.anilist_id);
-          if (Number.isInteger(alId) && alId > 0) nextAnilist.set(alId, aid);
           const mId = Number(row?.mal_id);
+          if (Number.isInteger(alId) && alId > 0 && Number.isInteger(mId) && mId > 0) {
+            nextMalByAnilist.set(alId, mId);
+          }
+          if (!Number.isInteger(aid) || aid <= 0) continue;
+          if (Number.isInteger(alId) && alId > 0) nextAnilist.set(alId, aid);
           if (Number.isInteger(mId) && mId > 0) nextMal.set(mId, aid);
         }
         if (nextAnilist.size > 0) {
           anidbByAnilist = nextAnilist;
           anidbByMal = nextMal;
+          malByAnilist = nextMalByAnilist;
           fribbLoadedAt = Date.now();
           console.log(`[AniDB] Loaded Fribb mapping (${nextAnilist.size} AniList IDs)`);
         }
@@ -629,6 +635,28 @@ async function startServer() {
       release();
     }
   };
+
+  // Resolves AniDB/MAL IDs from AniList or MAL IDs using Fribb's anime-lists mapping
+  app.get('/api/anidb/resolve', async (req, res) => {
+    const rawAnilistId = typeof req.query.anilistId === 'string' ? req.query.anilistId.trim() : '';
+    const rawMalId = typeof req.query.malId === 'string' ? req.query.malId.trim() : '';
+    if (!/^\d+$/.test(rawAnilistId) && !/^\d+$/.test(rawMalId)) {
+      res.status(400).json({ error: 'Invalid anilistId/malId' });
+      return;
+    }
+    await ensureFribbAniDbMap();
+    const anilistId = /^\d+$/.test(rawAnilistId) ? Number(rawAnilistId) : null;
+    let malId = /^\d+$/.test(rawMalId) ? Number(rawMalId) : null;
+    let anidbId: number | null = null;
+    if (anilistId) {
+      anidbId = anidbByAnilist.get(anilistId) ?? null;
+      if (!malId) malId = malByAnilist.get(anilistId) ?? null;
+    }
+    if (!anidbId && malId) {
+      anidbId = anidbByMal.get(malId) ?? null;
+    }
+    res.json({ anilistId, malId, anidbId });
+  });
 
   app.get('/api/anidb/episodes', async (req, res) => {
     const rawAid = typeof req.query.id === 'string' ? req.query.id.trim() : '';

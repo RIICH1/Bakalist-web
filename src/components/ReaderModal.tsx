@@ -11,6 +11,7 @@ import {
   solveCloudflareOnDevice,
 } from '../cloudflareSolver';
 import { fetchNativeImageObjectUrl, isNativeRuntime } from '../nativeHttp';
+import { resolveAniListMediaByTitle } from '../services/anime-relations';
 import {
   extractBakaUpdatesId,
   findBakaUpdatesId,
@@ -23,6 +24,7 @@ import {
   getActiveBakaUpdatesToken,
   queueMuRetry,
 } from '../services/mu-sync-queue';
+import { findAndAddSequel } from '../services/tracker-sync';
 import {
   clearReadPosition,
   flushReadPosition,
@@ -152,6 +154,8 @@ export function ReaderModal({
   const loadingNextPagedRef = useRef(false);
   const failedAppendKeyRef = useRef<string | null>(null);
   const endToastShownRef = useRef<string | null>(null);
+  const sequelCheckedRef = useRef<Set<string>>(new Set());
+  const completionToastShownRef = useRef<Set<string>>(new Set());
   const blobUrlsRef = useRef<string[]>([]);
 
   const onSelectChapterRef = useRef(onSelectChapter);
@@ -593,8 +597,40 @@ export function ReaderModal({
         console.error('[MU] auto-sync falló', e);
         queueMuRetry(buId, block.chapterNumber, listId);
       }
+
+      // 5. Smart finale: if this is the last chapter, check AniList for a direct MANGA sequel
+      const isLastChapter =
+        sortedChapters.length > 0 && !findNextChapterAfter(block);
+      if (isLastChapter && !sequelCheckedRef.current.has(block.chapterKey)) {
+        sequelCheckedRef.current.add(block.chapterKey);
+        try {
+          const aniListMangaId = await resolveAniListMediaByTitle(title, 'MANGA');
+          const sequelResult = aniListMangaId
+            ? await findAndAddSequel(aniListMangaId, 'MANGA', 'plan_to_watch')
+            : null;
+          let msg = `✓ ${title} completado`;
+          if (sequelResult?.added) {
+            msg += ` · ${sequelResult.sequelTitle} agregado a tu lista`;
+          } else if (sequelResult?.alreadyInList) {
+            msg += ` · ${sequelResult.sequelTitle} ya está en tu lista`;
+          }
+          completionToastShownRef.current.add(block.chapterKey);
+          onNotifyRef.current?.(msg);
+        } catch (e) {
+          console.error('[Final] Error buscando secuela manga:', e);
+        }
+      }
     },
-    [listId, mangaKey, resolvedSeriesBuId, seriesId, seriesSettingsKey, title],
+    [
+      findNextChapterAfter,
+      listId,
+      mangaKey,
+      resolvedSeriesBuId,
+      seriesId,
+      seriesSettingsKey,
+      sortedChapters.length,
+      title,
+    ],
   );
 
   // Continuous Mihon-style append triggered by WebtoonReader sentinel (rootMargin 600px) — zero buttons, zero setTimeout
@@ -607,7 +643,10 @@ export function ReaderModal({
     const next = findNextChapterAfter(last);
     if (!next) {
       await finalizeChapter(last);
-      if (endToastShownRef.current !== last.chapterKey) {
+      if (
+        endToastShownRef.current !== last.chapterKey &&
+        !completionToastShownRef.current.has(last.chapterKey)
+      ) {
         endToastShownRef.current = last.chapterKey;
         onNotifyRef.current?.('Fin de la serie ✓');
       }
@@ -860,7 +899,10 @@ export function ReaderModal({
     if (!nextForActive) {
       if (activeBlock) {
         await finalizeChapter(activeBlock);
-        if (endToastShownRef.current !== activeBlock.chapterKey) {
+        if (
+          endToastShownRef.current !== activeBlock.chapterKey &&
+          !completionToastShownRef.current.has(activeBlock.chapterKey)
+        ) {
           endToastShownRef.current = activeBlock.chapterKey;
           onNotifyRef.current?.('Fin de la serie ✓');
         }

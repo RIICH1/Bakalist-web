@@ -64,6 +64,7 @@ import type {
 } from './types';
 import { flushMuQueue } from './services/mu-sync-queue';
 import { migrateAddedAt, setAddedAt } from './services/mylist-storage';
+import { migrateLocalTrackerToOnline } from './services/tracker-migrate';
 import { cleanupDisposableCaches } from './utils/safeStorage';
 import { AccountScreen } from './components/AccountScreen';
 import { AgendaScreen } from './components/AgendaScreen';
@@ -345,6 +346,7 @@ export function App() {
     cleanupDisposableCaches();
     autoCleanupResidualApksOnStartup();
     void flushMuQueue();
+    void migrateLocalTrackerToOnline();
     const handleOnline = () => {
       void flushMuQueue();
     };

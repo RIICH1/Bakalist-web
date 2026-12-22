@@ -19,10 +19,13 @@ import { clearCache, getCached, setCache } from '../services/data-cache';
 import { getMalAuthStatus, subscribeMalAuthChange } from '../services/mal-auth';
 import {
   computeNextEpisode,
+  getEpisodesForSeries,
   getMergedAdded,
+  getSavedSequelInfo,
   incrementMergedProgress,
   type MergedAddedItem,
   type MergedAddedResult,
+  type SavedSequelInfo,
 } from '../services/tracker-sync';
 import {
   findTmdbShow,
@@ -80,6 +83,8 @@ interface AddedMergedRowProps {
   originBadge: 'anilist' | 'mal' | 'both';
   incrementing: boolean;
   incrementDisabled: boolean;
+  sequelInfo?: SavedSequelInfo | null;
+  onOpenSequel?: (sequel: SavedSequelInfo) => void;
   onIncrement: () => void;
   onOpenDetails: () => void;
 }
@@ -91,6 +96,8 @@ function AddedMergedRow({
   originBadge,
   incrementing,
   incrementDisabled,
+  sequelInfo,
+  onOpenSequel,
   onIncrement,
   onOpenDetails,
 }: AddedMergedRowProps) {
@@ -143,6 +150,27 @@ function AddedMergedRow({
         incrementDisabled={incrementDisabled}
         onOpenDetails={onOpenDetails}
       />
+      {item.status === 'COMPLETED' && sequelInfo && (
+        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-[#8B5CF6]/50 bg-[#8B5CF6]/15 px-3 py-2">
+          <div className="min-w-0">
+            <p className="text-[10px] font-bold tracking-wide text-[#C4B5FD]">
+              SECUELA DISPONIBLE
+            </p>
+            <p className="truncate text-xs font-semibold text-white">
+              {sequelInfo.sequelTitle}
+            </p>
+          </div>
+          {onOpenSequel && (
+            <button
+              type="button"
+              onClick={() => onOpenSequel(sequelInfo)}
+              className="shrink-0 text-xs font-semibold text-[#6EA8FF] hover:underline"
+            >
+              Ver detalles →
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -173,6 +201,22 @@ export function AnimeAdded({
   const [sortBy, setSortBy] = useState<SortOption>('recent');
   const [syncingKey, setSyncingKey] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [completionToast, setCompletionToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showCompletionToast = useCallback((msg: string, durationMs = 5000) => {
+    setCompletionToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setCompletionToast((curr) => (curr === msg ? null : curr));
+    }, durationMs);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const initialCards = getCached<EnrichedTrackedAnime[]>(localCacheKey);
   const [cards, setCards] = useState<EnrichedTrackedAnime[]>(initialCards ?? []);
@@ -265,9 +309,30 @@ export function AnimeAdded({
         const enriched: EnrichedTrackedAnime[] = await Promise.all(
           tracked.map(async (anime) => {
             try {
-              const [episodes, tmdbMatch] = await Promise.all([
-                getAnimeEpisodes(anime.id),
-                hasTmdbKey ? findTmdbShow(anime.title) : Promise.resolve(null),
+              const numericId = /^\d+$/.test(anime.id) ? Number(anime.id) : 0;
+              const aniListId = anime.aniListId || (numericId > 0 ? numericId : undefined);
+              const tmdbMatchPromise = hasTmdbKey
+                ? findTmdbShow(anime.title)
+                : Promise.resolve(null);
+
+              let storedEps =
+                anime.episodeList && anime.episodeList.length > 0 ? anime.episodeList : undefined;
+
+              if (!storedEps && (aniListId || anime.malId || anime.anidbId)) {
+                const fetchedEps = await getEpisodesForSeries(
+                  aniListId,
+                  anime.malId,
+                  anime.anidbId,
+                );
+                if (fetchedEps.length > 0) {
+                  storedEps = fetchedEps;
+                  animeStore.updateMeta(anime.id, { episodeList: fetchedEps });
+                }
+              }
+
+              const [annEpisodes, tmdbMatch] = await Promise.all([
+                storedEps ? Promise.resolve([]) : getAnimeEpisodes(anime.id),
+                tmdbMatchPromise,
               ]);
               const providers =
                 hasTmdbKey && tmdbMatch?.id
@@ -287,7 +352,33 @@ export function AnimeAdded({
               if (!anime.type && annDet?.type) {
                 animeStore.updateType(anime.id, annDet.type);
               }
-              const state = computeAiringState(episodes, undefined, anime.watchedEpisodes);
+
+              if (storedEps && storedEps.length > 0) {
+                const progress = Math.max(
+                  anime.progress ?? 0,
+                  anime.watchedEpisodes?.length ?? 0,
+                );
+                const nextEp =
+                  storedEps.find((ep) => ep.number > progress) ??
+                  storedEps[storedEps.length - 1];
+                const remaining = storedEps.filter((ep) => ep.number > progress).length;
+                const currentKey = `ep-${nextEp.number}`;
+                const watched = anime.watchedEpisodes.includes(currentKey);
+                return {
+                  ...anime,
+                  type: resolvedType,
+                  posterUrl,
+                  episodeList: storedEps,
+                  remaining,
+                  currentKey,
+                  currentEpisode: `Ep ${nextEp.number}: ${nextEp.title}`,
+                  episodeDate: nextEp.airDate || '—',
+                  providers,
+                  watched,
+                };
+              }
+
+              const state = computeAiringState(annEpisodes, undefined, anime.watchedEpisodes);
               const watched = anime.watchedEpisodes.includes(state.currentKey);
               return {
                 ...anime,
@@ -368,6 +459,18 @@ export function AnimeAdded({
           return updated;
         });
       }
+      if (res.completed && (res.anilistOk || res.malOk)) {
+        let msg = `✓ ${item.rec.title} completado`;
+        if (res.sequelResult?.added) {
+          msg += ` · ${res.sequelResult.sequelTitle} agregado a tu lista`;
+        } else if (res.sequelResult?.alreadyInList) {
+          msg += ` · ${res.sequelResult.sequelTitle} ya está en tu lista`;
+        }
+        showCompletionToast(msg, 5500);
+        if (res.sequelResult?.added) {
+          void loadMerged(true);
+        }
+      }
       if (res.errors.length > 0) {
         setSyncError(res.errors.join(' · '));
       }
@@ -392,6 +495,17 @@ export function AnimeAdded({
     });
 
     const sorted = [...base];
+    // Pendientes (PLANNING) defaults to chronological ascending order so S1 appears above S2 -> S3
+    if (statusTab === 'PLANNING' && sortBy === 'recent') {
+      return sorted.sort((a, b) => {
+        const da = parseDateMs(resolvedMap.get(a.key)?.startDate ?? a.rec.startDate);
+        const db = parseDateMs(resolvedMap.get(b.key)?.startDate ?? b.rec.startDate);
+        if (da === 0 && db === 0) return a.rec.title.localeCompare(b.rec.title);
+        if (da === 0) return 1;
+        if (db === 0) return -1;
+        return da - db;
+      });
+    }
     switch (sortBy) {
       case 'recent':
         return sorted.sort((a, b) => {
@@ -490,25 +604,56 @@ export function AnimeAdded({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filteredMerged, hasTmdbKey, region, resolvedCacheKey]);
 
+  const mergedItems = merged?.items ?? [];
+
+  // Hide local entries that are already synced in AniList / MAL so they appear under "Seguidos (AniList + MAL)"
+  const localOnlyCards = useMemo(() => {
+    if (mergedItems.length === 0) return cards;
+    const normTitle = (t: string) =>
+      t
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+    const alIds = new Set<number>();
+    const malIds = new Set<number>();
+    const titles = new Set<string>();
+    for (const m of mergedItems) {
+      if (m.aniListId && m.aniListId > 0) alIds.add(m.aniListId);
+      if (m.malId && m.malId > 0) malIds.add(m.malId);
+      const tk = normTitle(m.rec.title);
+      if (tk) titles.add(tk);
+    }
+    return cards.filter((c) => {
+      const numericId = /^\d+$/.test(c.id) ? Number(c.id) : 0;
+      const alId = c.aniListId || (numericId > 0 ? numericId : 0);
+      if (alId > 0 && alIds.has(alId)) return false;
+      if (c.malId && c.malId > 0 && malIds.has(c.malId)) return false;
+      const tk = normTitle(c.title);
+      if (tk && titles.has(tk)) return false;
+      return true;
+    });
+  }, [cards, mergedItems]);
+
   const filteredCards = useMemo(() => {
-    const base = cards.filter((c) => matchesFilter(c.type));
+    const base = localOnlyCards.filter((c) => matchesFilter(c.type));
     if (sortBy === 'alpha') {
       return [...base].sort((a, b) => a.title.localeCompare(b.title));
     }
     return base;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cards, typeFilter, sortBy]);
+  }, [localOnlyCards, typeFilter, sortBy]);
 
-  const mergedItems = merged?.items ?? [];
   const hasRemoteTracker = Boolean(anilistToken || malConnected);
 
   return (
     <div className="mx-auto max-w-4xl px-4 pt-4 pb-24">
       <AnimeModeHeader
         title="Added"
-        subtitle={`${cards.length} ${cards.length === 1 ? 'serie local' : 'series locales'}${
-          merged ? ` · Seguidos: ${merged.items.length}` : ''
-        }${hasTmdbKey ? ` · Región ${region}` : ''}`}
+        subtitle={`${localOnlyCards.length} ${
+          localOnlyCards.length === 1 ? 'serie local' : 'series locales'
+        }${merged ? ` · Seguidos: ${merged.items.length}` : ''}${
+          hasTmdbKey ? ` · Región ${region}` : ''
+        }`}
         onRefresh={() => {
           void loadCards(true);
           void loadMerged(true);
@@ -619,6 +764,10 @@ export function AnimeAdded({
                           ? 'mal'
                           : 'anilist';
                     const atEnd = item.episodes !== null && item.progress >= item.episodes;
+                    const sequelInfo =
+                      item.status === 'COMPLETED'
+                        ? getSavedSequelInfo(item.aniListId ?? rec.aniListId, item.malId ?? rec.malId)
+                        : null;
                     return (
                       <AddedMergedRow
                         key={item.key}
@@ -626,6 +775,26 @@ export function AnimeAdded({
                         rec={rec}
                         region={region}
                         originBadge={originBadge}
+                        sequelInfo={sequelInfo}
+                        onOpenSequel={(seq) => {
+                          void resolveAnime(seq.sequelId, region).then((resolved) => {
+                            if (!mountedRef.current) return;
+                            setSelected({
+                              anime: {
+                                id: String(seq.sequelId),
+                                title: resolved?.title ?? seq.sequelTitle,
+                                type: resolved?.type ?? 'TV',
+                                precision: '',
+                                country: resolved?.country ?? 'JP',
+                                coverUrl: resolved?.cover ?? seq.sequelCover ?? null,
+                                rating: resolved?.score || null,
+                                episodes: resolved?.episodes ?? null,
+                              },
+                              record: resolved ?? undefined,
+                              skipAnnFetch: true,
+                            });
+                          });
+                        }}
                         onIncrement={() => void handleIncrementMerged(item)}
                         incrementing={syncingKey === item.key}
                         incrementDisabled={atEnd}
@@ -655,79 +824,91 @@ export function AnimeAdded({
         </section>
       )}
 
-      <section>
-        {hasRemoteTracker && (
-          <h2 className="mb-3 text-sm font-bold text-[#6EA8FF]">
-            Tracker local ({cards.length})
-          </h2>
-        )}
+      {(localOnlyCards.length > 0 || !hasRemoteTracker) && (
+        <section>
+          {hasRemoteTracker && (
+            <h2 className="mb-3 text-sm font-bold text-[#6EA8FF]">
+              Tracker local ({localOnlyCards.length})
+            </h2>
+          )}
 
-        {loading ? (
-          <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-white/[0.06] bg-[#1A2233]/60 py-14 text-xs text-[#A3AFC4]">
-            <Loader2 className="h-6 w-6 animate-spin text-[#8B5CF6]" />
-            <span>Cargando episodios y plataformas...</span>
-          </div>
-        ) : cards.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-white/10 bg-[#1A2233]/60 px-4 py-12 text-center">
-            <PlusCircle className="mx-auto mb-2.5 h-8 w-8 text-[#8B5CF6]/70" />
-            <p className="text-sm font-semibold text-white">Aún no sigues ningún anime local</p>
-            <p className="mt-1 text-xs text-[#8A93A6]">
-              Ve a Discover para buscar series en ANN y añadirlas a tu tracker.
-            </p>
-            {onGoToDiscover && (
-              <button
-                type="button"
-                onClick={onGoToDiscover}
-                className="mt-4 rounded-xl bg-[#8B5CF6] px-4 py-2 text-xs font-bold text-white hover:bg-[#7C3AED]"
-              >
-                Ir a Discover
-              </button>
-            )}
-          </div>
-        ) : filteredCards.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-white/10 bg-[#1A2233]/60 px-4 py-10 text-center">
-            <p className="text-sm font-semibold text-white">Sin títulos de tipo {typeFilter}</p>
-            <p className="mt-1 text-xs text-[#8A93A6]">
-              Cambia el filtro a «Todos» para ver el resto de tu lista.
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {filteredCards.map((card) => (
-              <AnimeCard
-                key={card.id}
-                d={{
-                  id: card.id,
-                  title: card.title,
-                  posterUrl: card.posterUrl,
-                  type: card.type,
-                  remaining: card.remaining,
-                  country: card.country,
-                  region,
-                  hasTmdbKey,
-                  providers: card.providers,
-                  currentEpisode: card.currentEpisode,
-                  episodeDate: card.episodeDate,
-                  watched: card.watched,
-                  onToggleWatched: () => handleToggleWatched(card),
-                  onOpenDetails: () =>
-                    setSelected({
-                      anime: {
-                        id: card.id,
-                        title: card.title,
-                        type: card.type || 'TV',
-                        precision: '',
-                        country: card.country,
-                        coverUrl: card.posterUrl,
-                      },
-                    }),
-                  onRemove: () => animeStore.remove(card.id),
-                }}
-              />
-            ))}
-          </div>
-        )}
-      </section>
+          {loading ? (
+            <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-white/[0.06] bg-[#1A2233]/60 py-14 text-xs text-[#A3AFC4]">
+              <Loader2 className="h-6 w-6 animate-spin text-[#8B5CF6]" />
+              <span>Cargando episodios y plataformas...</span>
+            </div>
+          ) : localOnlyCards.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-white/10 bg-[#1A2233]/60 px-4 py-12 text-center">
+              <PlusCircle className="mx-auto mb-2.5 h-8 w-8 text-[#8B5CF6]/70" />
+              <p className="text-sm font-semibold text-white">Aún no sigues ningún anime local</p>
+              <p className="mt-1 text-xs text-[#8A93A6]">
+                Ve a Discover para buscar series en ANN y añadirlas a tu tracker.
+              </p>
+              {onGoToDiscover && (
+                <button
+                  type="button"
+                  onClick={onGoToDiscover}
+                  className="mt-4 rounded-xl bg-[#8B5CF6] px-4 py-2 text-xs font-bold text-white hover:bg-[#7C3AED]"
+                >
+                  Ir a Discover
+                </button>
+              )}
+            </div>
+          ) : filteredCards.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-white/10 bg-[#1A2233]/60 px-4 py-10 text-center">
+              <p className="text-sm font-semibold text-white">Sin títulos de tipo {typeFilter}</p>
+              <p className="mt-1 text-xs text-[#8A93A6]">
+                Cambia el filtro a «Todos» para ver el resto de tu lista.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredCards.map((card) => (
+                <AnimeCard
+                  key={card.id}
+                  d={{
+                    id: card.id,
+                    title: card.title,
+                    posterUrl: card.posterUrl,
+                    type: card.type,
+                    remaining: card.remaining,
+                    country: card.country,
+                    region,
+                    hasTmdbKey,
+                    providers: card.providers,
+                    currentEpisode: card.currentEpisode,
+                    episodeDate: card.episodeDate,
+                    episodeList: card.episodeList,
+                    watched: card.watched,
+                    onToggleWatched: () => handleToggleWatched(card),
+                    onOpenDetails: () =>
+                      setSelected({
+                        anime: {
+                          id: card.id,
+                          title: card.title,
+                          type: card.type || 'TV',
+                          precision: '',
+                          country: card.country,
+                          coverUrl: card.posterUrl,
+                        },
+                      }),
+                    onRemove: () => animeStore.remove(card.id),
+                  }}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {completionToast && (
+        <div
+          onClick={() => setCompletionToast(null)}
+          className="fixed right-4 bottom-20 left-4 z-50 mx-auto max-w-md rounded-xl border border-[#8B5CF6]/50 bg-[#111827] px-3.5 py-2.5 text-center text-xs font-semibold text-[#C4B5FD] shadow-xl"
+        >
+          {completionToast}
+        </div>
+      )}
 
       {selected && (
         <AnimeDetailModal

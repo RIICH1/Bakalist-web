@@ -1,3 +1,4 @@
+import { resolveApiUrl } from '../api';
 import { requestJson } from '../nativeHttp';
 import type { AnimeFormat, AnimeRecord, StreamProvider } from '../types/anime';
 import { normalizeAnimeType } from '../utils/anime-type';
@@ -13,8 +14,104 @@ import {
 
 const ANIME_CACHE_PREFIX = 'anime:v1:';
 const TITLE_MAP_PREFIX = 'anilist-map:v1:';
+const FRIBB_ID_CACHE_KEY = 'bakalist-fribb-ids-v1';
 const CACHE_TTL_MS = 30 * 86400 * 1000;
 const ANILIST_URL = 'https://graphql.anilist.co';
+
+interface FribbResolveResult {
+  anilistId: number | null;
+  malId: number | null;
+  anidbId: number | null;
+}
+
+const fribbMemCache = new Map<string, { ts: number; data: FribbResolveResult }>();
+
+function readFribbCache(key: string): FribbResolveResult | null {
+  const mem = fribbMemCache.get(key);
+  if (mem && Date.now() - mem.ts < CACHE_TTL_MS) return mem.data;
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(FRIBB_ID_CACHE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, { ts: number; data: FribbResolveResult }>;
+    const hit = map[key];
+    if (hit && Date.now() - hit.ts < CACHE_TTL_MS) {
+      fribbMemCache.set(key, hit);
+      return hit.data;
+    }
+  } catch {
+    // Ignore cache errors
+  }
+  return null;
+}
+
+function writeFribbCache(key: string, data: FribbResolveResult): void {
+  const entry = { ts: Date.now(), data };
+  fribbMemCache.set(key, entry);
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = localStorage.getItem(FRIBB_ID_CACHE_KEY);
+    const map = raw
+      ? (JSON.parse(raw) as Record<string, { ts: number; data: FribbResolveResult }>)
+      : {};
+    map[key] = entry;
+    const keys = Object.keys(map);
+    if (keys.length > 400) {
+      keys
+        .sort((a, b) => (map[a]?.ts || 0) - (map[b]?.ts || 0))
+        .slice(0, 100)
+        .forEach((k) => delete map[k]);
+    }
+    localStorage.setItem(FRIBB_ID_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export async function resolveFribbIds(
+  anilistId?: number,
+  malId?: number,
+): Promise<FribbResolveResult> {
+  const al = typeof anilistId === 'number' && Number.isInteger(anilistId) && anilistId > 0 ? anilistId : 0;
+  const ml = typeof malId === 'number' && Number.isInteger(malId) && malId > 0 ? malId : 0;
+  if (!al && !ml) return { anilistId: null, malId: null, anidbId: null };
+  const key = al ? `al:${al}` : `mal:${ml}`;
+  const cached = readFribbCache(key);
+  if (cached && (cached.anidbId || (ml && cached.malId))) {
+    return cached;
+  }
+
+  const params = new URLSearchParams();
+  if (al) params.set('anilistId', String(al));
+  if (ml) params.set('malId', String(ml));
+  try {
+    const res = await fetch(resolveApiUrl(`/api/anidb/resolve?${params.toString()}`), {
+      credentials: 'include',
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!res.ok) return { anilistId: al || null, malId: ml || null, anidbId: null };
+    const data = (await res.json()) as Partial<FribbResolveResult>;
+    const normalized: FribbResolveResult = {
+      anilistId: typeof data.anilistId === 'number' && data.anilistId > 0 ? data.anilistId : al || null,
+      malId: typeof data.malId === 'number' && data.malId > 0 ? data.malId : ml || null,
+      anidbId: typeof data.anidbId === 'number' && data.anidbId > 0 ? data.anidbId : null,
+    };
+    if (normalized.anidbId || normalized.malId) {
+      writeFribbCache(key, normalized);
+    }
+    return normalized;
+  } catch {
+    return { anilistId: al || null, malId: ml || null, anidbId: null };
+  }
+}
+
+export async function resolveAnidbId(
+  anilistId?: number,
+  malId?: number,
+): Promise<number | undefined> {
+  const res = await resolveFribbIds(anilistId, malId);
+  return res.anidbId ?? undefined;
+}
 
 interface CachedValue<T> {
   ts: number;
@@ -187,10 +284,12 @@ async function buildRecordFromAniList(
     m.title?.english?.trim() || m.title?.romaji?.trim() || m.title?.native?.trim() || 'Sin título';
   const titleRomaji = m.title?.romaji?.trim() || undefined;
   const streamInfo = await fetchStreamsForTitle([m.title?.english || undefined, titleRomaji], region);
+  const fribb = await resolveFribbIds(m.id, m.idMal ?? undefined);
 
   const rec: AnimeRecord = {
     aniListId: m.id,
-    malId: m.idMal ?? undefined,
+    malId: m.idMal ?? fribb.malId ?? undefined,
+    anidbId: fribb.anidbId ?? undefined,
     annId: extra?.annId,
     title,
     titleEnglish: m.title?.english?.trim() || undefined,
@@ -228,6 +327,25 @@ export async function resolveAnime(
   const cacheKey = `${ANIME_CACHE_PREFIX}${region}:${aniListId}`;
   const cached = await idbGet<CachedValue<AnimeRecord>>(cacheKey);
   if (cached?.data && Date.now() - cached.ts < CACHE_TTL_MS) {
+    if (!cached.data.anidbId || !cached.data.malId) {
+      const fribb = await resolveFribbIds(cached.data.aniListId, cached.data.malId);
+      if (
+        (fribb.anidbId && fribb.anidbId !== cached.data.anidbId) ||
+        (!cached.data.malId && fribb.malId)
+      ) {
+        const updated: AnimeRecord = {
+          ...cached.data,
+          malId: cached.data.malId ?? fribb.malId ?? undefined,
+          anidbId: cached.data.anidbId ?? fribb.anidbId ?? undefined,
+        };
+        try {
+          await idbSet(cacheKey, { ts: cached.ts, data: updated });
+        } catch {
+          // Ignore IDB quota errors
+        }
+        return updated;
+      }
+    }
     return cached.data;
   }
 
@@ -370,6 +488,7 @@ export async function resolveAnimeBatch(
 export function recordFromPartial(partial: {
   aniListId?: number;
   malId?: number;
+  anidbId?: number;
   annId?: string;
   title: string;
   type?: string;
@@ -390,6 +509,7 @@ export function recordFromPartial(partial: {
   return {
     aniListId: partial.aniListId ?? 0,
     malId: partial.malId,
+    anidbId: partial.anidbId,
     annId: partial.annId,
     title: partial.title,
     type: normalizeAnimeFormat(partial.type),

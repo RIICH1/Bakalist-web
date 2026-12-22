@@ -290,6 +290,7 @@ export interface AnimeCardData {
   providers: StreamProvider[];
   currentEpisode: string;
   episodeDate: string;
+  episodeList?: Array<{ number: number; title: string; airDate: string }>;
   watched: boolean;
   onToggleWatched: () => void;
   onOpenDetails: () => void;
@@ -299,6 +300,7 @@ export interface AnimeCardData {
 export function AnimeCard({ d }: { d: AnimeCardData }) {
   const [imgError, setImgError] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [showAllEps, setShowAllEps] = useState(false);
 
   useEffect(() => {
     setImgError(false);
@@ -425,6 +427,35 @@ export function AnimeCard({ d }: { d: AnimeCardData }) {
           </div>
         </div>
       </div>
+
+      {d.episodeList && d.episodeList.length > 0 ? (
+        <div className="mt-2.5 border-t border-white/[0.06] pt-2">
+          <div className="space-y-1">
+            {(showAllEps ? d.episodeList : d.episodeList.slice(0, 3)).map((ep) => (
+              <div
+                key={ep.number}
+                className="flex items-center justify-between gap-2 text-[11px] text-[#A3AFC4]"
+              >
+                <span className="truncate">
+                  Ep {ep.number}: {ep.title}
+                </span>
+                <span className="shrink-0 text-[#64748B]">{ep.airDate || '—'}</span>
+              </div>
+            ))}
+          </div>
+          {d.episodeList.length > 3 && (
+            <button
+              type="button"
+              onClick={() => setShowAllEps((v) => !v)}
+              className="mt-1.5 text-[11px] font-semibold text-[#A78BFA] hover:underline"
+            >
+              {showAllEps
+                ? 'Ocultar episodios'
+                : `Ver los ${d.episodeList.length} episodios`}
+            </button>
+          )}
+        </div>
+      ) : null}
 
       {d.hasTmdbKey && (
         <AnimeStreams

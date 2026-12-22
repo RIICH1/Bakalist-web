@@ -26,10 +26,7 @@ import {
   type CalendarEntry,
   type CalendarSource,
 } from '../services/ann-calendar';
-import { anilistAddToList } from '../services/anilist-token';
-import { getMalAuthStatus } from '../services/mal-auth';
-import { malAddToList, resolveMalIdByTitle } from '../services/mal-list';
-import { readStoredUserSettings } from '../services/user-settings-storage';
+import { addSeriesSmart } from '../services/tracker-sync';
 import { clearCache, getCached, setCache } from '../services/data-cache';
 import { getMonthActivityDots } from '../services/month-dots';
 import { seasonIndexStore } from '../services/season-index';
@@ -132,6 +129,21 @@ export function AnimeCalendar() {
   );
   const [addingId, setAddingId] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<{ ok: boolean; msg: string } | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+
+  const showSyncNotice = useCallback((notice: { ok: boolean; msg: string }, durationMs = 5500) => {
+    setSyncNotice(notice);
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setSyncNotice((curr) => (curr?.msg === notice.msg ? null : curr));
+    }, durationMs);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     return seasonIndexStore.subscribe(() => {
@@ -162,116 +174,65 @@ export function AnimeCalendar() {
   }, [showDatePicker, pickerView.year, pickerView.month, selectedDate, typeFilter, indexVersion]);
 
   const handleAddFromCalendar = useCallback(async (entry: CalendarEntry, rec: AnimeRecord) => {
-    const rawLabelEp = /(\d+)/.exec(entry.label || '');
-    const parsedAiredEp =
-      typeof entry.episodeNumber === 'number' && Number.isFinite(entry.episodeNumber) && entry.episodeNumber >= 0
-        ? Math.floor(entry.episodeNumber)
-        : rawLabelEp
-          ? Number(rawLabelEp[1])
-          : 0;
-    const airedEp = Math.max(0, parsedAiredEp);
+    const aniListId = /^\d+$/.test(entry.animeId)
+      ? Number(entry.animeId)
+      : rec.aniListId || 0;
+    const malId =
+      (typeof entry.idMal === 'number' && entry.idMal > 0 ? entry.idMal : undefined) ??
+      (typeof rec.malId === 'number' && rec.malId > 0 ? rec.malId : undefined);
 
-    animeStore.add({
-      id: entry.animeId,
-      title: entry.title,
-      posterUrl: entry.imageUrl,
-      country: entry.country || 'JP',
-      type: entry.type,
-    });
-    setAddedIds((prev) => {
-      if (prev.has(entry.animeId)) return prev;
-      const next = new Set(prev);
-      next.add(entry.animeId);
-      return next;
-    });
+    const enrichedRec: AnimeRecord = {
+      ...rec,
+      aniListId,
+      malId,
+      title: rec.title || entry.title,
+      cover: rec.cover ?? entry.imageUrl,
+      country: rec.country || entry.country || 'JP',
+      startDate: rec.startDate ?? entry.airDateKey,
+      episodes: rec.episodes ?? entry.totalEpisodes ?? undefined,
+    };
 
     setAddingId(entry.animeId);
     setSyncNotice(null);
     try {
-      const anilistToken = readStoredUserSettings().anilistToken?.trim() || '';
-      const malStatus = await getMalAuthStatus();
-      const tasks: Promise<void>[] = [];
-      const okTargets: string[] = [];
-      const failNotes: string[] = [];
+      const results = await addSeriesSmart(enrichedRec, 'ANIME');
 
-      const aniListId =
-        entry.source === 'anilist' && /^\d+$/.test(entry.animeId)
-          ? Number(entry.animeId)
-          : rec.aniListId || 0;
+      setAddedIds((prev) => {
+        const next = new Set(prev);
+        next.add(entry.animeId);
+        if (results.aniListId > 0) next.add(String(results.aniListId));
+        return next;
+      });
 
-      if (anilistToken && aniListId > 0) {
-        tasks.push(
-          anilistAddToList(anilistToken, aniListId, {
-            status: 'CURRENT',
-            progress: airedEp,
-          }).then((ok) => {
-            if (ok) okTargets.push('AniList');
-            else failNotes.push('AniList: no se pudo guardar');
-          }),
-        );
+      if (results.alreadyInList) {
+        showSyncNotice({ ok: true, msg: `${entry.title} ya está en tu lista` }, 3500);
+        return;
       }
 
-      if (malStatus.connected) {
-        tasks.push(
-          (async () => {
-            let resolvedMalId: number | null =
-              (typeof entry.idMal === 'number' && entry.idMal > 0 ? entry.idMal : null) ??
-              (typeof rec.malId === 'number' && rec.malId > 0 ? rec.malId : null);
-            let usedTitleLookup = false;
-            if (!resolvedMalId) {
-              resolvedMalId = await resolveMalIdByTitle(rec.title || entry.title);
-              usedTitleLookup = true;
-            }
-            if (!resolvedMalId) {
-              console.warn('[MAL] No se encontró malId para:', rec.title || entry.title);
-              failNotes.push('MAL: no se encontró el título');
-              return;
-            }
-
-            let writeRes = await malAddToList(resolvedMalId, {
-              status: 'watching',
-              progress: airedEp,
-            });
-            if (!writeRes.ok && writeRes.status === 404 && !usedTitleLookup) {
-              const fallbackId = await resolveMalIdByTitle(rec.title || entry.title);
-              if (fallbackId && fallbackId !== resolvedMalId) {
-                writeRes = await malAddToList(fallbackId, {
-                  status: 'watching',
-                  progress: airedEp,
-                });
-              }
-            }
-
-            if (writeRes.ok) {
-              okTargets.push('MAL');
-            } else if (writeRes.status === 403) {
-              failNotes.push('MAL: token de solo lectura (reconectá en Settings)');
-            } else {
-              failNotes.push(`MAL: error HTTP ${writeRes.status || '?'}`);
-            }
-          })(),
-        );
-      }
-
-      await Promise.all(tasks);
-      if (okTargets.length > 0) {
-        clearCache('added-merged-v1:');
-      }
-      if (failNotes.length > 0) {
-        setSyncNotice({
+      if (results.errors.length > 0 && !results.anilist && !results.mal && !results.local) {
+        showSyncNotice({
           ok: false,
-          msg: `${entry.title}: ${failNotes.join(' · ')}`,
+          msg: `${entry.title}: ${results.errors.join(' · ')}`,
         });
-      } else if (okTargets.length > 0) {
-        setSyncNotice({
-          ok: true,
-          msg: `${entry.title} agregado a ${okTargets.join(' + ')} (Ep ${airedEp})`,
-        });
+        return;
+      }
+
+      let msg = `✓ ${entry.title} agregado (empezá por el capítulo 1)`;
+      if (results.rootAddedTitle) {
+        msg = `✓ ${entry.title} agregado · ${results.rootAddedTitle} está en pendientes (empezá por ahí)`;
+      } else if (results.rootAlreadyInList) {
+        msg = `✓ ${entry.title} agregado (ya tenés la primera temporada)`;
+      }
+
+      if (results.errors.length > 0) {
+        showSyncNotice({ ok: false, msg: `${msg} · ${results.errors.join(' · ')}` }, 6000);
+      } else {
+        showSyncNotice({ ok: true, msg }, results.rootAddedTitle ? 6000 : 4000);
       }
     } finally {
       setAddingId(null);
     }
-  }, []);
+  }, [showSyncNotice]);
 
   const weekDays = useMemo(() => getWeekDays(selectedDate), [selectedDate]);
   const currentWeekKey = useMemo(() => toLocalDateKey(weekDays[0]), [weekDays]);
