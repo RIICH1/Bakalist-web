@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, PlusCircle } from 'lucide-react';
+import { Loader2, Lock, PlusCircle } from 'lucide-react';
 import type { AnimeRecord } from '../types/anime';
 import { useEpisodeDate } from '../hooks/useEpisodeDate';
 import { useSettings } from '../hooks/useSettings';
@@ -18,14 +18,17 @@ import { animeStore, type TrackedAnime } from '../services/anime-store';
 import { clearCache, getCached, setCache } from '../services/data-cache';
 import { getMalAuthStatus, subscribeMalAuthChange } from '../services/mal-auth';
 import {
+  evaluateFranchiseBlock,
+  getDirectPrequel,
+  type DirectPrequelInfo,
+} from '../services/franchise-block';
+import {
   computeNextEpisode,
   getEpisodesForSeries,
   getMergedAdded,
-  getSavedSequelInfo,
   incrementMergedProgress,
   type MergedAddedItem,
   type MergedAddedResult,
-  type SavedSequelInfo,
 } from '../services/tracker-sync';
 import {
   findTmdbShow,
@@ -47,15 +50,7 @@ interface EnrichedTrackedAnime extends TrackedAnime {
   watched: boolean;
 }
 
-type SortOption = 'recent' | 'oldest' | 'alpha' | 'score';
-
-const STATUS_TABS: Array<{ key: 'ALL' | MergedAddedItem['status']; label: string }> = [
-  { key: 'ALL', label: 'Todos' },
-  { key: 'CURRENT', label: 'Viendo' },
-  { key: 'PLANNING', label: 'Pendientes' },
-  { key: 'PAUSED', label: 'Pausados' },
-  { key: 'COMPLETED', label: 'Completados' },
-];
+type SortOption = 'oldest' | 'recent' | 'alpha' | 'score';
 
 function parseDateMs(raw?: string): number {
   if (!raw) return 0;
@@ -83,8 +78,8 @@ interface AddedMergedRowProps {
   originBadge: 'anilist' | 'mal' | 'both';
   incrementing: boolean;
   incrementDisabled: boolean;
-  sequelInfo?: SavedSequelInfo | null;
-  onOpenSequel?: (sequel: SavedSequelInfo) => void;
+  byAniListId: Map<number, MergedAddedItem>;
+  byMalId: Map<number, MergedAddedItem>;
   onIncrement: () => void;
   onOpenDetails: () => void;
 }
@@ -96,13 +91,14 @@ function AddedMergedRow({
   originBadge,
   incrementing,
   incrementDisabled,
-  sequelInfo,
-  onOpenSequel,
+  byAniListId,
+  byMalId,
   onIncrement,
   onOpenDetails,
 }: AddedMergedRowProps) {
   const rowRef = useRef<HTMLDivElement | null>(null);
   const [visible, setVisible] = useState(false);
+  const [prequelInfo, setPrequelInfo] = useState<DirectPrequelInfo | null>(null);
 
   useEffect(() => {
     if (visible) return;
@@ -125,9 +121,35 @@ function AddedMergedRow({
     return () => obs.disconnect();
   }, [visible]);
 
+  const aniListId = item.aniListId ?? rec.aniListId ?? 0;
+
+  useEffect(() => {
+    if (!visible || aniListId <= 0) return;
+    let cancelled = false;
+    void getDirectPrequel(aniListId, 'ANIME').then(({ prequel }) => {
+      if (!cancelled) setPrequelInfo(prequel);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, aniListId]);
+
+  const block = useMemo(
+    () =>
+      evaluateFranchiseBlock(
+        aniListId,
+        rec.title,
+        prequelInfo,
+        byAniListId,
+        byMalId,
+        'ANIME',
+      ),
+    [aniListId, rec.title, prequelInfo, byAniListId, byMalId],
+  );
+
   const epDate = useEpisodeDate(
     {
-      aniListId: rec.aniListId || undefined,
+      aniListId: aniListId || undefined,
       idMal: item.malId ?? rec.malId ?? undefined,
       title: rec.title,
       anidbId: rec.anidbId,
@@ -138,37 +160,43 @@ function AddedMergedRow({
   );
 
   return (
-    <div ref={rowRef}>
-      <UnifiedAnimeCard
-        rec={rec}
-        region={region}
-        epDate={epDate}
-        originBadge={originBadge}
-        progressText={`Ep ${item.progress}/${item.episodes ?? '?'}`}
-        onIncrement={onIncrement}
-        incrementing={incrementing}
-        incrementDisabled={incrementDisabled}
-        onOpenDetails={onOpenDetails}
-      />
-      {item.status === 'COMPLETED' && sequelInfo && (
-        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-[#8B5CF6]/50 bg-[#8B5CF6]/15 px-3 py-2">
-          <div className="min-w-0">
-            <p className="text-[10px] font-bold tracking-wide text-[#C4B5FD]">
-              SECUELA DISPONIBLE
-            </p>
-            <p className="truncate text-xs font-semibold text-white">
-              {sequelInfo.sequelTitle}
-            </p>
+    <div ref={rowRef} className="relative">
+      <div className={block.isBlocked ? 'opacity-55 transition-opacity' : 'transition-opacity'}>
+        <UnifiedAnimeCard
+          rec={rec}
+          region={region}
+          epDate={epDate}
+          originBadge={originBadge}
+          progressText={`Ep ${item.progress}/${item.episodes ?? '?'}`}
+          onIncrement={onIncrement}
+          incrementing={incrementing}
+          incrementDisabled={incrementDisabled || block.isBlocked}
+          onOpenDetails={onOpenDetails}
+        />
+      </div>
+      {block.isBlocked && block.blockedBy && (
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={onOpenDetails}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onOpenDetails();
+            }
+          }}
+          className="absolute inset-0 z-10 flex cursor-pointer flex-col items-center justify-center rounded-2xl bg-black/65 px-4 text-center backdrop-blur-[1px]"
+        >
+          <div className="mb-1 flex items-center gap-1.5 text-sm font-bold text-white">
+            <Lock className="h-4 w-4 text-[#A78BFA]" />
+            <span>Bloqueado</span>
           </div>
-          {onOpenSequel && (
-            <button
-              type="button"
-              onClick={() => onOpenSequel(sequelInfo)}
-              className="shrink-0 text-xs font-semibold text-[#6EA8FF] hover:underline"
-            >
-              Ver detalles →
-            </button>
-          )}
+          <p className="line-clamp-1 max-w-full text-xs font-medium text-[#E2E8F0]">
+            Terminá {block.blockedBy.title}
+          </p>
+          <p className="mt-0.5 text-[11px] font-semibold text-[#C4B5FD]">
+            {block.blockedBy.progress}/{block.blockedBy.total || '?'} episodios
+          </p>
         </div>
       )}
     </div>
@@ -197,8 +225,7 @@ export function AnimeAdded({
     () => getCached<Map<string, AnimeRecord>>(resolvedCacheKey) ?? new Map(),
   );
   const [loadingMerged, setLoadingMerged] = useState(false);
-  const [statusTab, setStatusTab] = useState<'ALL' | MergedAddedItem['status']>('CURRENT');
-  const [sortBy, setSortBy] = useState<SortOption>('recent');
+  const [sortBy, setSortBy] = useState<SortOption>('oldest');
   const [syncingKey, setSyncingKey] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [completionToast, setCompletionToast] = useState<string | null>(null);
@@ -488,34 +515,36 @@ export function AnimeAdded({
     return formatTypeLabel(rawType || 'TV') === typeFilter;
   };
 
-  const filteredMerged = useMemo(() => {
-    const base = (merged?.items ?? []).filter((item) => {
-      if (statusTab !== 'ALL' && item.status !== statusTab) return false;
-      return matchesFilter(item.rec.type);
-    });
-
-    const sorted = [...base];
-    // Pendientes (PLANNING) defaults to chronological ascending order so S1 appears above S2 -> S3
-    if (statusTab === 'PLANNING' && sortBy === 'recent') {
-      return sorted.sort((a, b) => {
-        const da = parseDateMs(resolvedMap.get(a.key)?.startDate ?? a.rec.startDate);
-        const db = parseDateMs(resolvedMap.get(b.key)?.startDate ?? b.rec.startDate);
-        if (da === 0 && db === 0) return a.rec.title.localeCompare(b.rec.title);
-        if (da === 0) return 1;
-        if (db === 0) return -1;
-        return da - db;
-      });
+  const mergedByAniListId = useMemo(() => {
+    const map = new Map<number, MergedAddedItem>();
+    for (const item of merged?.items ?? []) {
+      const id = item.aniListId ?? item.rec.aniListId;
+      if (id && id > 0) map.set(id, item);
     }
+    return map;
+  }, [merged]);
+
+  const mergedByMalId = useMemo(() => {
+    const map = new Map<number, MergedAddedItem>();
+    for (const item of merged?.items ?? []) {
+      const id = item.malId ?? item.rec.malId;
+      if (id && id > 0) map.set(id, item);
+    }
+    return map;
+  }, [merged]);
+
+  const activeMergedItems = useMemo(
+    () =>
+      (merged?.items ?? []).filter(
+        (item) => item.status !== 'COMPLETED' && item.status !== 'DROPPED',
+      ),
+    [merged],
+  );
+
+  const filteredMerged = useMemo(() => {
+    const base = activeMergedItems.filter((item) => matchesFilter(item.rec.type));
+    const sorted = [...base];
     switch (sortBy) {
-      case 'recent':
-        return sorted.sort((a, b) => {
-          const da = parseDateMs(resolvedMap.get(a.key)?.startDate ?? a.rec.startDate);
-          const db = parseDateMs(resolvedMap.get(b.key)?.startDate ?? b.rec.startDate);
-          if (da === 0 && db === 0) return a.rec.title.localeCompare(b.rec.title);
-          if (da === 0) return 1;
-          if (db === 0) return -1;
-          return db - da;
-        });
       case 'oldest':
         return sorted.sort((a, b) => {
           const da = parseDateMs(resolvedMap.get(a.key)?.startDate ?? a.rec.startDate);
@@ -524,6 +553,15 @@ export function AnimeAdded({
           if (da === 0) return 1;
           if (db === 0) return -1;
           return da - db;
+        });
+      case 'recent':
+        return sorted.sort((a, b) => {
+          const da = parseDateMs(resolvedMap.get(a.key)?.startDate ?? a.rec.startDate);
+          const db = parseDateMs(resolvedMap.get(b.key)?.startDate ?? b.rec.startDate);
+          if (da === 0 && db === 0) return a.rec.title.localeCompare(b.rec.title);
+          if (da === 0) return 1;
+          if (db === 0) return -1;
+          return db - da;
         });
       case 'alpha':
         return sorted.sort((a, b) => a.rec.title.localeCompare(b.rec.title));
@@ -538,7 +576,7 @@ export function AnimeAdded({
         return sorted;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [merged, statusTab, typeFilter, sortBy, resolvedMap]);
+  }, [activeMergedItems, typeFilter, sortBy, resolvedMap]);
 
   // Enrich visible merged items with canonical AniList + TMDB streaming providers in background
   useEffect(() => {
@@ -651,7 +689,7 @@ export function AnimeAdded({
         title="Added"
         subtitle={`${localOnlyCards.length} ${
           localOnlyCards.length === 1 ? 'serie local' : 'series locales'
-        }${merged ? ` · Seguidos: ${merged.items.length}` : ''}${
+        }${merged ? ` · Seguidos: ${activeMergedItems.length}` : ''}${
           hasTmdbKey ? ` · Región ${region}` : ''
         }`}
         onRefresh={() => {
@@ -690,8 +728,8 @@ export function AnimeAdded({
               onChange={(e) => setSortBy(e.target.value as SortOption)}
               className="rounded-xl border border-white/10 bg-[#1A2233] px-3 py-2 text-xs font-semibold text-white focus:border-[#8B5CF6] focus:outline-none"
             >
+              <option value="oldest">Cronológico (S1 → S2)</option>
               <option value="recent">Más reciente</option>
-              <option value="oldest">Más antiguo</option>
               <option value="alpha">Alfabético</option>
               <option value="score">Mejor puntuación</option>
             </select>
@@ -703,7 +741,7 @@ export function AnimeAdded({
         <section className="mb-6 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-[#A78BFA]">
-              Seguidos (AniList + MAL){merged ? ` (${merged.items.length})` : ''}
+              Seguidos{merged ? ` (${activeMergedItems.length})` : ''}
             </h2>
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#8A93A6]">
               {merged?.anilistName && <span>AniList: @{merged.anilistName}</span>}
@@ -724,103 +762,55 @@ export function AnimeAdded({
             </div>
           )}
 
-          {merged && (
-            <>
-              <div className="flex gap-1.5 overflow-x-auto pb-1">
-                {STATUS_TABS.map((tab) => {
-                  const count =
-                    tab.key === 'ALL'
-                      ? merged.items.length
-                      : merged.items.filter((i) => i.status === tab.key).length;
+          {merged &&
+            (filteredMerged.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-white/10 bg-[#1A2233]/60 px-4 py-8 text-center text-xs text-[#8A93A6]">
+                No hay series activas en Seguidos para los filtros seleccionados.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {filteredMerged.map((item) => {
+                  const rec = resolvedMap.get(item.key) ?? item.rec;
+                  const originBadge: 'anilist' | 'mal' | 'both' =
+                    item.sources.includes('anilist') && item.sources.includes('mal')
+                      ? 'both'
+                      : item.sources.includes('mal')
+                        ? 'mal'
+                        : 'anilist';
+                  const atEnd = item.episodes !== null && item.progress >= item.episodes;
                   return (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      onClick={() => setStatusTab(tab.key)}
-                      className={`shrink-0 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${
-                        statusTab === tab.key
-                          ? 'bg-[#2D5BFF] text-white'
-                          : 'bg-[#1A2233] text-[#8A93A6] hover:text-white'
-                      }`}
-                    >
-                      {tab.label} ({count})
-                    </button>
+                    <AddedMergedRow
+                      key={item.key}
+                      item={item}
+                      rec={rec}
+                      region={region}
+                      originBadge={originBadge}
+                      byAniListId={mergedByAniListId}
+                      byMalId={mergedByMalId}
+                      onIncrement={() => void handleIncrementMerged(item)}
+                      incrementing={syncingKey === item.key}
+                      incrementDisabled={atEnd}
+                      onOpenDetails={() =>
+                        setSelected({
+                          anime: {
+                            id: String(item.aniListId || item.malId || item.key),
+                            title: rec.title,
+                            type: rec.type,
+                            precision: '',
+                            country: rec.country,
+                            coverUrl: rec.cover,
+                            rating: rec.score || null,
+                            episodes: item.episodes,
+                          },
+                          record: rec,
+                          skipAnnFetch: true,
+                        })
+                      }
+                    />
                   );
                 })}
               </div>
-
-              {filteredMerged.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-white/10 bg-[#1A2233]/60 px-4 py-8 text-center text-xs text-[#8A93A6]">
-                  No hay títulos en esta vista para los filtros seleccionados.
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {filteredMerged.map((item) => {
-                    const rec = resolvedMap.get(item.key) ?? item.rec;
-                    const originBadge: 'anilist' | 'mal' | 'both' =
-                      item.sources.includes('anilist') && item.sources.includes('mal')
-                        ? 'both'
-                        : item.sources.includes('mal')
-                          ? 'mal'
-                          : 'anilist';
-                    const atEnd = item.episodes !== null && item.progress >= item.episodes;
-                    const sequelInfo =
-                      item.status === 'COMPLETED'
-                        ? getSavedSequelInfo(item.aniListId ?? rec.aniListId, item.malId ?? rec.malId)
-                        : null;
-                    return (
-                      <AddedMergedRow
-                        key={item.key}
-                        item={item}
-                        rec={rec}
-                        region={region}
-                        originBadge={originBadge}
-                        sequelInfo={sequelInfo}
-                        onOpenSequel={(seq) => {
-                          void resolveAnime(seq.sequelId, region).then((resolved) => {
-                            if (!mountedRef.current) return;
-                            setSelected({
-                              anime: {
-                                id: String(seq.sequelId),
-                                title: resolved?.title ?? seq.sequelTitle,
-                                type: resolved?.type ?? 'TV',
-                                precision: '',
-                                country: resolved?.country ?? 'JP',
-                                coverUrl: resolved?.cover ?? seq.sequelCover ?? null,
-                                rating: resolved?.score || null,
-                                episodes: resolved?.episodes ?? null,
-                              },
-                              record: resolved ?? undefined,
-                              skipAnnFetch: true,
-                            });
-                          });
-                        }}
-                        onIncrement={() => void handleIncrementMerged(item)}
-                        incrementing={syncingKey === item.key}
-                        incrementDisabled={atEnd}
-                        onOpenDetails={() =>
-                          setSelected({
-                            anime: {
-                              id: String(item.aniListId || item.malId || item.key),
-                              title: rec.title,
-                              type: rec.type,
-                              precision: '',
-                              country: rec.country,
-                              coverUrl: rec.cover,
-                              rating: rec.score || null,
-                              episodes: item.episodes,
-                            },
-                            record: rec,
-                            skipAnnFetch: true,
-                          })
-                        }
-                      />
-                    );
-                  })}
-                </div>
-              )}
-            </>
-          )}
+            ))}
         </section>
       )}
 
