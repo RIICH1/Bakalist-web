@@ -25,6 +25,7 @@ import {
   queueMuRetry,
 } from '../services/mu-sync-queue';
 import { findAndAddSequel } from '../services/tracker-sync';
+import { addXP, calculateChapterXP, updateStreak } from '../services/user-profile';
 import {
   clearReadPosition,
   flushReadPosition,
@@ -547,9 +548,22 @@ export function ReaderModal({
       // 2. Clear saved position so rereading starts from page 1
       clearReadPosition(seriesSettingsKey, block.chapterId);
 
-      // 3. Update local MyList, RPG XP, and mark UI badge
+      // 3. Update local MyList, RPG XP, daily streak, and mark UI badge
       setMarkedKeys((prev) => ({ ...prev, [block.chapterKey]: true }));
+      const xpGained = calculateChapterXP({
+        pageCount: block.pages.length,
+        seriesType,
+        countryCode,
+      });
+      const rpgRes = addXP(xpGained);
+      updateStreak();
+      console.log(`[RPG] +${xpGained} XP por leer ${title} cap ${block.chapterNumber}`);
       onMarkReadRef.current(seriesId, block.chapter);
+      if (rpgRes.leveledUp) {
+        onNotifyRef.current?.(`🎉 ¡Subiste al nivel ${rpgRes.profile.level}!`);
+      } else {
+        onNotifyRef.current?.(`Capítulo ${block.chapterNumber} leído (+${xpGained} XP)`);
+      }
 
       // 4. Auto-sync to MangaUpdates using favorite source's bakaUpdatesId first (no button, no setTimeout)
       const favLatest =
@@ -622,12 +636,14 @@ export function ReaderModal({
       }
     },
     [
+      countryCode,
       findNextChapterAfter,
       listId,
       mangaKey,
       resolvedSeriesBuId,
       seriesId,
       seriesSettingsKey,
+      seriesType,
       sortedChapters.length,
       title,
     ],

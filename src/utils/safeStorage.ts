@@ -39,6 +39,7 @@ const PROTECTED_USER_KEYS = new Set<string>([
   'bakalist-anime-tracker-migrated-al-v1',
   'bakalist-anime-tracker-migrated-mal-v1',
   'bakalist-anime-sequels-v1',
+  'bakalist-rpg-profile',
 ]);
 
 export function cleanupDisposableCaches(exceptKey?: string): void {

@@ -29,7 +29,6 @@ import { queryClient } from './lib/queryClient';
 import { loadOfflinePayload } from './muClient';
 import { isNativeRuntime } from './nativeHttp';
 import { getOriginFlag } from './origin';
-import { calculatePlayerDamage } from './rpg';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from './sensitive';
 import type { SearchJob } from './services/background-search';
 import { loadBakalistBridgeExtensions } from './services/bakalistBridge';
@@ -715,7 +714,6 @@ export function App() {
     } else {
       applyReadingProgressToRpg(['Action'], 1);
     }
-    showToast(`Capítulo ${chapter} marcado como leído (+25 XP)`);
   }
 
   const handleSelectChapterFromReader = useCallback((next: ReaderChapterItem) => {
@@ -748,16 +746,16 @@ export function App() {
     updateEntryRemote(seriesId, existing.listId, Math.max(existing.readChapters, chapter), existing.statusInMyList);
   }
 
-  function handleStartCombat(item: MyListItem) {
+  function handleSelectRpgSeries(item: MyListItem) {
     const next: RpgState = {
       ...rpg,
       activeMonster: {
         seriesId: item.seriesId,
-        title: `${item.title} · Guardián`,
+        title: item.title,
         coverUrl: item.coverUrl,
-        hp: 160,
-        maxHp: 160,
-        difficulty: 2,
+        hp: 0,
+        maxHp: 0,
+        difficulty: 1,
         genres: item.genres,
       },
     };
@@ -765,39 +763,7 @@ export function App() {
     saveRpgState(next);
   }
 
-  function handleAttackMonster() {
-    const monster = rpg.activeMonster;
-    if (!monster) return { damage: 0, defeated: false, rewardXp: 0, rewardGold: 0 };
-    const damage = calculatePlayerDamage(rpg.genreChapters, monster.genres);
-    const remainingHp = Math.max(0, monster.hp - damage);
-    const defeated = remainingHp === 0;
-    const rewardXp = defeated ? 120 : 20;
-    const rewardGold = defeated ? 90 : 10;
-
-    let nextXp = rpg.xp + rewardXp;
-    let nextLevel = rpg.level;
-    let nextMaxXp = rpg.maxXp;
-    while (nextXp >= nextMaxXp) {
-      nextXp -= nextMaxXp;
-      nextLevel += 1;
-      nextMaxXp = Math.round(nextMaxXp * 1.15);
-    }
-
-    const next: RpgState = {
-      ...rpg,
-      level: nextLevel,
-      xp: nextXp,
-      maxXp: nextMaxXp,
-      gold: rpg.gold + rewardGold,
-      monstersDefeated: defeated ? rpg.monstersDefeated + 1 : rpg.monstersDefeated,
-      activeMonster: defeated ? null : { ...monster, hp: remainingHp },
-    };
-    setRpg(next);
-    saveRpgState(next);
-    return { damage, defeated, rewardXp, rewardGold };
-  }
-
-  function handleRetreatCombat() {
+  function handleClearRpgSeries() {
     const next: RpgState = { ...rpg, activeMonster: null };
     setRpg(next);
     saveRpgState(next);
@@ -1231,9 +1197,11 @@ export function App() {
           settings={settings}
           user={user}
           username={user.username}
-          onStartCombat={handleStartCombat}
-          onAttackMonster={handleAttackMonster}
-          onRetreatCombat={handleRetreatCombat}
+          onSelectSeries={handleSelectRpgSeries}
+          onClearSeries={handleClearRpgSeries}
+          onOpenReader={(payload) => setReaderState(payload)}
+          onOpenSeries={setDetailSeriesId}
+          onNotify={showToast}
         />
       </div>
 

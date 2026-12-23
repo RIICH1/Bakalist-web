@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react';
-import { Award, Coins, Flame, ShieldAlert, Swords, Trophy, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Award, BookOpen, Flame, Loader2, Trophy, X } from 'lucide-react';
+import { fetchSourceChapters } from '../api';
 import {
   ACHIEVEMENTS,
   EMERGENT_CLASSES,
-  calculatePlayerDamage,
   evaluateUnlockedAchievements,
   evaluateUnlockedClasses,
   genreLevelFromChapters,
@@ -11,8 +11,33 @@ import {
   stageColor,
 } from '../rpg';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
-import type { AccountSettings, MyListItem, RpgState, UserProfile } from '../types';
+import { getNextPendingChapter, subscribeChapterProgress } from '../services/chapter-progress';
+import { getFavoriteSource, subscribeFavoriteSource } from '../services/favorite-source';
+import { inferCountryCode } from '../services/reader-settings';
+import {
+  calculateChapterXP,
+  getUserProfile,
+  subscribeUserProfile,
+  type UserRpgProfile,
+} from '../services/user-profile';
+import type {
+  AccountSettings,
+  MyListItem,
+  ReaderChapterItem,
+  ReaderOpenPayload,
+  RpgState,
+  UserProfile,
+} from '../types';
 import { AppHeader, MangaCover } from './Common';
+
+interface ResolvedPendingChapter {
+  next: ReaderChapterItem | null;
+  chapters: ReaderChapterItem[];
+  sourceId: string;
+  sourceName?: string;
+  baseUrl?: string;
+  allRead: boolean;
+}
 
 export function RpgScreen({
   rpg,
@@ -20,38 +45,207 @@ export function RpgScreen({
   settings,
   user,
   username,
-  onStartCombat,
-  onAttackMonster,
-  onRetreatCombat,
+  onSelectSeries,
+  onClearSeries,
+  onOpenReader,
+  onOpenSeries,
+  onNotify,
 }: {
   rpg: RpgState;
   myList: MyListItem[];
   settings?: AccountSettings;
   user?: UserProfile | null;
   username: string;
-  onStartCombat: (item: MyListItem) => void;
-  onAttackMonster: () => { damage: number; defeated: boolean; rewardXp: number; rewardGold: number };
-  onRetreatCombat: () => void;
+  onSelectSeries: (item: MyListItem) => void;
+  onClearSeries: () => void;
+  onOpenReader: (payload: ReaderOpenPayload) => void;
+  onOpenSeries: (seriesId: number) => void;
+  onNotify: (msg: string) => void;
 }) {
   const [tab, setTab] = useState<'radar' | 'classes' | 'achievements'>('radar');
-  const [showDungeonModal, setShowDungeonModal] = useState(false);
-  const [dungeonQuery, setDungeonQuery] = useState('');
-  const [inCombatView, setInCombatView] = useState(false);
-  const [lastHit, setLastHit] = useState<string | null>(null);
-  const [victoryInfo, setVictoryInfo] = useState<{ xp: number; gold: number } | null>(null);
+  const [showSeriesModal, setShowSeriesModal] = useState(false);
+  const [seriesQuery, setSeriesQuery] = useState('');
+  const [profile, setProfile] = useState<UserRpgProfile>(() => getUserProfile());
+  const [openingReader, setOpeningReader] = useState(false);
+  const [pendingState, setPendingState] = useState<ResolvedPendingChapter | null>(null);
+  const [progressTick, setProgressTick] = useState(0);
+
+  useEffect(() => subscribeUserProfile(() => setProfile(getUserProfile())), []);
+  useEffect(
+    () => subscribeChapterProgress(() => setProgressTick((t) => t + 1)),
+    [],
+  );
+  useEffect(
+    () => subscribeFavoriteSource(() => setProgressTick((t) => t + 1)),
+    [],
+  );
 
   const sensitivePolicy = useMemo(
     () => resolveEffectiveSensitivePolicy(user, settings),
     [user, settings],
   );
 
-  const activeMonster = useMemo(() => {
-    if (!rpg.activeMonster) return null;
-    if (isSeriesBlockedByPolicy({ genres: rpg.activeMonster.genres }, sensitivePolicy)) {
+  const selectedSeriesItem = useMemo<MyListItem | null>(() => {
+    const active = rpg.activeMonster;
+    if (!active) return null;
+    if (isSeriesBlockedByPolicy({ genres: active.genres }, sensitivePolicy)) {
       return null;
     }
-    return rpg.activeMonster;
-  }, [rpg.activeMonster, sensitivePolicy]);
+    const fromList = myList.find((m) => m.seriesId === active.seriesId);
+    if (fromList) return fromList;
+    return {
+      id: `rpg-${active.seriesId}`,
+      listId: 1,
+      seriesId: active.seriesId,
+      title: active.title.replace(/\s*·\s*Guardián$/i, ''),
+      coverUrl: active.coverUrl,
+      origin: 'JP',
+      type: 'Manga',
+      genres: active.genres,
+      ratingMangaUpdates: null,
+      myRating: null,
+      statusInMyList: 'READING',
+      readChapters: 0,
+      totalChapters: null,
+      readVolumes: 0,
+      updatedAt: 0,
+    };
+  }, [rpg.activeMonster, myList, sensitivePolicy]);
+
+  const loadPendingChapterForSeries = useCallback(
+    async (item: MyListItem): Promise<ResolvedPendingChapter | null> => {
+      const seriesKey = String(item.seriesId);
+      const fav = getFavoriteSource(seriesKey);
+      if (!fav) return null;
+
+      const res = await fetchSourceChapters({
+        seriesId: item.seriesId,
+        seriesTitle: item.title,
+        sourceId: fav.sourceId,
+        baseUrl: fav.baseUrl,
+        mangaUrl: fav.sourceUrl || fav.sourceSeriesId,
+        customHeaders: settings?.sourceHeaders?.[fav.sourceId],
+      });
+
+      const mapped: ReaderChapterItem[] = (res.chapters || []).map((ch) => ({
+        chapterId: ch.id || ch.url || String(ch.number),
+        chapter: ch.number,
+        title: ch.title,
+        sourceId: fav.sourceId,
+        sourceName: fav.sourceName || res.sourceName,
+        chapterUrl: ch.url,
+        baseUrl: ch.baseUrl || fav.baseUrl,
+      }));
+
+      if (mapped.length === 0) {
+        return {
+          next: null,
+          chapters: [],
+          sourceId: fav.sourceId,
+          sourceName: fav.sourceName || res.sourceName,
+          baseUrl: fav.baseUrl,
+          allRead: false,
+        };
+      }
+
+      const next = getNextPendingChapter([seriesKey], mapped, item.readChapters);
+      return {
+        next,
+        chapters: mapped,
+        sourceId: fav.sourceId,
+        sourceName: fav.sourceName || res.sourceName,
+        baseUrl: fav.baseUrl,
+        allRead: next === null,
+      };
+    },
+    [settings?.sourceHeaders],
+  );
+
+  // Preload pending chapter info whenever the active series or read progress changes
+  useEffect(() => {
+    if (!selectedSeriesItem) {
+      setPendingState(null);
+      return;
+    }
+    let cancelled = false;
+    void loadPendingChapterForSeries(selectedSeriesItem)
+      .then((res) => {
+        if (!cancelled) setPendingState(res);
+      })
+      .catch(() => {
+        if (!cancelled) setPendingState(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedSeriesItem, loadPendingChapterForSeries, progressTick]);
+
+  const handleReadPendingChapter = useCallback(async () => {
+    if (!selectedSeriesItem || openingReader) return;
+    setOpeningReader(true);
+    try {
+      const resolved =
+        pendingState && pendingState.chapters.length > 0
+          ? {
+              ...pendingState,
+              next: getNextPendingChapter(
+                [String(selectedSeriesItem.seriesId)],
+                pendingState.chapters,
+                selectedSeriesItem.readChapters,
+              ),
+            }
+          : await loadPendingChapterForSeries(selectedSeriesItem);
+
+      if (!resolved) {
+        onNotify('Elegí una fuente favorita para abrir el lector directo');
+        onOpenSeries(selectedSeriesItem.seriesId);
+        return;
+      }
+
+      if (resolved.chapters.length === 0) {
+        onNotify('No se encontraron capítulos en la fuente favorita');
+        onOpenSeries(selectedSeriesItem.seriesId);
+        return;
+      }
+
+      if (!resolved.next) {
+        onNotify('No hay capítulos pendientes');
+        return;
+      }
+
+      const next = resolved.next;
+      onOpenReader({
+        seriesId: selectedSeriesItem.seriesId,
+        mangaKey: String(selectedSeriesItem.seriesId),
+        chapterId: next.chapterId,
+        title: selectedSeriesItem.title,
+        chapter: next.chapter,
+        sourceId: next.sourceId,
+        sourceName: next.sourceName || resolved.sourceName,
+        chapterUrl: next.chapterUrl,
+        baseUrl: next.baseUrl || resolved.baseUrl,
+        countryCode: inferCountryCode({
+          origin: selectedSeriesItem.origin,
+          type: selectedSeriesItem.type,
+        }),
+        seriesType: selectedSeriesItem.type,
+        chapters: resolved.chapters,
+      });
+    } catch {
+      onNotify('No se pudo abrir el lector');
+      onOpenSeries(selectedSeriesItem.seriesId);
+    } finally {
+      setOpeningReader(false);
+    }
+  }, [
+    loadPendingChapterForSeries,
+    onNotify,
+    onOpenReader,
+    onOpenSeries,
+    openingReader,
+    pendingState,
+    selectedSeriesItem,
+  ]);
 
   const unlockedClasses = useMemo(() => evaluateUnlockedClasses(rpg), [rpg]);
   const unlockedClassIds = useMemo(() => new Set(unlockedClasses.map((c) => c.id)), [unlockedClasses]);
@@ -76,154 +270,166 @@ export function RpgScreen({
     return myList
       .filter((m) => !isSeriesBlockedByPolicy(m, sensitivePolicy))
       .filter((m) => m.statusInMyList === 'READING')
-      .filter((m) => !dungeonQuery.trim() || m.title.toLowerCase().includes(dungeonQuery.toLowerCase()));
-  }, [myList, dungeonQuery, sensitivePolicy]);
+      .filter((m) => !seriesQuery.trim() || m.title.toLowerCase().includes(seriesQuery.toLowerCase()));
+  }, [myList, seriesQuery, sensitivePolicy]);
 
-  if (inCombatView && (activeMonster || victoryInfo)) {
-    const monster = activeMonster;
-    const hpPct = monster && monster.maxHp > 0 ? Math.max(0, Math.round((monster.hp / monster.maxHp) * 100)) : 0;
-
-    return (
-      <div className="mx-auto max-w-4xl px-4 pt-4 pb-24">
-        <div className="flex items-center justify-between">
-          <h1 className="text-xl font-bold text-white">Combate</h1>
-          <button
-            type="button"
-            onClick={() => {
-              setVictoryInfo(null);
-              setLastHit(null);
-              setInCombatView(false);
-            }}
-            className="rounded-lg border border-white/10 bg-[#1A2233] px-3 py-1.5 text-xs text-white"
-          >
-            Volver al RPG
-          </button>
-        </div>
-
-        {victoryInfo ? (
-          <div className="mt-8 rounded-2xl border border-[#8B5CF6]/40 bg-[#1A2233] p-8 text-center">
-            <Trophy className="mx-auto h-12 w-12 text-[#FFB800]" />
-            <h2 className="mt-3 text-2xl font-extrabold text-[#8B5CF6]">¡Victoria!</h2>
-            <p className="mt-2 text-sm text-white">
-              +{victoryInfo.xp} XP · +{victoryInfo.gold} Oro
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setVictoryInfo(null);
-                setInCombatView(false);
-              }}
-              className="mt-6 rounded-xl bg-[#2D5BFF] px-6 py-2.5 text-sm font-semibold text-white"
-            >
-              Continuar
-            </button>
-          </div>
-        ) : monster ? (
-          <div className="mt-4 space-y-4 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-5">
-            <div className="flex items-center gap-2">
-              <Swords className="h-5 w-5 text-[#8B5CF6]" />
-              <h2 className="text-lg font-bold text-white">{monster.title}</h2>
-            </div>
-
-            <div>
-              <div className="mb-1 flex justify-between text-xs text-[#8A93A6]">
-                <span>HP del Monstruo</span>
-                <span className="font-semibold text-white">
-                  {monster.hp} / {monster.maxHp}
-                </span>
-              </div>
-              <div className="h-3 w-full overflow-hidden rounded-full bg-[#0B0F1A]">
-                <div
-                  className="h-full rounded-full bg-[#EF4444] transition-all duration-300"
-                  style={{ width: `${hpPct}%` }}
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-col items-center py-4">
-              <MangaCover url={monster.coverUrl} title={monster.title} className="h-52 w-36 shadow-xl" />
-              {lastHit && (
-                <span className="mt-3 rounded-full bg-[#EF4444]/20 px-4 py-1 text-sm font-bold text-[#EF4444]">
-                  {lastHit}
-                </span>
-              )}
-              <p className="mt-2 text-xs text-[#8A93A6]">
-                Daño estimado por capítulo: {calculatePlayerDamage(rpg.genreChapters, monster.genres)} HP
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  const res = onAttackMonster();
-                  setLastHit(`¡-${res.damage} HP!`);
-                  if (res.defeated) {
-                    setVictoryInfo({ xp: res.rewardXp, gold: res.rewardGold });
-                  }
-                }}
-                className="rounded-xl bg-[#2D5BFF] py-3 text-sm font-bold text-white transition hover:bg-[#254CE0]"
-              >
-                Leer Capítulo y Atacar
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onRetreatCombat();
-                  setLastHit(null);
-                  setInCombatView(false);
-                }}
-                className="rounded-xl border border-white/10 bg-[#0B0F1A] py-3 text-sm font-semibold text-[#8A93A6] hover:text-white"
-              >
-                Retirada
-              </button>
-            </div>
-          </div>
-        ) : null}
-      </div>
-    );
-  }
+  const xpPercent = Math.min(
+    100,
+    profile.xpToNextLevel > 0 ? Math.round((profile.xp / profile.xpToNextLevel) * 100) : 0,
+  );
+  const xpRemaining = Math.max(0, profile.xpToNextLevel - profile.xp);
+  const selectedXpPerChapter = selectedSeriesItem
+    ? calculateChapterXP({
+        seriesType: selectedSeriesItem.type,
+        countryCode: inferCountryCode({
+          origin: selectedSeriesItem.origin,
+          type: selectedSeriesItem.type,
+        }),
+      })
+    : 10;
 
   return (
     <div className="mx-auto max-w-4xl pb-24">
       <AppHeader
         title="Modo RPG"
-        subtitle="Progresión por lectura, radar de géneros, clases emergentes y combates"
+        subtitle="Leé capítulos para ganar XP, subir de nivel y mantener tu racha diaria"
         username={username}
       />
 
+      {/* Perfil RPG: XP, Nivel, Capítulos y Racha */}
       <div className="mx-4 mt-2 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <p className="text-xl font-extrabold text-[#8B5CF6]">Nivel {rpg.level}</p>
-            <p className="text-xs text-[#8A93A6]">
-              XP: {rpg.xp} / {rpg.maxXp}
-            </p>
-          </div>
-          <div className="h-2.5 w-36 overflow-hidden rounded-full bg-[#0B0F1A]">
-            <div
-              className="h-full rounded-full bg-[#8B5CF6]"
-              style={{ width: `${Math.min(100, Math.round((rpg.xp / rpg.maxXp) * 100))}%` }}
-            />
-          </div>
+        <div className="mb-2 flex items-center justify-between">
+          <span className="text-xs font-medium text-[#8A93A6]">Experiencia</span>
+          <span className="text-sm font-bold text-[#A78BFA]">
+            {profile.xp} / {profile.xpToNextLevel} XP
+          </span>
         </div>
-        <div className="mt-4 grid grid-cols-3 gap-2 border-t border-white/[0.06] pt-3 text-xs">
-          <div className="flex items-center gap-1.5 text-white">
-            <Coins className="h-4 w-4 text-[#FFB800]" />
-            <span>Oro: {rpg.gold}</span>
+        <div className="h-3 w-full overflow-hidden rounded-full bg-[#0B0F1A]">
+          <div
+            className="h-full rounded-full bg-[#8B5CF6] transition-all duration-300"
+            style={{ width: `${xpPercent}%` }}
+          />
+        </div>
+        <p className="mt-2 text-xs text-[#8A93A6]">
+          Nivel {profile.level} · {xpRemaining} XP para el siguiente nivel
+        </p>
+
+        <div className="mt-4 grid grid-cols-3 gap-2.5">
+          <div className="rounded-xl bg-[#0B0F1A] p-3 text-center">
+            <p className="text-[11px] text-[#8A93A6]">Nivel</p>
+            <p className="mt-0.5 text-xl font-extrabold text-[#A78BFA]">{profile.level}</p>
           </div>
-          <div className="flex items-center gap-1.5 text-white">
-            <Flame className="h-4 w-4 text-[#EF4444]" />
-            <span>Energía: {rpg.energy}</span>
+          <div className="rounded-xl bg-[#0B0F1A] p-3 text-center">
+            <p className="text-[11px] text-[#8A93A6]">Capítulos</p>
+            <p className="mt-0.5 text-xl font-extrabold text-[#60A5FA]">{profile.chaptersRead}</p>
           </div>
-          <div className="flex items-center gap-1.5 text-white">
-            <Trophy className="h-4 w-4 text-[#8B5CF6]" />
-            <span>Logros: {unlockedAchievements.size}</span>
+          <div className="rounded-xl bg-[#0B0F1A] p-3 text-center">
+            <p className="text-[11px] text-[#8A93A6]">Racha</p>
+            <p className="mt-0.5 inline-flex items-center justify-center gap-1 text-xl font-extrabold text-[#34D399]">
+              {profile.streak}
+              <Flame className="h-4 w-4 text-[#F97316]" />
+            </p>
           </div>
         </div>
       </div>
 
-      <div className="mx-4 mt-3 grid grid-cols-3 rounded-xl border border-white/[0.06] bg-[#1A2233] p-1">
+      {/* Serie activa para leer y ganar XP */}
+      <div className="mx-4 mt-4">
+        {selectedSeriesItem ? (
+          <div className="rounded-2xl border border-[#8B5CF6]/40 bg-[#1A2233] p-5">
+            <div className="flex items-start justify-between gap-3">
+              <h2 className="text-lg font-bold text-white">{selectedSeriesItem.title}</h2>
+              <button
+                type="button"
+                onClick={() => setShowSeriesModal(true)}
+                className="shrink-0 rounded-lg border border-white/10 bg-[#0B0F1A] px-2.5 py-1 text-[11px] font-semibold text-[#A3AFC4] hover:text-white"
+              >
+                Cambiar serie
+              </button>
+            </div>
+
+            <div className="mt-4 flex justify-center">
+              <MangaCover
+                url={selectedSeriesItem.coverUrl}
+                title={selectedSeriesItem.title}
+                className="h-60 w-44 rounded-xl shadow-xl"
+              />
+            </div>
+
+            <div className="mt-4 rounded-xl bg-[#0B0F1A] p-3.5">
+              <p className="text-xs text-[#8A93A6]">Próximo capítulo:</p>
+              {pendingState?.allRead ? (
+                <p className="mt-1 text-base font-bold text-[#34D399]">
+                  ✓ Estás al día · sin capítulos pendientes
+                </p>
+              ) : pendingState?.next ? (
+                <>
+                  <p className="mt-1 text-base font-bold text-white">
+                    Capítulo {pendingState.next.chapter}
+                    {pendingState.next.title ? `: ${pendingState.next.title}` : ''}
+                  </p>
+                  <p className="mt-1 text-xs text-[#A78BFA]">
+                    +{selectedXpPerChapter} XP al terminar
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="mt-1 text-base font-bold text-white">
+                    Capítulo {(selectedSeriesItem.readChapters || 0) + 1}
+                  </p>
+                  <p className="mt-1 text-xs text-[#8A93A6]">
+                    +{selectedXpPerChapter} XP al terminar
+                    {!getFavoriteSource(String(selectedSeriesItem.seriesId))
+                      ? ' · elegí una fuente favorita para abrir directo'
+                      : ''}
+                  </p>
+                </>
+              )}
+            </div>
+
+            <div className="mt-4 flex gap-2.5">
+              <button
+                type="button"
+                disabled={openingReader || Boolean(pendingState?.allRead)}
+                onClick={() => void handleReadPendingChapter()}
+                className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#8B5CF6] py-3.5 text-sm font-bold text-white transition hover:bg-[#7C3AED] disabled:opacity-60"
+              >
+                {openingReader ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <BookOpen className="h-4 w-4" />
+                )}
+                <span>
+                  {openingReader
+                    ? 'Abriendo lector...'
+                    : pendingState?.allRead
+                      ? 'Al día'
+                      : 'Leer Capítulo'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={onClearSeries}
+                className="rounded-xl border border-white/10 bg-[#0B0F1A] px-3.5 py-3 text-xs font-semibold text-[#8A93A6] hover:text-white"
+              >
+                Quitar
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setShowSeriesModal(true)}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#8B5CF6] py-3.5 text-sm font-bold text-white transition hover:bg-[#7C3AED]"
+          >
+            <BookOpen className="h-4 w-4" />
+            <span>Elegir Serie para Leer</span>
+          </button>
+        )}
+      </div>
+
+      {/* Tabs: Radar, Clases, Logros */}
+      <div className="mx-4 mt-4 grid grid-cols-3 rounded-xl border border-white/[0.06] bg-[#1A2233] p-1">
         {(
           [
             ['radar', 'Radar'],
@@ -275,7 +481,9 @@ export function RpgScreen({
                 <div
                   key={cls.id}
                   className={`rounded-xl border p-3.5 ${
-                    unlocked ? 'border-[#8B5CF6]/60 bg-[#1A2233]' : 'border-white/[0.06] bg-[#1A2233]/50 opacity-70'
+                    unlocked
+                      ? 'border-[#8B5CF6]/60 bg-[#1A2233]'
+                      : 'border-white/[0.06] bg-[#1A2233]/50 opacity-70'
                   }`}
                 >
                   <div className="flex items-center justify-between">
@@ -309,10 +517,16 @@ export function RpgScreen({
                 <div
                   key={ach.id}
                   className={`flex items-center gap-3 rounded-xl border p-3.5 ${
-                    unlocked ? 'border-[#FFB800]/50 bg-[#1A2233]' : 'border-white/[0.06] bg-[#1A2233]/60 opacity-70'
+                    unlocked
+                      ? 'border-[#FFB800]/50 bg-[#1A2233]'
+                      : 'border-white/[0.06] bg-[#1A2233]/60 opacity-70'
                   }`}
                 >
-                  <Award className={`h-6 w-6 shrink-0 ${unlocked ? 'text-[#FFB800]' : 'text-[#5F6B80]'}`} />
+                  {unlocked ? (
+                    <Trophy className="h-6 w-6 shrink-0 text-[#FFB800]" />
+                  ) : (
+                    <Award className="h-6 w-6 shrink-0 text-[#5F6B80]" />
+                  )}
                   <div className="flex-1">
                     <h3 className="text-sm font-bold text-white">{ach.title}</h3>
                     <p className="text-xs text-[#8A93A6]">{ach.description}</p>
@@ -325,48 +539,23 @@ export function RpgScreen({
         )}
       </div>
 
-      <div className="mx-4 mt-4">
-        {activeMonster ? (
-          <div className="rounded-2xl border border-[#8B5CF6]/40 bg-[#1A2233] p-4">
-            <div className="flex items-center gap-2">
-              <ShieldAlert className="h-5 w-5 text-[#8B5CF6]" />
-              <h3 className="text-sm font-bold text-white">{activeMonster.title}</h3>
-            </div>
-            <p className="mt-1 text-xs text-[#8A93A6]">
-              HP: {activeMonster.hp} / {activeMonster.maxHp}
-            </p>
-            <button
-              type="button"
-              onClick={() => setInCombatView(true)}
-              className="mt-3 w-full rounded-xl bg-[#8B5CF6] py-2.5 text-sm font-bold text-white transition hover:bg-[#7C3AED]"
-            >
-              Ir a Combatir
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setShowDungeonModal(true)}
-            className="w-full rounded-xl bg-[#8B5CF6] py-3 text-sm font-bold text-white transition hover:bg-[#7C3AED]"
-          >
-            Buscar Mazmorra
-          </button>
-        )}
-      </div>
-
-      {showDungeonModal && (
+      {showSeriesModal && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center sm:p-4">
           <div className="w-full max-w-md rounded-t-2xl border border-white/10 bg-[#1A2233] p-5 sm:rounded-2xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">Elige tu mazmorra</h3>
-              <button type="button" onClick={() => setShowDungeonModal(false)} className="text-[#8A93A6] hover:text-white">
+              <h3 className="text-base font-bold text-white">Elige una serie para leer</h3>
+              <button
+                type="button"
+                onClick={() => setShowSeriesModal(false)}
+                className="text-[#8A93A6] hover:text-white"
+              >
                 <X className="h-5 w-5" />
               </button>
             </div>
             <input
               type="text"
-              value={dungeonQuery}
-              onChange={(e) => setDungeonQuery(e.target.value)}
+              value={seriesQuery}
+              onChange={(e) => setSeriesQuery(e.target.value)}
               placeholder="Buscar en tu lista..."
               className="mt-3 w-full rounded-xl border border-white/10 bg-[#0B0F1A] px-3 py-2 text-sm text-white placeholder-[#5F6B80] outline-none"
             />
@@ -381,9 +570,8 @@ export function RpgScreen({
                     key={item.id}
                     type="button"
                     onClick={() => {
-                      onStartCombat(item);
-                      setShowDungeonModal(false);
-                      setInCombatView(true);
+                      onSelectSeries(item);
+                      setShowSeriesModal(false);
                     }}
                     className="flex w-full items-center gap-3 rounded-xl border border-white/[0.06] bg-[#0B0F1A] p-2.5 text-left hover:border-[#8B5CF6]"
                   >
