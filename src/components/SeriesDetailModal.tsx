@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { getCachedCover, safeExternalUrl } from '../api';
 import { useBackgroundSearch } from '../hooks/useBackgroundSearch';
+import { useBackButtonLayer } from '../hooks/useBackButton';
 import { useMangaDetails } from '../hooks/useMangaDetails';
 import { getOriginFlag } from '../origin';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
@@ -49,6 +50,7 @@ export function SeriesDetailModal({
   installedSources,
   initialTab,
   skipDetails = false,
+  active = true,
   onUpdateSettings,
   onOpenSourcesManager,
   onTogglePin,
@@ -70,6 +72,7 @@ export function SeriesDetailModal({
   installedSources: CatalogSourceItem[];
   initialTab?: 'info' | 'sources';
   skipDetails?: boolean;
+  active?: boolean;
   onUpdateSettings?: (next: AccountSettings) => void;
   onOpenSourcesManager?: (tab?: 'installed' | 'catalog') => void;
   onTogglePin?: (sourceId: string) => void;
@@ -81,6 +84,7 @@ export function SeriesDetailModal({
   onSyncReadProgress?: (seriesId: number, chapter: number) => void;
   onNotify?: (message: string) => void;
 }) {
+  useBackButtonLayer('modal', active, onClose, 'manga');
   const [selectedTab, setSelectedTab] = useState<'info' | 'sources'>(
     skipDetails ? 'sources' : (initialTab ?? (directSourceManga ? 'sources' : 'info')),
   );

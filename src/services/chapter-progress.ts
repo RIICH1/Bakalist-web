@@ -1,4 +1,6 @@
 const PROGRESS_KEY = 'bakalist-chapter-progress';
+// Permanent per-series last-chapter summary key — protected in safeStorage.ts
+const SERIES_PROGRESS_KEY = 'bakalist-series-progress';
 
 export interface ChapterProgress {
   seriesId: string;
@@ -7,9 +9,17 @@ export interface ChapterProgress {
   readAt: string; // ISO date
   pagesRead: number;
   totalPages: number;
+  seriesTitle?: string;
+}
+
+export interface SeriesProgressEntry {
+  lastChapter: number;
+  lastReadAt: string; // ISO date
+  title?: string;
 }
 
 type ProgressMap = Record<string, Record<string, ChapterProgress>>;
+type SeriesProgressMap = Record<string, SeriesProgressEntry>;
 type Listener = () => void;
 
 const listeners = new Set<Listener>();
@@ -44,6 +54,25 @@ function writeAll(all: ProgressMap): void {
   }
 }
 
+function readAllSeriesProgress(): SeriesProgressMap {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const parsed = JSON.parse(localStorage.getItem(SERIES_PROGRESS_KEY) || '{}');
+    return parsed && typeof parsed === 'object' ? (parsed as SeriesProgressMap) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeAllSeriesProgress(map: SeriesProgressMap): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(SERIES_PROGRESS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export function subscribeChapterProgress(listener: Listener): () => void {
   listeners.add(listener);
   return () => {
@@ -57,6 +86,32 @@ export function getChapterProgress(seriesId: string): Map<string, ChapterProgres
   return new Map(Object.entries(all[seriesId] || {}));
 }
 
+export function saveSeriesProgress(
+  seriesId: string,
+  chapterNumber: string | number,
+  title?: string,
+): void {
+  if (!seriesId) return;
+  const parsed = Number.parseFloat(String(chapterNumber ?? '0'));
+  if (!Number.isFinite(parsed) || parsed <= 0) return;
+
+  const map = readAllSeriesProgress();
+  const prev = map[seriesId];
+  const nextChapter = Math.max(prev?.lastChapter ?? 0, parsed);
+  map[seriesId] = {
+    lastChapter: nextChapter,
+    lastReadAt: new Date().toISOString(),
+    title: title?.trim() || prev?.title,
+  };
+  writeAllSeriesProgress(map);
+}
+
+export function getLocalSeriesProgress(seriesId: string): SeriesProgressEntry | null {
+  if (!seriesId) return null;
+  const map = readAllSeriesProgress();
+  return map[seriesId] ?? null;
+}
+
 export function markChapterAsRead(progress: ChapterProgress): void {
   if (!progress.seriesId || !progress.chapterId) return;
   const all = readAll();
@@ -64,7 +119,14 @@ export function markChapterAsRead(progress: ChapterProgress): void {
     all[progress.seriesId] = {};
   }
   all[progress.seriesId][progress.chapterId] = progress;
+  saveSeriesProgress(progress.seriesId, progress.chapterNumber, progress.seriesTitle);
   writeAll(all);
+  console.log(
+    '[Progress] Guardado local:',
+    progress.seriesTitle || progress.seriesId,
+    'cap',
+    progress.chapterNumber,
+  );
 }
 
 export function isChapterRead(seriesId: string, chapterId: string): boolean {
@@ -77,6 +139,44 @@ export function getReadChaptersCount(seriesId: string): number {
   if (!seriesId) return 0;
   const all = readAll();
   return Object.keys(all[seriesId] || {}).length;
+}
+
+/**
+ * Returns the highest known local chapter progress for a series, taking the max of:
+ * - `bakalist-series-progress[seriesId].lastChapter`
+ * - highest `chapterNumber` inside `bakalist-chapter-progress[seriesId]`
+ * - count of locally marked chapters
+ */
+export function getMaxLocalChapter(seriesId: string): number {
+  if (!seriesId) return 0;
+  let maxCh = 0;
+
+  const summary = getLocalSeriesProgress(seriesId);
+  if (summary && Number.isFinite(summary.lastChapter) && summary.lastChapter > maxCh) {
+    maxCh = summary.lastChapter;
+  }
+
+  const all = readAll();
+  const entries = Object.values(all[seriesId] || {});
+  if (entries.length > maxCh) {
+    maxCh = entries.length;
+  }
+  for (const e of entries) {
+    const n = Number.parseFloat(String(e?.chapterNumber ?? '0'));
+    if (Number.isFinite(n) && n > maxCh) {
+      maxCh = n;
+    }
+  }
+  return Math.floor(maxCh);
+}
+
+/**
+ * Returns the effective displayed progress: always max(local, remote).
+ */
+export function getEffectiveProgress(seriesId: string, remoteChapters = 0): number {
+  const localMax = getMaxLocalChapter(seriesId);
+  const safeRemote = Number.isFinite(remoteChapters) && remoteChapters > 0 ? Math.floor(remoteChapters) : 0;
+  return Math.max(localMax, safeRemote);
 }
 
 /**
@@ -113,6 +213,10 @@ export function getNextPendingChapter<
   let maxReadNum = Math.max(0, minCompletedChapterNumber || 0);
   for (const id of seriesIds) {
     if (!id) continue;
+    const summary = getLocalSeriesProgress(id);
+    if (summary && summary.lastChapter > maxReadNum) {
+      maxReadNum = summary.lastChapter;
+    }
     const progress = getChapterProgress(id);
     for (const [chapterId, entry] of progress.entries()) {
       readIds.add(chapterId);

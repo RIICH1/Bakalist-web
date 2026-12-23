@@ -63,103 +63,103 @@ export function BottomNav({
   onSelect: (dest: TopDestination) => void;
   onSelectAnime?: (tab: AnimeTabId) => void;
 }) {
-  if (mode === 'anime') {
-    return (
-      <nav className="fixed right-0 bottom-0 left-0 z-40 border-t border-white/[0.06] bg-[#0B0F1A]/95 backdrop-blur-md">
-        <div className="mx-auto grid h-[70px] max-w-4xl grid-cols-6 items-center px-1">
-          {ANIME_NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = animeCurrent === item.id;
-            const showBadge = item.id === 'account' && (hasAppUpdate || pendingExtUpdatesCount > 0);
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSelectAnime?.(item.id)}
-                className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 transition ${
-                  active ? 'text-[#8B5CF6]' : 'text-white/60 hover:text-white'
-                }`}
-              >
-                <div className="relative">
-                  <Icon className="h-5 w-5" />
-                  {item.id === 'account' && activeSearchesCount > 0 ? (
-                    <SearchBadge count={activeSearchesCount} />
-                  ) : (
-                    showBadge && (
-                      <span
-                        title={
-                          pendingExtUpdatesCount > 0
-                            ? `${pendingExtUpdatesCount} actualizaciones de extensiones pendientes`
-                            : 'Nueva actualización disponible'
-                        }
-                        className="absolute -top-0.5 -right-1 h-2 w-2 rounded-full bg-[#EF4444] ring-2 ring-[#0B0F1A]"
-                      />
-                    )
-                  )}
-                </div>
-                <span className="text-[10px] font-medium">{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
-    );
-  }
+  const isAnime = mode === 'anime';
 
   return (
     <nav className="fixed right-0 bottom-0 left-0 z-40 border-t border-white/[0.06] bg-[#0B0F1A]/95 backdrop-blur-md">
-      <div className="mx-auto grid h-[70px] max-w-4xl grid-cols-7 items-center px-1">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          if (item.id === 'rpg') {
-            const active = current === 'rpg';
-            return (
-              <div key={item.id} className="flex flex-col items-center justify-center">
+      <div
+        className={`mx-auto grid h-[70px] max-w-4xl items-center px-1 transition-all duration-200 ${
+          isAnime ? 'grid-cols-6' : 'grid-cols-7'
+        }`}
+      >
+        {isAnime
+          ? ANIME_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = animeCurrent === item.id;
+              const showBadge =
+                item.id === 'account' && (hasAppUpdate || pendingExtUpdatesCount > 0);
+              return (
                 <button
+                  key={`anime-${item.id}`}
                   type="button"
-                  onClick={() => onSelect('rpg')}
-                  aria-label="RPG"
-                  className={`-mt-5 flex h-13 w-13 items-center justify-center rounded-full bg-[#8B5CF6] text-white shadow-lg shadow-[#8B5CF6]/40 transition hover:scale-105 ${
-                    active ? 'ring-2 ring-white/80' : ''
+                  onClick={() => onSelectAnime?.(item.id)}
+                  className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 transition ${
+                    active ? 'text-[#8B5CF6]' : 'text-white/60 hover:text-white'
                   }`}
                 >
-                  <Icon className="h-6 w-6" />
+                  <div className="relative">
+                    <Icon className="h-5 w-5" />
+                    {item.id === 'account' && activeSearchesCount > 0 ? (
+                      <SearchBadge count={activeSearchesCount} />
+                    ) : (
+                      showBadge && (
+                        <span
+                          title={
+                            pendingExtUpdatesCount > 0
+                              ? `${pendingExtUpdatesCount} actualizaciones de extensiones pendientes`
+                              : 'Nueva actualización disponible'
+                          }
+                          className="absolute -top-0.5 -right-1 h-2 w-2 rounded-full bg-[#EF4444] ring-2 ring-[#0B0F1A]"
+                        />
+                      )
+                    )}
+                  </div>
+                  <span className="text-[10px] font-medium">{item.label}</span>
                 </button>
-              </div>
-            );
-          }
-          const active = current === item.id;
-          const showBadge = item.id === 'account' && (hasAppUpdate || pendingExtUpdatesCount > 0);
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onSelect(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 transition ${
-                active ? 'text-[#8B5CF6]' : 'text-white/60 hover:text-white'
-              }`}
-            >
-              <div className="relative">
-                <Icon className="h-5 w-5" />
-                {item.id === 'account' && activeSearchesCount > 0 ? (
-                  <SearchBadge count={activeSearchesCount} />
-                ) : (
-                  showBadge && (
-                    <span
-                      title={
-                        pendingExtUpdatesCount > 0
-                          ? `${pendingExtUpdatesCount} actualizaciones de extensiones pendientes`
-                          : 'Nueva actualización disponible'
-                      }
-                      className="absolute -top-0.5 -right-1 h-2 w-2 rounded-full bg-[#EF4444] ring-2 ring-[#0B0F1A]"
-                    />
-                  )
-                )}
-              </div>
-              <span className="text-[10px] font-medium">{item.label}</span>
-            </button>
-          );
-        })}
+              );
+            })
+          : NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              if (item.id === 'rpg') {
+                const active = current === 'rpg';
+                return (
+                  <div key={`manga-${item.id}`} className="flex flex-col items-center justify-center">
+                    <button
+                      type="button"
+                      onClick={() => onSelect('rpg')}
+                      aria-label="RPG"
+                      className={`-mt-5 flex h-13 w-13 items-center justify-center rounded-full bg-[#8B5CF6] text-white shadow-lg shadow-[#8B5CF6]/40 transition hover:scale-105 ${
+                        active ? 'ring-2 ring-white/80' : ''
+                      }`}
+                    >
+                      <Icon className="h-6 w-6" />
+                    </button>
+                  </div>
+                );
+              }
+              const active = current === item.id;
+              const showBadge =
+                item.id === 'account' && (hasAppUpdate || pendingExtUpdatesCount > 0);
+              return (
+                <button
+                  key={`manga-${item.id}`}
+                  type="button"
+                  onClick={() => onSelect(item.id)}
+                  className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 transition ${
+                    active ? 'text-[#8B5CF6]' : 'text-white/60 hover:text-white'
+                  }`}
+                >
+                  <div className="relative">
+                    <Icon className="h-5 w-5" />
+                    {item.id === 'account' && activeSearchesCount > 0 ? (
+                      <SearchBadge count={activeSearchesCount} />
+                    ) : (
+                      showBadge && (
+                        <span
+                          title={
+                            pendingExtUpdatesCount > 0
+                              ? `${pendingExtUpdatesCount} actualizaciones de extensiones pendientes`
+                              : 'Nueva actualización disponible'
+                          }
+                          className="absolute -top-0.5 -right-1 h-2 w-2 rounded-full bg-[#EF4444] ring-2 ring-[#0B0F1A]"
+                        />
+                      )
+                    )}
+                  </div>
+                  <span className="text-[10px] font-medium">{item.label}</span>
+                </button>
+              );
+            })}
       </div>
     </nav>
   );

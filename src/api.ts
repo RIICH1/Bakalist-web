@@ -25,6 +25,8 @@ import { getOriginFlag } from './origin';
 import { extractMuAvatarUrl } from './sensitive';
 import { safeRemoveItem, safeSetItem } from './utils/safeStorage';
 import { extractCoverUrl } from './services/bakaupdates-covers';
+import { updateBakaUpdatesProgress } from './services/baka-updates';
+import { getMaxLocalChapter, saveSeriesProgress } from './services/chapter-progress';
 import {
   getCachedMangaInfo,
   setCachedMangaInfo,
@@ -899,6 +901,48 @@ export async function fetchSeriesDetail(seriesId: number, titleHint?: string): P
   }
 }
 
+function mergeWithLocalProgress(
+  remoteItems: MyListItem[],
+  token: string,
+): MyListItem[] {
+  const localById = new Map<number, MyListItem>();
+  for (const l of loadLocalMyList()) {
+    localById.set(l.seriesId, l);
+  }
+
+  return remoteItems.map((remote) => {
+    const prevLocal = localById.get(remote.seriesId);
+    const localMax = Math.max(
+      prevLocal?.readChapters ?? 0,
+      getMaxLocalChapter(String(remote.seriesId)),
+    );
+    const remoteMax = Math.max(0, Math.floor(remote.readChapters || 0));
+
+    if (localMax > remoteMax) {
+      console.log(
+        '[Sync] Local más reciente:',
+        remote.title,
+        localMax,
+        '>',
+        remoteMax,
+      );
+      void updateBakaUpdatesProgress(token, remote.seriesId, localMax, remote.listId).catch(
+        (e) => console.warn('[Sync] Falló subir progreso local:', remote.title, e),
+      );
+      return {
+        ...remote,
+        readChapters: localMax,
+        updatedAt: Math.max(remote.updatedAt, prevLocal?.updatedAt ?? 0),
+      };
+    }
+
+    if (remoteMax > localMax) {
+      saveSeriesProgress(String(remote.seriesId), remoteMax, remote.title);
+    }
+    return remote;
+  });
+}
+
 export async function syncMyListFromServer(): Promise<{
   items: MyListItem[];
   sessionExpired?: boolean;
@@ -912,7 +956,8 @@ export async function syncMyListFromServer(): Promise<{
   if (isCapacitorNative()) {
     try {
       const items = await muSyncMyListDirect(token);
-      const hydrated = hydrateListCovers(items);
+      const merged = mergeWithLocalProgress(items, token);
+      const hydrated = hydrateListCovers(merged);
       saveLocalMyList(hydrated);
       queryClient.setQueryData(['bakaupdates', 'mylist'], hydrated);
       return { items: hydrated };
@@ -930,7 +975,8 @@ export async function syncMyListFromServer(): Promise<{
   try {
     const data = await apiFetch<{ items?: MyListItem[] }>('/api/web/mylist');
     if (Array.isArray(data.items)) {
-      const hydrated = hydrateListCovers(data.items);
+      const merged = mergeWithLocalProgress(data.items, token);
+      const hydrated = hydrateListCovers(merged);
       saveLocalMyList(hydrated);
       queryClient.setQueryData(['bakaupdates', 'mylist'], hydrated);
       return { items: hydrated };

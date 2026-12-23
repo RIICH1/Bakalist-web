@@ -4,7 +4,7 @@ import type { AccountSettings, ListStatus, MyListItem, UserProfile, ViewMode } f
 import { getOriginFlag } from '../origin';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from '../sensitive';
 import { getAddedAt } from '../services/mylist-storage';
-import { getReadChaptersCount, subscribeChapterProgress } from '../services/chapter-progress';
+import { getEffectiveProgress, subscribeChapterProgress } from '../services/chapter-progress';
 import { AppHeader, FilterChip, MangaCover, OriginFlag, ViewToggle } from './Common';
 
 const STATUS_TABS: Array<{ id: ListStatus; label: string }> = [
@@ -352,9 +352,9 @@ export function MyListScreen({
           <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-5">
             {filtered.map((item) => {
               void progressVersion;
-              const effectiveRead = Math.max(
+              const effectiveRead = getEffectiveProgress(
+                String(item.seriesId),
                 item.readChapters,
-                getReadChaptersCount(String(item.seriesId)),
               );
               return (
               <button
@@ -379,9 +379,9 @@ export function MyListScreen({
           <div className="space-y-2">
             {filtered.map((item) => {
               void progressVersion;
-              const effectiveRead = Math.max(
+              const effectiveRead = getEffectiveProgress(
+                String(item.seriesId),
                 item.readChapters,
-                getReadChaptersCount(String(item.seriesId)),
               );
               const total = item.totalChapters;
               const pct = total && total > 0 ? Math.min(100, Math.round((effectiveRead / total) * 100)) : null;

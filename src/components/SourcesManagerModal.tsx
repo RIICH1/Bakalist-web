@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { fetchSourcesCatalog } from '../api';
+import { useBackButtonLayer } from '../hooks/useBackButton';
 import { useExtensionUpdates } from '../hooks/useExtensionUpdates';
 import {
   detectCachedAndInstalledExtensions,
@@ -53,6 +54,7 @@ export function SourcesManagerModal({
   settings,
   user,
   initialTab = 'installed',
+  active = true,
   onClose,
   onInstall,
   onInstallBatch,
@@ -66,6 +68,7 @@ export function SourcesManagerModal({
   settings: AccountSettings;
   user?: UserProfile | null;
   initialTab?: 'installed' | 'catalog';
+  active?: boolean;
   onClose: () => void;
   onInstall: (src: CatalogSourceItem) => void;
   onInstallBatch?: (items: CatalogSourceItem[]) => void;
@@ -75,6 +78,7 @@ export function SourcesManagerModal({
   onUpdateSettings: (next: AccountSettings) => void;
   onOpenGlobalSearch?: () => void;
 }) {
+  useBackButtonLayer('modal', active, onClose, 'manga');
   const [activeTab, setActiveTab] = useState<'installed' | 'catalog' | 'native'>(initialTab);
   const [catalog, setCatalog] = useState<CatalogSourceItem[]>([]);
   const [catalogTotal, setCatalogTotal] = useState(0);

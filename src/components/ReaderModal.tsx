@@ -42,6 +42,7 @@ import {
   saveReaderSettings,
   type ReaderSettings as ReaderSettingsData,
 } from '../services/reader-settings';
+import { useBackButtonLayer, type BackLayerScope } from '../hooks/useBackButton';
 import { getChapterStateKey, useAppStore } from '../store/appStore';
 import type { ReaderChapterItem, SourceCustomHeaders } from '../types';
 import { getRefererForSource } from './ProxyImage';
@@ -68,6 +69,8 @@ export function ReaderModal({
   chapters,
   listId,
   customHeaders,
+  active = true,
+  backScope = 'global',
   onSelectChapter,
   onClose,
   onMarkRead,
@@ -88,6 +91,8 @@ export function ReaderModal({
   chapters?: ReaderChapterItem[];
   listId?: number;
   customHeaders?: SourceCustomHeaders;
+  active?: boolean;
+  backScope?: BackLayerScope;
   onSelectChapter?: (next: ReaderChapterItem) => void;
   onClose: () => void;
   onMarkRead: (seriesId: number, chapter: number) => void;
@@ -536,6 +541,7 @@ export function ReaderModal({
         readAt,
         pagesRead: block.pages.length,
         totalPages: block.pages.length,
+        seriesTitle: title,
       };
 
       // 1. Mark read locally (both mangaKey and numeric seriesId)
@@ -764,12 +770,37 @@ export function ReaderModal({
     }
   }, [activeBlock, currentPage, finalizeChapter, isAtEnd, isPagedMode, isWebtoonMode, loading]);
 
+  const handleBackClose = useCallback(() => {
+    if (showSettings) {
+      setShowSettings(false);
+      return;
+    }
+    console.log('[Reader] Cerrando por back button');
+    if (
+      activeBlock &&
+      restoredChapterRef.current &&
+      !finalizedChaptersRef.current.has(activeBlock.chapterKey)
+    ) {
+      setReadPosition(
+        seriesSettingsKey,
+        activeBlock.chapterId,
+        currentPage,
+        effectiveSettings.readingMode,
+      );
+    }
+    flushReadPosition();
+    onClose();
+  }, [activeBlock, currentPage, effectiveSettings.readingMode, onClose, seriesSettingsKey, showSettings]);
+
+  useBackButtonLayer('reader', active, handleBackClose, backScope);
+
   // Keyboard navigation
   useEffect(() => {
+    if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (showSettings) setShowSettings(false);
-        else onClose();
+        else handleBackClose();
         return;
       }
       if (showSettings || loading || !activeBlock || activeBlock.pages.length === 0) return;
@@ -787,7 +818,7 @@ export function ReaderModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeBlock, isPagedMode, isRtlMode, loading, onClose, showSettings]);
+  }, [active, activeBlock, handleBackClose, isPagedMode, isRtlMode, loading, showSettings]);
 
   const getPageSrc = useCallback(
     (block: ChapterBlock, rawSrc: string, idx: number): string => {

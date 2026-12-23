@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useBackButtonLayer } from '../hooks/useBackButton';
 import {
   ArrowLeft,
   BarChart3,
@@ -222,6 +223,16 @@ export function AnimeInfoModal({
   const [tab, setTab] = useState<ModalTab>('info');
   const [navStack, setNavStack] = useState<NavTarget[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
+
+  const handleBackClose = useCallback(() => {
+    if (navStack.length > 0) {
+      setNavStack((prev) => prev.slice(0, -1));
+      return;
+    }
+    onClose();
+  }, [navStack.length, onClose]);
+
+  useBackButtonLayer('modal', true, handleBackClose, 'anime');
 
   const [details, setDetails] = useState<RichAnimeDetails | null>(null);
   const [malStats, setMalStats] = useState<MalAnimeStats | null>(null);

@@ -18,6 +18,7 @@ import {
   Tv,
 } from 'lucide-react';
 import { isNativeRuntime } from '../nativeHttp';
+import { useBackButtonLayer } from '../hooks/useBackButton';
 import { useSettings } from '../hooks/useSettings';
 import { getViewerProfile } from '../services/anilist-token';
 import { ANN_LOGIN_HONEST_NOTE, getAnnMyAnimeUrl } from '../services/ann-auth';
@@ -42,7 +43,14 @@ const REGION_OPTIONS = [
   { code: 'US', label: 'Estados Unidos (US)' },
 ];
 
-export function SettingsTab({ onBack }: { onBack?: () => void }) {
+export function SettingsTab({
+  onBack,
+  active = true,
+}: {
+  onBack?: () => void;
+  active?: boolean;
+}) {
+  useBackButtonLayer('settings', active && Boolean(onBack), () => onBack?.(), 'global');
   const { settings, update, save, saveImmediate, loading, pending, savedNotice, error } =
     useSettings();
   const annProfileUrl = getAnnMyAnimeUrl(settings.annUsername || '');

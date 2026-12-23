@@ -340,11 +340,6 @@ export const useAppStore = create<AppStore>()(
         accountSection: state.accountSection,
         rankingMode: state.rankingMode,
         exploreQuery: state.exploreQuery,
-        detailSeriesId: state.detailSeriesId,
-        detailInitialTab: state.detailInitialTab,
-        detailSkipInfo: state.detailSkipInfo,
-        clickedReleasePreview: state.clickedReleasePreview,
-        directSourceManga: state.directSourceManga,
         scrollPositions: state.scrollPositions,
         lastLoadedReleasesAt: state.lastLoadedReleasesAt,
         lastLoadedExploreAt: state.lastLoadedExploreAt,
@@ -385,19 +380,8 @@ export const useAppStore = create<AppStore>()(
           }
           state.workspaceByManga = trimmed;
         }
-        const hasValidSeriesId =
-          state.detailSeriesId === null ||
-          (typeof state.detailSeriesId === 'number' &&
-            Number.isFinite(state.detailSeriesId) &&
-            state.detailSeriesId >= 0);
-        const hasBrokenDirectManga =
-          Boolean(state.directSourceManga) &&
-          (!state.directSourceManga?.sourceId ||
-            !state.directSourceManga?.url ||
-            !state.directSourceManga?.title);
-        if (!hasValidSeriesId || hasBrokenDirectManga) {
-          state.clearDetailState();
-        }
+        // Never auto-reopen the last manga after switching modes or reloading
+        state.clearDetailState();
       },
     },
   ),

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useSyncExternalStore } from 'react';
 
 export type AppMode = 'manga' | 'anime';
 
@@ -14,31 +14,66 @@ export function readStoredAppMode(): AppMode {
   }
 }
 
+let currentMode: AppMode = readStoredAppMode();
+const listeners = new Set<() => void>();
+
+function notifyListeners(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function getSnapshot(): AppMode {
+  return currentMode;
+}
+
+function getServerSnapshot(): AppMode {
+  return 'manga';
+}
+
+export function getCurrentAppMode(): AppMode {
+  return currentMode;
+}
+
+export function setAppMode(newMode: AppMode): void {
+  if (currentMode === newMode) return;
+  currentMode = newMode;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(APP_MODE_STORAGE_KEY, newMode);
+    }
+  } catch {
+    // Silencioso si localStorage no está disponible
+  }
+  notifyListeners();
+}
+
 export function useMode() {
-  const [mode, setModeState] = useState<AppMode>(() => readStoredAppMode());
+  const mode = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 
   useEffect(() => {
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(APP_MODE_STORAGE_KEY, mode);
+    if (typeof window === 'undefined') return;
+    const handleStorage = (ev: StorageEvent) => {
+      if (ev.key !== APP_MODE_STORAGE_KEY) return;
+      const next: AppMode = ev.newValue === 'anime' ? 'anime' : 'manga';
+      if (next !== currentMode) {
+        currentMode = next;
+        notifyListeners();
       }
-    } catch {
-      // Silencioso si localStorage no está disponible
-    }
-  }, [mode]);
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, []);
 
   const setMode = useCallback((newMode: AppMode) => {
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(APP_MODE_STORAGE_KEY, newMode);
-      }
-    } catch {
-      // Silencioso si localStorage no está disponible
-    }
-    setModeState(newMode);
-    if (typeof window !== 'undefined') {
-      window.location.reload();
-    }
+    setAppMode(newMode);
   }, []);
 
   return { mode, setMode };

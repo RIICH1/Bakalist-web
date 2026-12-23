@@ -24,7 +24,8 @@ import {
   Upload,
 } from 'lucide-react';
 import { normalizeCoverUrl, safeExternalUrl } from '../api';
-import { useMode } from '../hooks/useMode';
+import { useBackButtonLayer } from '../hooks/useBackButton';
+import { useMode, type AppMode } from '../hooks/useMode';
 import {
   deleteDeviceBackup,
   exportAppBackup,
@@ -64,10 +65,12 @@ export function AccountScreen({
   installedSources,
   syncing,
   section = 'main',
+  active = true,
   initialReleaseCheck = null,
   pendingExtUpdatesCount = 0,
   onReleaseChecked,
   onSectionChange,
+  onSwitchMode,
   onSync,
   onLogout,
   onUpdateSettings,
@@ -82,10 +85,12 @@ export function AccountScreen({
   installedSources: CatalogSourceItem[];
   syncing: boolean;
   section?: 'main' | 'fuentes' | 'settings';
+  active?: boolean;
   initialReleaseCheck?: ReleaseCheckResult | null;
   pendingExtUpdatesCount?: number;
   onReleaseChecked?: (result: ReleaseCheckResult | null) => void;
   onSectionChange?: (section: 'main' | 'fuentes' | 'settings') => void;
+  onSwitchMode?: (nextMode: AppMode) => void;
   onSync: () => void;
   onLogout: () => void;
   onUpdateSettings: (next: AccountSettings) => void;
@@ -97,6 +102,12 @@ export function AccountScreen({
 }) {
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const { mode, setMode } = useMode();
+  useBackButtonLayer(
+    'settings',
+    active && section === 'fuentes' && Boolean(onSectionChange),
+    () => onSectionChange?.('main'),
+    'global',
+  );
 
   const sensitivePolicy = resolveEffectiveSensitivePolicy(user, settings);
 
@@ -348,7 +359,7 @@ export function AccountScreen({
   }
 
   if (section === 'settings') {
-    return <SettingsTab onBack={() => onSectionChange?.('main')} />;
+    return <SettingsTab active={active} onBack={() => onSectionChange?.('main')} />;
   }
 
   if (section === 'fuentes') {
@@ -421,7 +432,10 @@ export function AccountScreen({
             <button
               type="button"
               onClick={() => {
-                if (mode !== 'manga') setMode('manga');
+                if (mode !== 'manga') {
+                  if (onSwitchMode) onSwitchMode('manga');
+                  else setMode('manga');
+                }
               }}
               className={`inline-flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-bold transition ${
                 mode === 'manga'
@@ -435,7 +449,10 @@ export function AccountScreen({
             <button
               type="button"
               onClick={() => {
-                if (mode !== 'anime') setMode('anime');
+                if (mode !== 'anime') {
+                  if (onSwitchMode) onSwitchMode('anime');
+                  else setMode('anime');
+                }
               }}
               className={`inline-flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-bold transition ${
                 mode === 'anime'

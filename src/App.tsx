@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
 import { BookOpen, ChevronRight, Clapperboard, Download, Settings, X } from 'lucide-react';
 import {
   cacheExtensionIcon,
@@ -21,9 +22,10 @@ import {
   updateEntryRemote,
   verifySession,
 } from './api';
+import { useBackButton, type BackLayerScope } from './hooks/useBackButton';
 import { useActiveBackgroundSearches } from './hooks/useBackgroundSearch';
 import { useExtensionUpdates } from './hooks/useExtensionUpdates';
-import { useMode } from './hooks/useMode';
+import { useMode, type AppMode } from './hooks/useMode';
 import { isSensitiveExtension, rememberCachedExtension } from './keiyoushiClient';
 import { queryClient } from './lib/queryClient';
 import { loadOfflinePayload } from './muClient';
@@ -32,6 +34,7 @@ import { getOriginFlag } from './origin';
 import { isSeriesBlockedByPolicy, resolveEffectiveSensitivePolicy } from './sensitive';
 import type { SearchJob } from './services/background-search';
 import { loadBakalistBridgeExtensions } from './services/bakalistBridge';
+import { saveSeriesProgress } from './services/chapter-progress';
 import { enrichSourcesWithNativeApkMetadata } from './services/extension-discovery';
 import { removeSourceFromFavorites } from './services/manga-sources';
 import { bulkSyncMangaUpdates } from './services/mu-bulk-sync';
@@ -90,6 +93,22 @@ export function App() {
   const { mode, setMode } = useMode();
   const isAnimeMode = mode === 'anime';
   const [animeTab, setAnimeTab] = useState<AnimeTabId>('added');
+  const [visitedAnimeTabs, setVisitedAnimeTabs] = useState<Set<AnimeTabId>>(
+    () => new Set<AnimeTabId>(['added']),
+  );
+  const [visitedModes, setVisitedModes] = useState<Set<AppMode>>(
+    () => new Set<AppMode>([mode]),
+  );
+  const [modeFadedIn, setModeFadedIn] = useState(true);
+  const backStack = useBackButton();
+  const modeRef = useRef<AppMode>(mode);
+  modeRef.current = mode;
+  const animeTabRef = useRef<AnimeTabId>(animeTab);
+  animeTabRef.current = animeTab;
+  const scrollPositionsRef = useRef<Record<string, number>>({});
+  const activeScrollKeyRef = useRef<string>(`${mode}:${mode === 'anime' ? animeTab : 'releases'}`);
+  const nativeBridgeSyncedRef = useRef(false);
+  const mangaStartupLoadedForUserRef = useRef<string | number | null>(null);
 
   const [user, setUser] = useState<UserProfile | null>(() => {
     const token = getStoredToken();
@@ -133,7 +152,8 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (isAnimeMode || !isNativeRuntime()) return;
+    if (isAnimeMode || !isNativeRuntime() || nativeBridgeSyncedRef.current) return;
+    nativeBridgeSyncedRef.current = true;
     let cancelled = false;
     void loadBakalistBridgeExtensions(false);
     if (installedSources.length > 0) {
@@ -205,10 +225,73 @@ export function App() {
   const [bannerError, setBannerError] = useState<string | null>(null);
 
   const [readerState, setReaderState] = useState<ReaderOpenPayload | null>(null);
+  const [readerScope, setReaderScope] = useState<BackLayerScope>('manga');
   const [toast, setToast] = useState<string | null>(null);
+
+  const openReaderWithScope = useCallback((payload: ReaderOpenPayload, scope: BackLayerScope) => {
+    setReaderScope(scope);
+    setReaderState(payload);
+  }, []);
 
   const destRef = useRef(dest);
   destRef.current = dest;
+
+  // Marcar modos y tabs visitados para mantenerlos montados (sin unmount)
+  useEffect(() => {
+    setVisitedModes((prev) => {
+      if (prev.has(mode)) return prev;
+      const next = new Set(prev);
+      next.add(mode);
+      return next;
+    });
+    setModeFadedIn(false);
+    const rafId = window.requestAnimationFrame(() => {
+      setModeFadedIn(true);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [mode]);
+
+  useEffect(() => {
+    if (!isAnimeMode) return;
+    setVisitedAnimeTabs((prev) => {
+      if (prev.has(animeTab)) return prev;
+      const next = new Set(prev);
+      next.add(animeTab);
+      return next;
+    });
+  }, [animeTab, isAnimeMode]);
+
+  // Botón ← (back) nativo de Android vía Capacitor: lector → modal → settings → tab principal → minimizar
+  useEffect(() => {
+    if (!isNativeRuntime()) return;
+    const listenerPromise = CapacitorApp.addListener('backButton', () => {
+      const currentMode = modeRef.current;
+      console.log('[Back] Botón atrás presionado en modo:', currentMode);
+
+      if (backStack.isAnythingOpen(currentMode)) {
+        backStack.closeTop(currentMode);
+        return;
+      }
+
+      if (currentMode === 'anime') {
+        if (animeTabRef.current !== 'added') {
+          setAnimeTab('added');
+          return;
+        }
+      } else {
+        if (destRef.current !== 'releases') {
+          setDest('releases');
+          return;
+        }
+      }
+
+      void CapacitorApp.minimizeApp().catch(() => undefined);
+    });
+
+    return () => {
+      void listenerPromise.then((handle) => handle.remove());
+    };
+  }, [backStack, setDest]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -433,6 +516,9 @@ export function App() {
 
   useEffect(() => {
     if (isAnimeMode || !user) return;
+    if (mangaStartupLoadedForUserRef.current === user.id) return;
+    mangaStartupLoadedForUserRef.current = user.id;
+
     const FEED_TTL_MS = 20 * 60 * 1000;
     const storeState = useAppStore.getState();
     const now = Date.now();
@@ -467,35 +553,46 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAnimeMode, user?.id]);
 
-  // Preservar posición de scroll al cambiar de app, ocultar pestaña o navegar entre tabs
-  useEffect(() => {
-    const saveCurrentScroll = () => {
-      if (typeof window === 'undefined') return;
-      setScrollPosition(destRef.current, window.scrollY);
-    };
+  const saveCurrentViewScroll = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const y = window.scrollY;
+    const key = activeScrollKeyRef.current;
+    scrollPositionsRef.current[key] = y;
+    if (key.startsWith('manga:')) {
+      setScrollPosition(destRef.current, y);
+    }
+  }, [setScrollPosition]);
 
+  // Preservar posición de scroll al cambiar de app, ocultar pestaña o navegar entre modos/tabs
+  useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        saveCurrentScroll();
+        saveCurrentViewScroll();
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('pagehide', saveCurrentScroll);
+    window.addEventListener('pagehide', saveCurrentViewScroll);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('pagehide', saveCurrentScroll);
+      window.removeEventListener('pagehide', saveCurrentViewScroll);
     };
-  }, [setScrollPosition]);
+  }, [saveCurrentViewScroll]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const targetY = useAppStore.getState().scrollPositions[dest] ?? 0;
+    const nextKey = isAnimeMode ? `anime:${animeTab}` : `manga:${dest}`;
+    if (activeScrollKeyRef.current !== nextKey) {
+      activeScrollKeyRef.current = nextKey;
+    }
+    const targetY =
+      scrollPositionsRef.current[nextKey] ??
+      (!isAnimeMode ? (useAppStore.getState().scrollPositions[dest] ?? 0) : 0);
     const rafId = window.requestAnimationFrame(() => {
       window.scrollTo({ top: targetY, behavior: 'auto' });
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [dest]);
+  }, [animeTab, dest, isAnimeMode]);
 
   const sensitivePolicy = useMemo(
     () => resolveEffectiveSensitivePolicy(user, settings),
@@ -614,6 +711,7 @@ export function App() {
 
   function handleIncrementChapter(item: MyListItem) {
     const nextCap = item.readChapters + 1;
+    saveSeriesProgress(String(item.seriesId), nextCap, item.title);
     const updated = myList.map((m) =>
       m.id === item.id ? { ...m, readChapters: nextCap, updatedAt: Date.now() } : m,
     );
@@ -703,6 +801,8 @@ export function App() {
   function handleMarkReadFromReader(seriesId: number, chapter: number) {
     const existing = myList.find((m) => m.seriesId === seriesId);
     if (existing) {
+      const nextCap = Math.max(existing.readChapters, chapter);
+      saveSeriesProgress(String(seriesId), nextCap, existing.title);
       const updated = myList.map((m) =>
         m.seriesId === seriesId
           ? { ...m, readChapters: Math.max(m.readChapters, chapter), updatedAt: Date.now() }
@@ -710,9 +810,10 @@ export function App() {
       );
       setMyList(updated);
       saveLocalMyList(updated);
-      updateEntryRemote(seriesId, existing.listId, Math.max(existing.readChapters, chapter), existing.statusInMyList);
+      updateEntryRemote(seriesId, existing.listId, nextCap, existing.statusInMyList);
       applyReadingProgressToRpg(existing.genres, 1);
     } else {
+      if (seriesId > 0) saveSeriesProgress(String(seriesId), chapter);
       applyReadingProgressToRpg(['Action'], 1);
     }
   }
@@ -905,127 +1006,155 @@ export function App() {
   }
 
   function handleLogout() {
+    mangaStartupLoadedForUserRef.current = null;
     clearSession();
     resetNavigationState();
     setUser(null);
   }
 
-  if (isAnimeMode) {
-    return (
-      <div className="min-h-screen bg-[#0B0F1A] text-white">
-        {animeTab === 'account' ? (
-          user ? (
-            <AccountScreen
-              user={user}
-              settings={settings}
-              installedSources={installedSources}
-              syncing={syncingList}
-              section={accountSection}
-              initialReleaseCheck={releaseCheck}
-              pendingExtUpdatesCount={pendingExtUpdatesCount}
-              onReleaseChecked={setReleaseCheck}
-              onSectionChange={setAccountSection}
-              onSync={syncList}
-              onLogout={handleLogout}
-              onUpdateSettings={handleUpdateSettings}
-              onOpenSourcesManager={handleOpenSourcesManager}
-              onTogglePin={handleTogglePinSource}
-              onOpenReader={(payload) => setReaderState(payload)}
-              onBackupRestored={handleBackupRestored}
-              onNotify={showToast}
-            />
-          ) : accountSection === 'settings' ? (
-            <SettingsTab onBack={() => setAccountSection('main')} />
-          ) : (
-            <div className="mx-auto max-w-4xl px-4 pt-4 pb-24">
-              <div className="mb-4">
-                <h1 className="text-xl font-bold text-white sm:text-2xl">Cuenta y Preferencias</h1>
-                <p className="text-xs text-[#8A93A6]">Selector de modo y configuración personal</p>
-              </div>
-              <div className="space-y-4">
-                <div className="rounded-2xl border border-white/[0.06] bg-[#1A2233] p-4">
-                  <h2 className="mb-3 text-[11px] font-bold uppercase tracking-wide text-[#8A93A6]">
-                    Modo de app
-                  </h2>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setMode('manga')}
-                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B0F1A] py-3 text-sm font-bold text-[#8A93A6] transition hover:text-white"
-                    >
-                      <BookOpen className="h-4 w-4" />
-                      Manga
-                    </button>
-                    <button
-                      type="button"
-                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#8B5CF6] py-3 text-sm font-bold text-white transition"
-                    >
-                      <Clapperboard className="h-4 w-4" />
-                      Anime
-                    </button>
-                  </div>
-                  <p className="mt-2.5 text-[11px] text-[#8A93A6]">
-                    Tracker anime: Added, Discover, Calendar, Upcoming y Ranking.
-                  </p>
-                </div>
+  const isAccountVisible =
+    (isAnimeMode && animeTab === 'account') || (!isAnimeMode && user !== null && dest === 'account');
 
-                <button
-                  type="button"
-                  onClick={() => setAccountSection('settings')}
-                  className="flex w-full items-center justify-between gap-3 rounded-2xl border border-white/[0.06] bg-[#1A2233] px-4 py-3.5 text-left transition hover:border-[#8B5CF6]/40 hover:bg-[#20293d]"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0B0F1A] text-[#A78BFA]">
-                      <Settings className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-white">Settings</p>
-                      <p className="truncate text-xs text-[#8A93A6]">
-                        TMDB API Key, región de streaming y cuenta ANN
-                      </p>
-                    </div>
-                  </div>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-[#8A93A6]" />
-                </button>
-              </div>
-            </div>
-          )
-        ) : animeTab === 'discover' ? (
-          <AnimeDiscover />
-        ) : animeTab === 'calendar' ? (
-          <AnimeCalendar />
-        ) : animeTab === 'upcoming' ? (
-          <AnimeUpcoming />
-        ) : animeTab === 'ranking' ? (
-          <AnimeRanking />
-        ) : (
-          <AnimeAdded onGoToDiscover={() => setAnimeTab('discover')} />
-        )}
-        <BottomNav
-          mode="anime"
-          current={dest}
-          animeCurrent={animeTab}
-          hasAppUpdate={Boolean(releaseCheck?.hasUpdate)}
-          pendingExtUpdatesCount={pendingExtUpdatesCount}
-          activeSearchesCount={activeBgSearchCount}
-          onSelect={setDest}
-          onSelectAnime={(nextTab) => {
-            if (nextTab === 'account' && animeTab === 'account') {
-              setAccountSection('main');
-            }
-            setAnimeTab(nextTab);
-          }}
-        />
-      </div>
-    );
-  }
+  const handleModeSwitch = useCallback(
+    (nextMode: AppMode) => {
+      if (nextMode === mode) return;
+      saveCurrentViewScroll();
+      setMode(nextMode);
+    },
+    [mode, saveCurrentViewScroll, setMode],
+  );
 
-  if (!user) {
-    return <LoginScreen onAuthenticated={(u) => setUser(u)} />;
-  }
+  const animeContainerVisible = isAnimeMode;
+  const mangaContainerVisible = !isAnimeMode;
+  const isReaderVisible = Boolean(
+    readerState && (readerScope === 'global' || readerScope === mode),
+  );
 
   return (
     <div className="min-h-screen bg-[#0B0F1A] text-white">
+      {/* Modo Anime (permanece montado con hidden cuando está inactivo) */}
+      {(visitedModes.has('anime') || isAnimeMode) && (
+        <div
+          className={
+            animeContainerVisible
+              ? `block transition-opacity duration-200 ${modeFadedIn ? 'opacity-100' : 'opacity-0'}`
+              : 'hidden'
+          }
+        >
+          {(visitedAnimeTabs.has('added') || animeTab === 'added') && (
+            <div className={animeTab === 'added' ? 'block' : 'hidden'}>
+              <AnimeAdded onGoToDiscover={() => {
+                saveCurrentViewScroll();
+                setAnimeTab('discover');
+              }} />
+            </div>
+          )}
+          {(visitedAnimeTabs.has('discover') || animeTab === 'discover') && (
+            <div className={animeTab === 'discover' ? 'block' : 'hidden'}>
+              <AnimeDiscover />
+            </div>
+          )}
+          {(visitedAnimeTabs.has('calendar') || animeTab === 'calendar') && (
+            <div className={animeTab === 'calendar' ? 'block' : 'hidden'}>
+              <AnimeCalendar />
+            </div>
+          )}
+          {(visitedAnimeTabs.has('upcoming') || animeTab === 'upcoming') && (
+            <div className={animeTab === 'upcoming' ? 'block' : 'hidden'}>
+              <AnimeUpcoming />
+            </div>
+          )}
+          {(visitedAnimeTabs.has('ranking') || animeTab === 'ranking') && (
+            <div className={animeTab === 'ranking' ? 'block' : 'hidden'}>
+              <AnimeRanking />
+            </div>
+          )}
+
+          {!user && (
+            <div className={animeTab === 'account' ? 'block' : 'hidden'}>
+              {accountSection === 'settings' ? (
+                <SettingsTab
+                  active={isAnimeMode && animeTab === 'account' && accountSection === 'settings'}
+                  onBack={() => setAccountSection('main')}
+                />
+              ) : (
+                <div className="mx-auto max-w-4xl px-4 pt-4 pb-24">
+                  <div className="mb-4">
+                    <h1 className="text-xl font-bold text-white sm:text-2xl">
+                      Cuenta y Preferencias
+                    </h1>
+                    <p className="text-xs text-[#8A93A6]">
+                      Selector de modo y configuración personal
+                    </p>
+                  </div>
+                  <div className="space-y-4">
+                    <div className="rounded-2xl border border-white/[0.06] bg-[#1A2233] p-4">
+                      <h2 className="mb-3 text-[11px] font-bold uppercase tracking-wide text-[#8A93A6]">
+                        Modo de app
+                      </h2>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleModeSwitch('manga')}
+                          className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B0F1A] py-3 text-sm font-bold text-[#8A93A6] transition hover:text-white"
+                        >
+                          <BookOpen className="h-4 w-4" />
+                          Manga
+                        </button>
+                        <button
+                          type="button"
+                          className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#8B5CF6] py-3 text-sm font-bold text-white transition"
+                        >
+                          <Clapperboard className="h-4 w-4" />
+                          Anime
+                        </button>
+                      </div>
+                      <p className="mt-2.5 text-[11px] text-[#8A93A6]">
+                        Tracker anime: Added, Discover, Calendar, Upcoming y Ranking.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setAccountSection('settings')}
+                      className="flex w-full items-center justify-between gap-3 rounded-2xl border border-white/[0.06] bg-[#1A2233] px-4 py-3.5 text-left transition hover:border-[#8B5CF6]/40 hover:bg-[#20293d]"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0B0F1A] text-[#A78BFA]">
+                          <Settings className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-white">Settings</p>
+                          <p className="truncate text-xs text-[#8A93A6]">
+                            TMDB API Key, región de streaming y cuenta ANN
+                          </p>
+                        </div>
+                      </div>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-[#8A93A6]" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Modo Manga (permanece montado con hidden cuando está inactivo) */}
+      {(visitedModes.has('manga') || !isAnimeMode) && (
+        <div
+          className={
+            mangaContainerVisible
+              ? `block transition-opacity duration-200 ${modeFadedIn ? 'opacity-100' : 'opacity-0'}`
+              : 'hidden'
+          }
+        >
+          {!user ? (
+            <LoginScreen onAuthenticated={(u) => setUser(u)} />
+          ) : (
+            <>
+
+      {/* Contenido de Manga (envuelto arriba en mangaContainerVisible) */}
       {releaseCheck?.hasUpdate && !updateBannerDismissed && (
         <div className="mx-auto max-w-4xl px-4 pt-3">
           <div className="rounded-xl border border-[#2D5BFF]/40 bg-[#1A2233] p-3 shadow-lg">
@@ -1204,7 +1333,7 @@ export function App() {
           username={user.username}
           onSelectSeries={handleSelectRpgSeries}
           onClearSeries={handleClearRpgSeries}
-          onOpenReader={(payload) => setReaderState(payload)}
+          onOpenReader={(payload) => openReaderWithScope(payload, 'manga')}
           onOpenSeries={setDetailSeriesId}
           onNotify={showToast}
         />
@@ -1244,44 +1373,6 @@ export function App() {
         />
       </div>
 
-      <div className={dest === 'account' ? 'block' : 'hidden'}>
-        <AccountScreen
-          user={user}
-          settings={settings}
-          installedSources={installedSources}
-          syncing={syncingList}
-          section={accountSection}
-          initialReleaseCheck={releaseCheck}
-          pendingExtUpdatesCount={pendingExtUpdatesCount}
-          onReleaseChecked={setReleaseCheck}
-          onSectionChange={setAccountSection}
-          onSync={syncList}
-          onLogout={handleLogout}
-          onUpdateSettings={handleUpdateSettings}
-          onOpenSourcesManager={handleOpenSourcesManager}
-          onTogglePin={handleTogglePinSource}
-          onOpenReader={(payload) => setReaderState(payload)}
-          onBackupRestored={handleBackupRestored}
-          onNotify={showToast}
-        />
-      </div>
-
-      <BottomNav
-        current={dest}
-        hasAppUpdate={Boolean(releaseCheck?.hasUpdate)}
-        pendingExtUpdatesCount={pendingExtUpdatesCount}
-        activeSearchesCount={activeBgSearchCount}
-        onSelect={(nextDest) => {
-          if (typeof window !== 'undefined') {
-            setScrollPosition(dest, window.scrollY);
-          }
-          if (nextDest === 'account' && dest === 'account') {
-            setAccountSection('main');
-          }
-          setDest(nextDest);
-        }}
-      />
-
       {detailSeriesId == null && (
         <BackgroundSearchIndicator
           hasToastAbove={Boolean(toast)}
@@ -1302,6 +1393,7 @@ export function App() {
           installedSources={installedSources}
           initialTab={detailInitialTab}
           skipDetails={Boolean(detailSkipInfo || detailPreview?.skipDetails)}
+          active={!isAnimeMode}
           onUpdateSettings={handleUpdateSettings}
           onOpenSourcesManager={handleOpenSourcesManager}
           onTogglePin={handleTogglePinSource}
@@ -1310,7 +1402,7 @@ export function App() {
           }}
           onAddToList={handleAddFromDetail}
           onIncrementChapter={handleIncrementChapter}
-          onOpenReader={(payload) => setReaderState(payload)}
+          onOpenReader={(payload) => openReaderWithScope(payload, 'manga')}
           onSyncReadProgress={handleSyncReadProgressOnOpen}
           onNotify={showToast}
           onSelectRelated={(id) => {
@@ -1331,6 +1423,7 @@ export function App() {
           settings={settings}
           user={user}
           initialTab={sourcesManagerState.tab}
+          active={!isAnimeMode}
           onClose={() => setSourcesManagerState((prev) => ({ ...prev, open: false }))}
           onInstall={handleInstallSource}
           onInstallBatch={handleInstallSourcesBatch}
@@ -1344,29 +1437,90 @@ export function App() {
           }}
         />
       )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* AccountScreen único compartido entre ambos modos cuando el usuario está autenticado */}
+      {user && (
+        <div className={isAccountVisible ? 'block' : 'hidden'}>
+          <AccountScreen
+            user={user}
+            settings={settings}
+            installedSources={installedSources}
+            syncing={syncingList}
+            section={accountSection}
+            active={isAccountVisible}
+            initialReleaseCheck={releaseCheck}
+            pendingExtUpdatesCount={pendingExtUpdatesCount}
+            onReleaseChecked={setReleaseCheck}
+            onSectionChange={setAccountSection}
+            onSwitchMode={handleModeSwitch}
+            onSync={syncList}
+            onLogout={handleLogout}
+            onUpdateSettings={handleUpdateSettings}
+            onOpenSourcesManager={handleOpenSourcesManager}
+            onTogglePin={handleTogglePinSource}
+            onOpenReader={(payload) => openReaderWithScope(payload, 'global')}
+            onBackupRestored={handleBackupRestored}
+            onNotify={showToast}
+          />
+        </div>
+      )}
+
+      {/* BottomNav único y persistente entre ambos modos */}
+      {(isAnimeMode || user) && (
+        <BottomNav
+          mode={mode}
+          current={dest}
+          animeCurrent={animeTab}
+          hasAppUpdate={Boolean(releaseCheck?.hasUpdate)}
+          pendingExtUpdatesCount={pendingExtUpdatesCount}
+          activeSearchesCount={activeBgSearchCount}
+          onSelect={(nextDest) => {
+            saveCurrentViewScroll();
+            if (nextDest === 'account' && dest === 'account') {
+              setAccountSection('main');
+            }
+            setDest(nextDest);
+          }}
+          onSelectAnime={(nextTab) => {
+            saveCurrentViewScroll();
+            if (nextTab === 'account' && animeTab === 'account') {
+              setAccountSection('main');
+            }
+            setAnimeTab(nextTab);
+          }}
+        />
+      )}
 
       {readerState && (
-        <ReaderModal
-          seriesId={readerState.seriesId}
-          mangaKey={readerState.mangaKey}
-          chapterId={readerState.chapterId}
-          title={readerState.title}
-          chapter={readerState.chapter}
-          sourceId={readerState.sourceId}
-          sourceName={readerState.sourceName}
-          chapterUrl={readerState.chapterUrl}
-          baseUrl={readerState.baseUrl}
-          countryCode={readerState.countryCode}
-          seriesType={readerState.seriesType}
-          chapters={readerState.chapters}
-          listId={myList.find((m) => m.seriesId === readerState.seriesId)?.listId}
-          customHeaders={settings.sourceHeaders?.[readerState.sourceId]}
-          onSelectChapter={handleSelectChapterFromReader}
-          onClose={() => setReaderState(null)}
-          onMarkRead={handleMarkReadFromReader}
-          onRefreshMyList={syncList}
-          onNotify={showToast}
-        />
+        <div className={isReaderVisible ? 'block' : 'hidden'}>
+          <ReaderModal
+            seriesId={readerState.seriesId}
+            mangaKey={readerState.mangaKey}
+            chapterId={readerState.chapterId}
+            title={readerState.title}
+            chapter={readerState.chapter}
+            sourceId={readerState.sourceId}
+            sourceName={readerState.sourceName}
+            chapterUrl={readerState.chapterUrl}
+            baseUrl={readerState.baseUrl}
+            countryCode={readerState.countryCode}
+            seriesType={readerState.seriesType}
+            chapters={readerState.chapters}
+            listId={myList.find((m) => m.seriesId === readerState.seriesId)?.listId}
+            customHeaders={settings.sourceHeaders?.[readerState.sourceId]}
+            active={isReaderVisible}
+            backScope={readerScope}
+            onSelectChapter={handleSelectChapterFromReader}
+            onClose={() => setReaderState(null)}
+            onMarkRead={handleMarkReadFromReader}
+            onRefreshMyList={syncList}
+            onNotify={showToast}
+          />
+        </div>
       )}
 
       <OfflineIndicator />
