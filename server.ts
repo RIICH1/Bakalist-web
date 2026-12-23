@@ -2461,17 +2461,25 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
   app.post('/api/lists/series/update', async (req, res) => {
     const auth = req.headers.authorization;
     if (!auth) {
+      console.warn('[MU-proxy] POST /api/lists/series/update sin Authorization');
       res.status(401).json({ error: 'Sin token de sesión' });
       return;
     }
+    console.log('[MU-proxy] POST /api/lists/series/update', req.body);
     try {
       const upstream = await fetchUpstream('/api/lists/series/update', {
         method: 'POST',
         headers: { Authorization: auth, 'Content-Type': 'application/json' },
         body: JSON.stringify(req.body),
       });
+      const upText = await upstream.text().catch(() => '');
+      console.log('[MU-proxy] Upstream status:', upstream.status, 'body:', upText);
       if (upstream.ok) {
-        res.status(upstream.status).json({ ok: true });
+        res.status(upstream.status).send(upText || JSON.stringify({ ok: true }));
+        return;
+      }
+      if (upstream.status === 401 || upstream.status === 403 || upstream.status === 400) {
+        res.status(upstream.status).send(upText || JSON.stringify({ ok: false }));
         return;
       }
       throw new Error(`HTTP ${upstream.status}`);
@@ -2482,9 +2490,12 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
           headers: { Authorization: auth, 'Content-Type': 'application/json' },
           body: JSON.stringify(req.body),
         });
-        res.status(muRes.status).json({ ok: muRes.ok });
-      } catch {
-        res.json({ ok: true, offline: true });
+        const muText = await muRes.text().catch(() => '');
+        console.log('[MU-proxy] Direct MU status:', muRes.status, 'body:', muText);
+        res.status(muRes.status).send(muText || JSON.stringify({ ok: muRes.ok }));
+      } catch (err) {
+        console.error('[MU-proxy] Falló conexión con MangaUpdates:', err);
+        res.status(502).json({ ok: false, error: 'No se pudo conectar con MangaUpdates' });
       }
     }
   });
@@ -2492,17 +2503,22 @@ async function fetchMuDirect(pathname: string, init?: RequestInit, timeoutMs = 1
   app.post('/api/lists/series', async (req, res) => {
     const auth = req.headers.authorization;
     if (!auth) {
+      console.warn('[MU-proxy] POST /api/lists/series sin Authorization');
       res.status(401).json({ error: 'Sin token de sesión' });
       return;
     }
+    console.log('[MU-proxy] POST /api/lists/series', req.body);
     try {
       const muRes = await fetchMuDirect('/lists/series', {
         method: 'POST',
         headers: { Authorization: auth, 'Content-Type': 'application/json' },
         body: JSON.stringify(req.body),
       });
-      res.status(muRes.status).json({ ok: muRes.ok });
-    } catch {
+      const muText = await muRes.text().catch(() => '');
+      console.log('[MU-proxy] Direct MU /lists/series status:', muRes.status, 'body:', muText);
+      res.status(muRes.status).send(muText || JSON.stringify({ ok: muRes.ok }));
+    } catch (err) {
+      console.error('[MU-proxy] Falló /lists/series:', err);
       res.status(502).json({ ok: false, error: 'No se pudo conectar con MangaUpdates' });
     }
   });

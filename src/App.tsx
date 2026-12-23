@@ -34,6 +34,7 @@ import type { SearchJob } from './services/background-search';
 import { loadBakalistBridgeExtensions } from './services/bakalistBridge';
 import { enrichSourcesWithNativeApkMetadata } from './services/extension-discovery';
 import { removeSourceFromFavorites } from './services/manga-sources';
+import { bulkSyncMangaUpdates } from './services/mu-bulk-sync';
 import { isSeriesUnregistered } from './services/releases';
 import { useAppStore } from './store/appStore';
 import {
@@ -1182,6 +1183,10 @@ export function App() {
           user={user}
           username={user.username}
           onSync={syncList}
+          onBulkSyncMu={async () => {
+            await bulkSyncMangaUpdates(myList, showToast);
+            await syncList();
+          }}
           onRelogin={handleLogout}
           onViewModeChange={handleViewModeChange}
           onIncrement={handleIncrementChapter}

@@ -1132,7 +1132,11 @@ export async function muSyncMyListDirect(token: string): Promise<MyListItem[]> {
 
 export async function muUpdateEntryDirect(
   token: string,
-  payload: Array<{ series_id: number; list_id: number; chapter: string; status?: ListStatus }>,
+  payload: Array<{
+    series: { id: number };
+    list_id?: number;
+    status: { chapter: number };
+  }>,
 ): Promise<void> {
   await requestJson(`${MU_API_BASE}/lists/series/update`, {
     method: 'POST',

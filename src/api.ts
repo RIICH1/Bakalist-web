@@ -952,22 +952,34 @@ export async function updateEntryRemote(
   seriesId: number,
   listId: number,
   chapter: number,
-  status?: ListStatus,
+  _status?: ListStatus,
 ): Promise<void> {
   const token = getStoredToken();
-  if (!token) return;
-  const payload = [{ series_id: seriesId, list_id: listId, chapter: String(chapter), status }];
+  if (!token) {
+    console.warn('[MU] updateEntryRemote omitido: sin token');
+    return;
+  }
+  const numericChapter = Math.max(0, Math.floor(chapter));
+  const payload = [
+    {
+      series: { id: seriesId },
+      list_id: listId,
+      status: { chapter: numericChapter },
+    },
+  ];
   try {
     if (isCapacitorNative()) {
       await muUpdateEntryDirect(token, payload);
+      console.log('[MU] updateEntryRemote directo ok:', { seriesId, listId, chapter: numericChapter });
       return;
     }
-    await apiFetch('/api/lists/series/update', {
+    const res = await apiFetch('/api/lists/series/update', {
       method: 'POST',
       body: payload,
     });
-  } catch {
-    // Offline-first: keep local update even if network fails
+    console.log('[MU] updateEntryRemote proxy ok:', { seriesId, listId, chapter: numericChapter, res });
+  } catch (err) {
+    console.error('[MU] updateEntryRemote falló:', { seriesId, listId, chapter: numericChapter }, err);
   }
 }
 

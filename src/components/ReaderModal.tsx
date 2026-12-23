@@ -15,6 +15,8 @@ import { resolveAniListMediaByTitle } from '../services/anime-relations';
 import {
   extractBakaUpdatesId,
   findBakaUpdatesId,
+  getSavedBakaUpdatesId,
+  saveBakaUpdatesId,
   updateBakaUpdatesProgress,
 } from '../services/baka-updates';
 import { chapterDownloader } from '../services/chapter-downloader';
@@ -565,27 +567,48 @@ export function ReaderModal({
         onNotifyRef.current?.(`Capítulo ${block.chapterNumber} leído (+${xpGained} XP)`);
       }
 
-      // 4. Auto-sync to MangaUpdates using favorite source's bakaUpdatesId first (no button, no setTimeout)
+      // 4. Auto-sync to MangaUpdates with step-by-step [MU:1]-[MU:6] diagnostics
       const favLatest =
         getFavoriteSource(seriesSettingsKey) ??
         (seriesId > 0 ? getFavoriteSource(String(seriesId)) : null);
       let buId =
-        extractBakaUpdatesId(favLatest?.bakaUpdatesId) ?? resolvedSeriesBuId;
+        extractBakaUpdatesId(favLatest?.bakaUpdatesId) ??
+        resolvedSeriesBuId ??
+        getSavedBakaUpdatesId(seriesSettingsKey) ??
+        (seriesId > 0 ? getSavedBakaUpdatesId(String(seriesId)) : null);
+      const token = getActiveBakaUpdatesToken();
+
+      console.log('[MU:1] finalizeChapter llamado', {
+        seriesId,
+        seriesSettingsKey,
+        seriesTitle: title,
+        bakaUpdatesId: buId,
+        chapterNumber: block.chapterNumber,
+        hasToken: Boolean(token),
+        listId,
+      });
+
       if (!buId) {
+        console.warn('[MU:2] ❌ bakaUpdatesId es UNDEFINED — resolviendo por título:', title);
         buId = await findBakaUpdatesId(title);
-      }
-      if (!buId) {
-        console.warn('[MU] sin bakaUpdatesId (ni en serie ni en fuente favorita) para', title);
-        return;
+        console.log('[MU:2] resolveBakaUpdatesId=', buId);
+        if (buId) {
+          saveBakaUpdatesId(seriesSettingsKey, buId);
+          if (seriesId > 0) saveBakaUpdatesId(String(seriesId), buId);
+        } else {
+          console.error('[MU:2] ❌ No se pudo resolver bakaUpdatesId para:', title);
+          return;
+        }
       }
 
-      const token = getActiveBakaUpdatesToken();
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        console.warn('[MU:3] Offline — encolando sync:', buId, block.chapterNumber);
         queueMuRetry(buId, block.chapterNumber, listId);
         return;
       }
 
       if (!token) {
+        console.error('[MU:3] ❌ Sin token ni sesión MU — usuario debe loguearse');
         queueMuRetry(buId, block.chapterNumber, listId);
         onNotifyRef.current?.('⚠️ Reconectá MangaUpdates en Ajustes');
         return;
@@ -601,14 +624,15 @@ export function ReaderModal({
           );
           await onRefreshMyListRef.current?.();
         } else if (res.authError) {
+          console.error('[MU:6] ❌ Auth error:', res.status, res.error);
           onNotifyRef.current?.('⚠️ Reconectá MangaUpdates en Ajustes');
           queueMuRetry(buId, block.chapterNumber, listId);
         } else {
-          console.warn('[MU] sync no completado, encolado:', res.status, res.error);
+          console.warn('[MU:6] ❌ Sync no completado, encolado:', res.status, res.error);
           queueMuRetry(buId, block.chapterNumber, listId);
         }
       } catch (e) {
-        console.error('[MU] auto-sync falló', e);
+        console.error('[MU:6] ❌ Excepción:', e);
         queueMuRetry(buId, block.chapterNumber, listId);
       }
 

@@ -30,6 +30,7 @@ export function MyListScreen({
   user,
   username,
   onSync,
+  onBulkSyncMu,
   onRelogin,
   onViewModeChange,
   onIncrement,
@@ -44,6 +45,7 @@ export function MyListScreen({
   user?: UserProfile | null;
   username: string;
   onSync: () => void;
+  onBulkSyncMu?: () => Promise<void> | void;
   onRelogin: () => void;
   onViewModeChange: (m: ViewMode) => void;
   onIncrement: (item: MyListItem) => void;
@@ -59,6 +61,7 @@ export function MyListScreen({
   const [editingItem, setEditingItem] = useState<MyListItem | null>(null);
   const [draftRating, setDraftRating] = useState<number>(0);
   const [progressVersion, setProgressVersion] = useState(0);
+  const [bulkSyncing, setBulkSyncing] = useState(false);
 
   useEffect(() => {
     return subscribeChapterProgress(() => setProgressVersion((v) => v + 1));
@@ -204,6 +207,24 @@ export function MyListScreen({
               <Share2 className="h-3.5 w-3.5" />
               MAL XML
             </button>
+            {onBulkSyncMu && (
+              <button
+                type="button"
+                disabled={bulkSyncing}
+                onClick={async () => {
+                  setBulkSyncing(true);
+                  try {
+                    await onBulkSyncMu();
+                  } finally {
+                    setBulkSyncing(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-[10px] bg-[#8B5CF6] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#7C3AED] disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${bulkSyncing ? 'animate-spin' : ''}`} />
+                {bulkSyncing ? 'Subiendo...' : 'Sincronizar ahora'}
+              </button>
+            )}
             <button
               type="button"
               onClick={onSync}
