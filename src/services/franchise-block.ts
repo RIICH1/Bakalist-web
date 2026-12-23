@@ -3,7 +3,7 @@ import { getUserAnimeList } from './anilist-token';
 import { readStoredUserSettings } from './user-settings-storage';
 
 const ANILIST_URL = 'https://graphql.anilist.co';
-const DIRECT_PREQUEL_CACHE_KEY = 'bakalist-direct-prequel-v1';
+const DIRECT_PREQUEL_CACHE_KEY = 'bakalist-direct-prequel-v2';
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface DirectPrequelInfo {
@@ -13,6 +13,8 @@ export interface DirectPrequelInfo {
   format?: string;
   episodes: number;
   chapters: number;
+  coverImage?: string;
+  startDate?: string;
 }
 
 export interface FranchiseBlock {
@@ -21,9 +23,14 @@ export interface FranchiseBlock {
   isBlocked: boolean;
   blockedBy: {
     seriesId: number;
+    malId?: number;
     title: string;
+    format?: string;
     progress: number;
     total: number;
+    inList: boolean;
+    coverImage?: string;
+    startDate?: string;
   } | null;
 }
 
@@ -98,6 +105,8 @@ const PREQUEL_QUERY = `
             episodes
             chapters
             title { romaji english }
+            coverImage { large }
+            startDate { year month day }
           }
         }
       }
@@ -122,11 +131,24 @@ interface PrequelResponse {
             episodes?: number | null;
             chapters?: number | null;
             title?: { romaji?: string | null; english?: string | null } | null;
+            coverImage?: { large?: string | null } | null;
+            startDate?: { year?: number | null; month?: number | null; day?: number | null } | null;
           } | null;
         }>;
       } | null;
     } | null;
   };
+}
+
+function formatPrequelStartDate(
+  d?: { year?: number | null; month?: number | null; day?: number | null } | null,
+): string | undefined {
+  if (!d?.year) return undefined;
+  const y = String(d.year);
+  if (!d.month) return y;
+  const m = String(d.month).padStart(2, '0');
+  if (!d.day) return `${y}-${m}`;
+  return `${y}-${m}-${String(d.day).padStart(2, '0')}`;
 }
 
 /**
@@ -185,6 +207,8 @@ export async function getDirectPrequel(
           format: prequelEdge.node.format || undefined,
           episodes: prequelEdge.node.episodes ?? 0,
           chapters: prequelEdge.node.chapters ?? 0,
+          coverImage: prequelEdge.node.coverImage?.large || undefined,
+          startDate: formatPrequelStartDate(prequelEdge.node.startDate),
         }
       : null;
 
@@ -224,9 +248,14 @@ export function evaluateFranchiseBlock(
       isBlocked: true,
       blockedBy: {
         seriesId: prequel.id,
+        malId: prequel.malId,
         title: prequel.title,
+        format: prequel.format,
         progress: 0,
         total,
+        inList: false,
+        coverImage: prequel.coverImage,
+        startDate: prequel.startDate,
       },
     };
   }
@@ -238,9 +267,14 @@ export function evaluateFranchiseBlock(
       isBlocked: true,
       blockedBy: {
         seriesId: prequel.id,
+        malId: prequel.malId,
         title: prequel.title,
+        format: prequel.format,
         progress: entry.progress,
         total,
+        inList: true,
+        coverImage: prequel.coverImage,
+        startDate: prequel.startDate,
       },
     };
   }

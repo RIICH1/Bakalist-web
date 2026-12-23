@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Lock, PlusCircle } from 'lucide-react';
 import type { AnimeRecord } from '../types/anime';
-import { useEpisodeDate } from '../hooks/useEpisodeDate';
+import { useNextEpisodeDate } from '../hooks/useNextEpisodeDate';
 import { useSettings } from '../hooks/useSettings';
 import {
   formatTypeLabel,
@@ -21,8 +21,10 @@ import {
   evaluateFranchiseBlock,
   getDirectPrequel,
   type DirectPrequelInfo,
+  type FranchiseBlock,
 } from '../services/franchise-block';
 import {
+  addBlockerToList,
   computeNextEpisode,
   getEpisodesForSeries,
   getMergedAdded,
@@ -71,6 +73,8 @@ function parseDateMs(raw?: string): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+type BlockerInfo = NonNullable<FranchiseBlock['blockedBy']>;
+
 interface AddedMergedRowProps {
   item: MergedAddedItem;
   rec: AnimeRecord;
@@ -80,6 +84,9 @@ interface AddedMergedRowProps {
   incrementDisabled: boolean;
   byAniListId: Map<number, MergedAddedItem>;
   byMalId: Map<number, MergedAddedItem>;
+  addingBlockerId: number | null;
+  onMissingBlocker: (blocker: BlockerInfo) => void;
+  onAddBlocker: (blocker: BlockerInfo) => void;
   onIncrement: () => void;
   onOpenDetails: () => void;
 }
@@ -93,6 +100,9 @@ function AddedMergedRow({
   incrementDisabled,
   byAniListId,
   byMalId,
+  addingBlockerId,
+  onMissingBlocker,
+  onAddBlocker,
   onIncrement,
   onOpenDetails,
 }: AddedMergedRowProps) {
@@ -147,7 +157,13 @@ function AddedMergedRow({
     [aniListId, rec.title, prequelInfo, byAniListId, byMalId],
   );
 
-  const epDate = useEpisodeDate(
+  useEffect(() => {
+    if (block.isBlocked && block.blockedBy && !block.blockedBy.inList) {
+      onMissingBlocker(block.blockedBy);
+    }
+  }, [block.isBlocked, block.blockedBy, onMissingBlocker]);
+
+  const nextEpisode = useNextEpisodeDate(
     {
       aniListId: aniListId || undefined,
       idMal: item.malId ?? rec.malId ?? undefined,
@@ -155,9 +171,14 @@ function AddedMergedRow({
       anidbId: rec.anidbId,
     },
     item.progress,
-    rec.startDate,
+    item.episodes ?? rec.episodes ?? 0,
+    item.airingAt,
+    item.nextAiringEpisode,
     visible,
   );
+
+  const isAddingThisBlocker =
+    block.blockedBy !== null && addingBlockerId === block.blockedBy.seriesId;
 
   return (
     <div ref={rowRef} className="relative">
@@ -165,7 +186,7 @@ function AddedMergedRow({
         <UnifiedAnimeCard
           rec={rec}
           region={region}
-          epDate={epDate}
+          nextEpisode={nextEpisode}
           originBadge={originBadge}
           progressText={`Ep ${item.progress}/${item.episodes ?? '?'}`}
           onIncrement={onIncrement}
@@ -185,7 +206,7 @@ function AddedMergedRow({
               onOpenDetails();
             }
           }}
-          className="absolute inset-0 z-10 flex cursor-pointer flex-col items-center justify-center rounded-2xl bg-black/65 px-4 text-center backdrop-blur-[1px]"
+          className="absolute inset-0 z-10 flex cursor-pointer flex-col items-center justify-center rounded-2xl bg-black/70 px-4 text-center backdrop-blur-[1px]"
         >
           <div className="mb-1 flex items-center gap-1.5 text-sm font-bold text-white">
             <Lock className="h-4 w-4 text-[#A78BFA]" />
@@ -197,6 +218,22 @@ function AddedMergedRow({
           <p className="mt-0.5 text-[11px] font-semibold text-[#C4B5FD]">
             {block.blockedBy.progress}/{block.blockedBy.total || '?'} episodios
           </p>
+          {!block.blockedBy.inList && (
+            <button
+              type="button"
+              disabled={isAddingThisBlocker}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (block.blockedBy) onAddBlocker(block.blockedBy);
+              }}
+              className="mt-2.5 flex max-w-full items-center gap-1.5 rounded-lg bg-[#8B5CF6] px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-[#7C3AED] disabled:opacity-60"
+            >
+              {isAddingThisBlocker && <Loader2 className="h-3 w-3 shrink-0 animate-spin" />}
+              <span className="truncate">
+                {isAddingThisBlocker ? 'Agregando...' : `+ Agregar ${block.blockedBy.title}`}
+              </span>
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -229,7 +266,12 @@ export function AnimeAdded({
   const [syncingKey, setSyncingKey] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [completionToast, setCompletionToast] = useState<string | null>(null);
+  const [addingBlockerId, setAddingBlockerId] = useState<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const attemptedAutoAddRef = useRef<Set<number>>(new Set());
+  const pendingBlockersRef = useRef<Map<number, BlockerInfo>>(new Map());
+  const blockerFlushTimerRef = useRef<number | null>(null);
+  const flushingBlockersRef = useRef(false);
 
   const showCompletionToast = useCallback((msg: string, durationMs = 5000) => {
     setCompletionToast(msg);
@@ -242,6 +284,7 @@ export function AnimeAdded({
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (blockerFlushTimerRef.current) window.clearTimeout(blockerFlushTimerRef.current);
     };
   }, []);
 
@@ -533,6 +576,116 @@ export function AnimeAdded({
     return map;
   }, [merged]);
 
+  const flushPendingBlockers = useCallback(async () => {
+    if (flushingBlockersRef.current) return;
+    if (!anilistToken && !malConnected) {
+      pendingBlockersRef.current.clear();
+      return;
+    }
+    const batch = Array.from(pendingBlockersRef.current.values());
+    pendingBlockersRef.current.clear();
+    if (batch.length === 0) return;
+
+    flushingBlockersRef.current = true;
+    let addedCount = 0;
+    try {
+      for (const blocker of batch) {
+        if (
+          mergedByAniListId.has(blocker.seriesId) ||
+          (blocker.malId && mergedByMalId.has(blocker.malId))
+        ) {
+          continue;
+        }
+        try {
+          const res = await addBlockerToList(blocker.seriesId, {
+            malId: blocker.malId,
+            title: blocker.title,
+            format: blocker.format,
+            cover: blocker.coverImage,
+            episodes: blocker.total || undefined,
+            startDate: blocker.startDate,
+            skipDuplicateCheck: true,
+          });
+          if (res.added) addedCount += 1;
+        } catch (e) {
+          console.error('[Tracker] Falló agregar bloqueadora:', blocker.title, e);
+        }
+      }
+      if (addedCount > 0 && mountedRef.current) {
+        showCompletionToast(
+          `${addedCount} serie(s) agregada(s) para desbloquear`,
+          4500,
+        );
+        void loadMerged(true);
+      }
+    } finally {
+      flushingBlockersRef.current = false;
+      if (pendingBlockersRef.current.size > 0 && mountedRef.current) {
+        if (blockerFlushTimerRef.current) {
+          window.clearTimeout(blockerFlushTimerRef.current);
+        }
+        blockerFlushTimerRef.current = window.setTimeout(() => {
+          void flushPendingBlockers();
+        }, 600);
+      }
+    }
+  }, [anilistToken, malConnected, mergedByAniListId, mergedByMalId, loadMerged, showCompletionToast]);
+
+  const handleMissingBlocker = useCallback(
+    (blocker: BlockerInfo) => {
+      if (!anilistToken && !malConnected) return;
+      if (attemptedAutoAddRef.current.has(blocker.seriesId)) return;
+      if (
+        mergedByAniListId.has(blocker.seriesId) ||
+        (blocker.malId && mergedByMalId.has(blocker.malId))
+      ) {
+        return;
+      }
+      attemptedAutoAddRef.current.add(blocker.seriesId);
+      pendingBlockersRef.current.set(blocker.seriesId, blocker);
+      if (blockerFlushTimerRef.current) {
+        window.clearTimeout(blockerFlushTimerRef.current);
+      }
+      blockerFlushTimerRef.current = window.setTimeout(() => {
+        void flushPendingBlockers();
+      }, 600);
+    },
+    [anilistToken, malConnected, mergedByAniListId, mergedByMalId, flushPendingBlockers],
+  );
+
+  const handleManualAddBlocker = useCallback(
+    async (blocker: BlockerInfo) => {
+      setAddingBlockerId(blocker.seriesId);
+      attemptedAutoAddRef.current.add(blocker.seriesId);
+      try {
+        const res = await addBlockerToList(blocker.seriesId, {
+          malId: blocker.malId,
+          title: blocker.title,
+          format: blocker.format,
+          cover: blocker.coverImage,
+          episodes: blocker.total || undefined,
+          startDate: blocker.startDate,
+        });
+        if (!mountedRef.current) return;
+        if (res.alreadyInList) {
+          showCompletionToast(`${res.title} ya está en tu lista`, 3000);
+          void loadMerged(true);
+        } else if (res.added) {
+          showCompletionToast(`✓ ${res.title} agregado`, 3000);
+          void loadMerged(true);
+        } else {
+          showCompletionToast('Error al agregar', 3000);
+        }
+      } catch (e) {
+        console.error('[Blocker] Falló agregar:', e);
+        if (mountedRef.current) showCompletionToast('Error al agregar', 3000);
+      } finally {
+        if (mountedRef.current) setAddingBlockerId(null);
+      }
+    },
+    [loadMerged, showCompletionToast],
+  );
+
   const activeMergedItems = useMemo(
     () =>
       (merged?.items ?? []).filter(
@@ -787,6 +940,9 @@ export function AnimeAdded({
                       originBadge={originBadge}
                       byAniListId={mergedByAniListId}
                       byMalId={mergedByMalId}
+                      addingBlockerId={addingBlockerId}
+                      onMissingBlocker={handleMissingBlocker}
+                      onAddBlocker={(blocker) => void handleManualAddBlocker(blocker)}
                       onIncrement={() => void handleIncrementMerged(item)}
                       incrementing={syncingKey === item.key}
                       incrementDisabled={atEnd}

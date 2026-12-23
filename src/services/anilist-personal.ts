@@ -24,6 +24,8 @@ export interface AniListMediaEntry {
   episodes: number | null;
   coverUrl: string | null;
   startDate?: string;
+  airingAt?: number;
+  nextAiringEpisode?: number;
 }
 
 export interface AniListMediaListGroup {
@@ -88,6 +90,7 @@ interface CollectionResponse {
             episodes?: number | null;
             coverImage?: { large?: string | null; medium?: string | null } | null;
             startDate?: { year?: number | null; month?: number | null; day?: number | null } | null;
+            nextAiringEpisode?: { airingAt?: number | null; episode?: number | null } | null;
           } | null;
         }>;
       }>;
@@ -184,6 +187,16 @@ export async function getUserAnimeList(token: string): Promise<UserAnimeList> {
         if (!sd.day) return `${sd.year}-${String(sd.month).padStart(2, '0')}`;
         return `${sd.year}-${String(sd.month).padStart(2, '0')}-${String(sd.day).padStart(2, '0')}`;
       })(),
+      airingAt:
+        typeof entry.media?.nextAiringEpisode?.airingAt === 'number' &&
+        entry.media.nextAiringEpisode.airingAt > 0
+          ? entry.media.nextAiringEpisode.airingAt
+          : undefined,
+      nextAiringEpisode:
+        typeof entry.media?.nextAiringEpisode?.episode === 'number' &&
+        entry.media.nextAiringEpisode.episode > 0
+          ? entry.media.nextAiringEpisode.episode
+          : undefined,
     })),
   }));
 

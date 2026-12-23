@@ -14,6 +14,7 @@ import {
   Tv,
 } from 'lucide-react';
 import type { AnimeRecord } from '../types/anime';
+import type { NextEpisodeInfo } from '../hooks/useNextEpisodeDate';
 import { formatTypeBadgeClass, formatTypeLabel } from '../services/anime-resolver';
 import { animeTypeBadgeClass, normalizeAnimeType } from '../services/ann-api';
 import { getCountryFlag } from '../services/provider-logos';
@@ -24,6 +25,7 @@ export interface UnifiedAnimeCardProps {
   rec: AnimeRecord;
   date?: string;
   epDate?: string;
+  nextEpisode?: NextEpisodeInfo;
   kind?: 'premiere' | 'episode' | 'finale';
   epLabel?: string;
   epTitle?: string;
@@ -69,6 +71,7 @@ export function UnifiedAnimeCard({
   rec,
   date,
   epDate,
+  nextEpisode,
   kind,
   epLabel,
   epTitle,
@@ -171,13 +174,45 @@ export function UnifiedAnimeCard({
             )}
 
             <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[#A3AFC4]">
-              {displayDate && (
-                <span className="inline-flex items-center gap-1">
-                  <CalendarDays className="h-3 w-3 shrink-0 text-[#8A93A6]" />
-                  {displayDate}
-                </span>
+              {nextEpisode ? (
+                nextEpisode.isFinal ? (
+                  <span className="inline-flex items-center gap-1 font-medium text-[#8A93A6]">
+                    ✓ Final · sin próximos
+                  </span>
+                ) : nextEpisode.date ? (
+                  <span className="inline-flex flex-wrap items-center gap-1 text-[#CBD5E1]">
+                    <CalendarDays className="h-3 w-3 shrink-0 text-[#8A93A6]" />
+                    <span>
+                      Próximo: Ep {nextEpisode.nextEp} ·{' '}
+                      {nextEpisode.isFuture && nextEpisode.daysUntil === 0
+                        ? 'hoy'
+                        : formatDisplayDate(nextEpisode.date)}
+                    </span>
+                    {nextEpisode.time && (
+                      <span className="text-[#8A93A6]">· {nextEpisode.time}</span>
+                    )}
+                    {nextEpisode.isFuture &&
+                      nextEpisode.daysUntil !== undefined &&
+                      nextEpisode.daysUntil > 0 && (
+                        <span className="font-semibold text-[#A78BFA]">
+                          · {nextEpisode.daysUntil === 1
+                            ? 'mañana'
+                            : `en ${nextEpisode.daysUntil} días`}
+                        </span>
+                      )}
+                  </span>
+                ) : null
+              ) : (
+                <>
+                  {displayDate && (
+                    <span className="inline-flex items-center gap-1">
+                      <CalendarDays className="h-3 w-3 shrink-0 text-[#8A93A6]" />
+                      {displayDate}
+                    </span>
+                  )}
+                  {time && <span className="text-[#8A93A6]">{time}</span>}
+                </>
               )}
-              {time && <span className="text-[#8A93A6]">{time}</span>}
               {rec.score > 0 && (
                 <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
                   <Star className="h-3 w-3 fill-amber-400 text-amber-400" />

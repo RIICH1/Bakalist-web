@@ -113,6 +113,14 @@ export async function resolveAnidbId(
   return res.anidbId ?? undefined;
 }
 
+export async function resolveMalIdByAniListId(
+  aniListId: number,
+): Promise<number | null> {
+  if (!Number.isInteger(aniListId) || aniListId <= 0) return null;
+  const res = await resolveFribbIds(aniListId);
+  return res.malId ?? null;
+}
+
 interface CachedValue<T> {
   ts: number;
   data: T;

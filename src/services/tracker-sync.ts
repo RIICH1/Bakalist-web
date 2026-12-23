@@ -25,6 +25,7 @@ import {
   recordFromPartial,
   resolveAnime,
   resolveFribbIds,
+  resolveMalIdByAniListId,
 } from './anime-resolver';
 import { addToLocalTracker, animeStore, type StoredEpisode } from './anime-store';
 import { clearCache } from './data-cache';
@@ -120,6 +121,8 @@ export interface MergedAddedItem {
   status: 'CURRENT' | 'PLANNING' | 'COMPLETED' | 'PAUSED' | 'DROPPED' | 'OTHER';
   userScore: number;
   sources: TrackerSource[];
+  airingAt?: number;
+  nextAiringEpisode?: number;
 }
 
 export interface MergedAddedResult {
@@ -242,6 +245,8 @@ export async function getMergedAdded(
       status: normalizeAniListStatus(e.status),
       userScore: scoreToTen(e.score),
       sources: ['anilist'],
+      airingAt: e.airingAt,
+      nextAiringEpisode: e.nextAiringEpisode,
     };
     items.push(item);
     if (e.idMal) byMalId.set(e.idMal, item);
@@ -1010,5 +1015,118 @@ export async function addSeriesSmart(
     rootAdded,
     rootAddedTitle,
     rootAlreadyInList,
+  };
+}
+
+export interface AddBlockerOptions {
+  malId?: number;
+  title?: string;
+  format?: string;
+  cover?: string;
+  episodes?: number;
+  startDate?: string;
+  skipDuplicateCheck?: boolean;
+}
+
+export interface AddBlockerResult extends AddToTrackersResult {
+  title: string;
+  added: boolean;
+  alreadyInList: boolean;
+}
+
+/**
+ * Adds a missing blocking prequel/parent series to AniList, MAL, and local tracker
+ * in "watching" (progress 0) so the user can watch it and unlock dependent sequels.
+ */
+export async function addBlockerToList(
+  seriesId: number,
+  options: AddBlockerOptions = {},
+): Promise<AddBlockerResult> {
+  if (!Number.isInteger(seriesId) || seriesId <= 0) {
+    return {
+      title: options.title || '',
+      added: false,
+      alreadyInList: false,
+      anilist: false,
+      mal: false,
+      local: false,
+      aniListId: 0,
+      episodeCount: 0,
+      errors: ['ID de serie inválido'],
+    };
+  }
+
+  let resolvedMalId = options.malId;
+  let title = options.title?.trim() || '';
+  let format = options.format;
+  let cover = options.cover;
+  let episodes = options.episodes && options.episodes > 0 ? options.episodes : undefined;
+  let startDate = options.startDate;
+
+  if (!title || !cover || !startDate || !resolvedMalId) {
+    const details = await resolveAnime(seriesId).catch(() => null);
+    if (details) {
+      if (!title) title = details.title;
+      if (!format) format = details.type;
+      if (!cover) cover = details.cover || undefined;
+      if (!episodes && details.episodes) episodes = details.episodes;
+      if (!startDate) startDate = details.startDate;
+      if (!resolvedMalId && details.malId) resolvedMalId = details.malId;
+    }
+  }
+
+  if (!resolvedMalId) {
+    resolvedMalId = (await resolveMalIdByAniListId(seriesId)) ?? undefined;
+  }
+
+  if (!options.skipDuplicateCheck) {
+    const lists = await getUserListIdSets();
+    const inAnilist = lists.anilistConnected
+      ? lists.anilistLoaded
+        ? lists.anilistIds.has(seriesId)
+        : await isInUserList(seriesId, 'ANIME')
+      : false;
+    const inMal =
+      lists.malConnected && resolvedMalId
+        ? lists.malLoaded
+          ? lists.malIds.has(resolvedMalId)
+          : await isMalInUserList(resolvedMalId)
+        : false;
+    if (inAnilist || inMal) {
+      return {
+        title: title || `ID ${seriesId}`,
+        added: false,
+        alreadyInList: true,
+        anilist: false,
+        mal: false,
+        local: false,
+        aniListId: seriesId,
+        malId: resolvedMalId,
+        episodeCount: 0,
+        errors: [],
+      };
+    }
+  }
+
+  const finalTitle = title || `ID ${seriesId}`;
+  const rec = recordFromPartial({
+    aniListId: seriesId,
+    malId: resolvedMalId,
+    title: finalTitle,
+    type: normalizeAnimeFormat(format),
+    country: 'JP',
+    cover: cover || null,
+    episodes: episodes ?? null,
+    startDate,
+    externalUrl: `https://anilist.co/anime/${seriesId}`,
+  });
+
+  const res = await addSeriesToAllTrackers(rec, 0, 'watching');
+  const added = res.anilist || res.mal || res.local;
+  return {
+    ...res,
+    title: finalTitle,
+    added,
+    alreadyInList: false,
   };
 }

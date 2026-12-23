@@ -37,6 +37,7 @@ query ($userId: Int!) {
           episodes
           coverImage { large medium }
           startDate { year month day }
+          nextAiringEpisode { airingAt episode }
         }
       }
     }
