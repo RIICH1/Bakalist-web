@@ -15,7 +15,14 @@ import type { AppMode } from '../hooks/useMode';
 import type { TopDestination } from '../types';
 import { SearchBadge } from './SearchBadge';
 
-export type AnimeTabId = 'added' | 'discover' | 'calendar' | 'upcoming' | 'ranking' | 'account';
+export type AnimeTabId =
+  | 'added'
+  | 'discover'
+  | 'calendar'
+  | 'rpg'
+  | 'upcoming'
+  | 'ranking'
+  | 'account';
 
 const NAV_ITEMS: Array<{
   id: TopDestination;
@@ -39,6 +46,7 @@ const ANIME_NAV_ITEMS: Array<{
   { id: 'added', label: 'Added', icon: Tv },
   { id: 'discover', label: 'Discover', icon: Search },
   { id: 'calendar', label: 'Calendar', icon: CalendarDays },
+  { id: 'rpg', label: 'RPG', icon: Swords },
   { id: 'upcoming', label: 'Upcoming', icon: Hourglass },
   { id: 'ranking', label: 'Ranking', icon: Trophy },
   { id: 'account', label: 'Account', icon: UserCircle2 },
@@ -67,14 +75,27 @@ export function BottomNav({
 
   return (
     <nav className="fixed right-0 bottom-0 left-0 z-40 border-t border-white/[0.06] bg-[#0B0F1A]/95 backdrop-blur-md">
-      <div
-        className={`mx-auto grid h-[70px] max-w-4xl items-center px-1 transition-all duration-200 ${
-          isAnime ? 'grid-cols-6' : 'grid-cols-7'
-        }`}
-      >
+      <div className="mx-auto grid h-[70px] max-w-4xl grid-cols-7 items-center px-1">
         {isAnime
           ? ANIME_NAV_ITEMS.map((item) => {
               const Icon = item.icon;
+              if (item.id === 'rpg') {
+                const active = animeCurrent === 'rpg';
+                return (
+                  <div key={`anime-${item.id}`} className="flex flex-col items-center justify-center">
+                    <button
+                      type="button"
+                      onClick={() => onSelectAnime?.('rpg')}
+                      aria-label="RPG"
+                      className={`-mt-5 flex h-13 w-13 items-center justify-center rounded-full bg-[#8B5CF6] text-white shadow-lg shadow-[#8B5CF6]/40 transition hover:scale-105 ${
+                        active ? 'ring-2 ring-white/80' : ''
+                      }`}
+                    >
+                      <Icon className="h-6 w-6" />
+                    </button>
+                  </div>
+                );
+              }
               const active = animeCurrent === item.id;
               const showBadge =
                 item.id === 'account' && (hasAppUpdate || pendingExtUpdatesCount > 0);

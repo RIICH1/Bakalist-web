@@ -1059,6 +1059,23 @@ export function App() {
               <AnimeCalendar />
             </div>
           )}
+          {(visitedAnimeTabs.has('rpg') || animeTab === 'rpg') && (
+            <div className={animeTab === 'rpg' ? 'block' : 'hidden'}>
+              <RpgScreen
+                mode="anime"
+                rpg={rpg}
+                myList={myList}
+                settings={settings}
+                user={user}
+                username={user?.username ?? 'Invitado'}
+                onSelectSeries={handleSelectRpgSeries}
+                onClearSeries={handleClearRpgSeries}
+                onOpenReader={(payload) => openReaderWithScope(payload, 'manga')}
+                onOpenSeries={setDetailSeriesId}
+                onNotify={showToast}
+              />
+            </div>
+          )}
           {(visitedAnimeTabs.has('upcoming') || animeTab === 'upcoming') && (
             <div className={animeTab === 'upcoming' ? 'block' : 'hidden'}>
               <AnimeUpcoming />
@@ -1326,6 +1343,7 @@ export function App() {
 
       <div className={dest === 'rpg' ? 'block' : 'hidden'}>
         <RpgScreen
+          mode="manga"
           rpg={rpg}
           myList={myList}
           settings={settings}

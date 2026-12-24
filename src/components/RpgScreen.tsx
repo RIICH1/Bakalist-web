@@ -20,6 +20,7 @@ import {
   subscribeUserProfile,
   type UserRpgProfile,
 } from '../services/user-profile';
+import type { AppMode } from '../hooks/useMode';
 import type {
   AccountSettings,
   MyListItem,
@@ -28,6 +29,7 @@ import type {
   RpgState,
   UserProfile,
 } from '../types';
+import { AnimeCombatList } from './AnimeCombatList';
 import { AppHeader, MangaCover } from './Common';
 
 interface ResolvedPendingChapter {
@@ -40,6 +42,7 @@ interface ResolvedPendingChapter {
 }
 
 export function RpgScreen({
+  mode = 'manga',
   rpg,
   myList,
   settings,
@@ -51,6 +54,7 @@ export function RpgScreen({
   onOpenSeries,
   onNotify,
 }: {
+  mode?: AppMode;
   rpg: RpgState;
   myList: MyListItem[];
   settings?: AccountSettings;
@@ -62,6 +66,7 @@ export function RpgScreen({
   onOpenSeries: (seriesId: number) => void;
   onNotify: (msg: string) => void;
 }) {
+  const isAnimeMode = mode === 'anime';
   const [tab, setTab] = useState<'radar' | 'classes' | 'achievements'>('radar');
   const [showSeriesModal, setShowSeriesModal] = useState(false);
   const [seriesQuery, setSeriesQuery] = useState('');
@@ -161,9 +166,9 @@ export function RpgScreen({
     [settings?.sourceHeaders],
   );
 
-  // Preload pending chapter info whenever the active series or read progress changes
+  // Preload pending chapter info whenever the active series or read progress changes (manga mode only)
   useEffect(() => {
-    if (!selectedSeriesItem) {
+    if (isAnimeMode || !selectedSeriesItem) {
       setPendingState(null);
       return;
     }
@@ -178,7 +183,7 @@ export function RpgScreen({
     return () => {
       cancelled = true;
     };
-  }, [selectedSeriesItem, loadPendingChapterForSeries, progressTick]);
+  }, [isAnimeMode, selectedSeriesItem, loadPendingChapterForSeries, progressTick]);
 
   const handleReadPendingChapter = useCallback(async () => {
     if (!selectedSeriesItem || openingReader) return;
@@ -291,15 +296,19 @@ export function RpgScreen({
   return (
     <div className="mx-auto max-w-4xl pb-24">
       <AppHeader
-        title="Modo RPG"
-        subtitle="Leé capítulos para ganar XP, subir de nivel y mantener tu racha diaria"
+        title={`Modo RPG · ${isAnimeMode ? 'Anime' : 'Manga'}`}
+        subtitle={
+          isAnimeMode
+            ? 'Mirá episodios para ganar XP, subir de nivel y mantener tu racha diaria'
+            : 'Leé capítulos para ganar XP, subir de nivel y mantener tu racha diaria'
+        }
         username={username}
       />
 
-      {/* Perfil RPG: XP, Nivel, Capítulos y Racha */}
+      {/* Perfil RPG compartido: XP, Nivel, Capítulos, Episodios y Racha */}
       <div className="mx-4 mt-2 rounded-2xl border border-white/[0.06] bg-[#1A2233] p-4">
         <div className="mb-2 flex items-center justify-between">
-          <span className="text-xs font-medium text-[#8A93A6]">Experiencia</span>
+          <span className="text-xs font-medium text-[#8A93A6]">Experiencia compartida</span>
           <span className="text-sm font-bold text-[#A78BFA]">
             {profile.xp} / {profile.xpToNextLevel} XP
           </span>
@@ -314,28 +323,40 @@ export function RpgScreen({
           Nivel {profile.level} · {xpRemaining} XP para el siguiente nivel
         </p>
 
-        <div className="mt-4 grid grid-cols-3 gap-2.5">
-          <div className="rounded-xl bg-[#0B0F1A] p-3 text-center">
-            <p className="text-[11px] text-[#8A93A6]">Nivel</p>
-            <p className="mt-0.5 text-xl font-extrabold text-[#A78BFA]">{profile.level}</p>
+        <div className="mt-4 grid grid-cols-4 gap-2">
+          <div className="rounded-xl bg-[#0B0F1A] p-2.5 text-center">
+            <p className="text-[10px] text-[#8A93A6]">Nivel</p>
+            <p className="mt-0.5 text-lg font-extrabold text-[#A78BFA] sm:text-xl">
+              {profile.level}
+            </p>
           </div>
-          <div className="rounded-xl bg-[#0B0F1A] p-3 text-center">
-            <p className="text-[11px] text-[#8A93A6]">Capítulos</p>
-            <p className="mt-0.5 text-xl font-extrabold text-[#60A5FA]">{profile.chaptersRead}</p>
+          <div className="rounded-xl bg-[#0B0F1A] p-2.5 text-center">
+            <p className="text-[10px] text-[#8A93A6]">Caps</p>
+            <p className="mt-0.5 text-lg font-extrabold text-[#60A5FA] sm:text-xl">
+              {profile.chaptersRead}
+            </p>
           </div>
-          <div className="rounded-xl bg-[#0B0F1A] p-3 text-center">
-            <p className="text-[11px] text-[#8A93A6]">Racha</p>
-            <p className="mt-0.5 inline-flex items-center justify-center gap-1 text-xl font-extrabold text-[#34D399]">
+          <div className="rounded-xl bg-[#0B0F1A] p-2.5 text-center">
+            <p className="text-[10px] text-[#8A93A6]">Eps</p>
+            <p className="mt-0.5 text-lg font-extrabold text-[#34D399] sm:text-xl">
+              {profile.episodesWatched}
+            </p>
+          </div>
+          <div className="rounded-xl bg-[#0B0F1A] p-2.5 text-center">
+            <p className="text-[10px] text-[#8A93A6]">Racha</p>
+            <p className="mt-0.5 inline-flex items-center justify-center gap-0.5 text-lg font-extrabold text-[#F97316] sm:text-xl">
               {profile.streak}
-              <Flame className="h-4 w-4 text-[#F97316]" />
+              <Flame className="h-4 w-4 shrink-0 text-[#F97316]" />
             </p>
           </div>
         </div>
       </div>
 
-      {/* Serie activa para leer y ganar XP */}
+      {/* Lista adaptada por modo */}
       <div className="mx-4 mt-4">
-        {selectedSeriesItem ? (
+        {isAnimeMode ? (
+          <AnimeCombatList onNotify={onNotify} />
+        ) : selectedSeriesItem ? (
           <div className="rounded-2xl border border-[#8B5CF6]/40 bg-[#1A2233] p-5">
             <div className="flex items-start justify-between gap-3">
               <h2 className="text-lg font-bold text-white">{selectedSeriesItem.title}</h2>

@@ -6,6 +6,7 @@ export interface UserRpgProfile {
   xp: number;
   xpToNextLevel: number;
   chaptersRead: number;
+  episodesWatched: number;
   streak: number;
   lastReadDate: string; // Local YYYY-MM-DD
 }
@@ -15,6 +16,7 @@ const DEFAULT_PROFILE: UserRpgProfile = {
   xp: 0,
   xpToNextLevel: 100,
   chaptersRead: 0,
+  episodesWatched: 0,
   streak: 0,
   lastReadDate: '',
 };
@@ -64,6 +66,10 @@ export function getUserProfile(): UserRpgProfile {
         typeof parsed.chaptersRead === 'number' && parsed.chaptersRead >= 0
           ? Math.floor(parsed.chaptersRead)
           : 0,
+      episodesWatched:
+        typeof parsed.episodesWatched === 'number' && parsed.episodesWatched >= 0
+          ? Math.floor(parsed.episodesWatched)
+          : 0,
       streak: typeof parsed.streak === 'number' && parsed.streak >= 0 ? Math.floor(parsed.streak) : 0,
       lastReadDate: typeof parsed.lastReadDate === 'string' ? parsed.lastReadDate : '',
     };
@@ -112,11 +118,39 @@ export function calculateChapterXP(opts: {
   return xp;
 }
 
-export function addXP(amount: number): { profile: UserRpgProfile; leveledUp: boolean } {
+/**
+ * Calculates XP awarded for watching an anime episode:
+ * - Base: 15 XP
+ * - Bonus: +5 XP for long episodes (>24 min)
+ * - Bonus: +10 XP for MOVIE or OVA
+ */
+export function calculateAnimeXP(opts: {
+  format?: string;
+  duration?: number;
+}): number {
+  let xp = 15;
+  if (typeof opts.duration === 'number' && opts.duration > 24) {
+    xp += 5;
+  }
+  const formatNorm = (opts.format || '').trim().toUpperCase();
+  if (formatNorm === 'MOVIE' || formatNorm === 'OVA') {
+    xp += 10;
+  }
+  return xp;
+}
+
+function applyXpDelta(
+  amount: number,
+  kind: 'manga' | 'anime',
+): { profile: UserRpgProfile; leveledUp: boolean } {
   const safeAmount = Math.max(0, Math.floor(amount || 0));
   const user = getUserProfile();
   user.xp += safeAmount;
-  user.chaptersRead += 1;
+  if (kind === 'anime') {
+    user.episodesWatched += 1;
+  } else {
+    user.chaptersRead += 1;
+  }
 
   let leveledUp = false;
   while (user.xp >= user.xpToNextLevel) {
@@ -128,6 +162,18 @@ export function addXP(amount: number): { profile: UserRpgProfile; leveledUp: boo
 
   saveUserProfile(user);
   return { profile: user, leveledUp };
+}
+
+export function addXP(amount: number): { profile: UserRpgProfile; leveledUp: boolean } {
+  return applyXpDelta(amount, 'manga');
+}
+
+export function addMangaXP(amount: number): { profile: UserRpgProfile; leveledUp: boolean } {
+  return applyXpDelta(amount, 'manga');
+}
+
+export function addAnimeXP(amount: number): { profile: UserRpgProfile; leveledUp: boolean } {
+  return applyXpDelta(amount, 'anime');
 }
 
 export function updateStreak(): UserRpgProfile {

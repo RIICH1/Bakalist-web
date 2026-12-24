@@ -17,6 +17,7 @@ import {
 import { animeStore, type TrackedAnime } from '../services/anime-store';
 import { clearCache, getCached, setCache } from '../services/data-cache';
 import { getMalAuthStatus, subscribeMalAuthChange } from '../services/mal-auth';
+import { addAnimeXP, calculateAnimeXP, updateStreak } from '../services/user-profile';
 import {
   evaluateFranchiseBlock,
   getDirectPrequel,
@@ -511,6 +512,10 @@ export function AnimeAdded({
     try {
       const res = await incrementMergedProgress(item, nextEp, anilistToken || null, malConnected);
       if (res.anilistOk || res.malOk) {
+        const xpReward = calculateAnimeXP({ format: item.rec.type });
+        const { profile, leveledUp } = addAnimeXP(xpReward);
+        updateStreak();
+
         setMerged((prev) => {
           if (!prev) return prev;
           const updated = {
@@ -528,17 +533,22 @@ export function AnimeAdded({
           );
           return updated;
         });
-      }
-      if (res.completed && (res.anilistOk || res.malOk)) {
-        let msg = `✓ ${item.rec.title} completado`;
-        if (res.sequelResult?.added) {
-          msg += ` · ${res.sequelResult.sequelTitle} agregado a tu lista`;
-        } else if (res.sequelResult?.alreadyInList) {
-          msg += ` · ${res.sequelResult.sequelTitle} ya está en tu lista`;
-        }
-        showCompletionToast(msg, 5500);
-        if (res.sequelResult?.added) {
-          void loadMerged(true);
+
+        if (res.completed) {
+          let msg = `✓ ${item.rec.title} completado · +${xpReward} XP`;
+          if (res.sequelResult?.added) {
+            msg += ` · ${res.sequelResult.sequelTitle} agregado a tu lista`;
+          } else if (res.sequelResult?.alreadyInList) {
+            msg += ` · ${res.sequelResult.sequelTitle} ya está en tu lista`;
+          }
+          showCompletionToast(msg, 5500);
+          if (res.sequelResult?.added) {
+            void loadMerged(true);
+          }
+        } else if (leveledUp) {
+          showCompletionToast(`🎉 ¡Subiste al nivel ${profile.level}! (+${xpReward} XP)`, 4000);
+        } else {
+          showCompletionToast(`✓ Ep. ${res.nextProgress} visto · +${xpReward} XP`, 3000);
         }
       }
       if (res.errors.length > 0) {
