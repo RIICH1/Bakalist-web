@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { resolveApiUrl } from '../api';
+import { isNativeRuntime } from '../nativeHttp';
 
 // Hosts/sources that enforce hotlink or Referer protection and benefit from the backend proxy.
 const PROXY_HOST_PATTERNS = [
@@ -53,7 +54,7 @@ export function getRefererForSource(
   const lowerName = (sourceName || '').toLowerCase();
 
   if (lowerUrl.includes('mangadex') || lowerName.includes('mangadex')) {
-    return SOURCE_REFERERS.mangadex;
+    return undefined;
   }
   for (const [key, ref] of Object.entries(SOURCE_REFERERS)) {
     if (lowerName.includes(key)) {
@@ -75,6 +76,7 @@ export function getRefererForSource(
 
 export function needsImageProxy(url: string, sourceName?: string): boolean {
   if (!url) return false;
+  if (isNativeRuntime()) return false;
   const trimmed = url.trim();
   if (
     trimmed.startsWith('blob:') ||

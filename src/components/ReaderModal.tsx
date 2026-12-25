@@ -867,24 +867,43 @@ export function ReaderModal({
         const cfSession =
           getCachedCfSession(rawSrc) ||
           (block.baseUrl ? getCachedCfSession(block.baseUrl) : null);
-        const nativeHeaders: Record<string, string> = {
-          ...(block.extensionHeaders ?? {}),
-        };
-        const ref =
-          customHeaders?.referer?.trim() ||
-          nativeHeaders.Referer ||
-          getRefererForSource(block.sourceName, block.baseUrl, rawSrc) ||
-          '';
+        const isMdUrl = (() => {
+          const lower = rawSrc.toLowerCase();
+          return lower.includes('mangadex.org') || lower.includes('mangadex.network');
+        })();
+        const nativeHeaders: Record<string, string> = {};
+        const extHeaders = block.extensionHeaders ?? {};
+        let extRef: string | undefined;
+        let extUa: string | undefined;
+        let extCookie: string | undefined;
+        for (const [k, v] of Object.entries(extHeaders)) {
+          const lowerK = k.toLowerCase();
+          if (lowerK === 'referer') {
+            extRef = v;
+          } else if (lowerK === 'user-agent') {
+            extUa = v;
+          } else if (lowerK === 'cookie') {
+            extCookie = v;
+          } else if (v) {
+            nativeHeaders[k] = v;
+          }
+        }
+        const ref = isMdUrl
+          ? customHeaders?.referer?.trim() || ''
+          : customHeaders?.referer?.trim() ||
+            extRef ||
+            getRefererForSource(block.sourceName, block.baseUrl, rawSrc) ||
+            '';
         if (ref) nativeHeaders.Referer = ref;
         const ua =
           customHeaders?.userAgent?.trim() ||
           cfSession?.userAgent ||
-          nativeHeaders['User-Agent'];
+          extUa;
         if (ua) nativeHeaders['User-Agent'] = ua;
         const ck =
           customHeaders?.cookie?.trim() ||
           cfSession?.cookie ||
-          nativeHeaders.Cookie;
+          extCookie;
         if (ck) nativeHeaders.Cookie = ck;
         const objUrl = await fetchNativeImageObjectUrl(rawSrc, nativeHeaders);
         if (objUrl) {

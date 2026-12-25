@@ -470,15 +470,23 @@ export async function fetchImageBytes(
   if (isNativeRuntime()) {
     if (!url.startsWith('http://') && !url.startsWith('https://')) return null;
     try {
-      const hasReferer = Object.keys(headers).some((k) => k.toLowerCase() === 'referer');
-      const nativeHeaders: Record<string, string> = {
-        'User-Agent': isMangaDexCdn
+      const lowerIncoming = new Set(Object.keys(headers).map((k) => k.toLowerCase()));
+      const nativeHeaders: Record<string, string> = {};
+      if (!lowerIncoming.has('user-agent')) {
+        nativeHeaders['User-Agent'] = isMangaDexCdn
           ? 'BakaList/1.0 (+https://github.com/RIICH1/Bakalist-web)'
-          : 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
-        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-        ...(!hasReferer && isMangaUpdatesCdn ? { Referer: 'https://www.mangaupdates.com/' } : {}),
-        ...headers,
-      };
+          : 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+      }
+      if (!lowerIncoming.has('accept')) {
+        nativeHeaders.Accept = 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8';
+      }
+      if (!lowerIncoming.has('referer') && isMangaUpdatesCdn) {
+        nativeHeaders.Referer = 'https://www.mangaupdates.com/';
+      }
+      for (const [k, v] of Object.entries(headers)) {
+        if (isMangaDexCdn && k.toLowerCase() === 'referer') continue;
+        if (k && v) nativeHeaders[k] = v;
+      }
       const res = await CapacitorHttp.request({
         url,
         method: 'GET',

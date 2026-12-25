@@ -166,7 +166,7 @@ object SourceInvoker {
             val httpSource = delegate as? HttpSource
             val resolvedImageUrls: List<String?> =
                 if (httpSource != null && pages.any { it.imageUrl.isNullOrBlank() && it.url.isNotBlank() }) {
-                    val sem = Semaphore(4)
+                    val sem = Semaphore(2)
                     pages.map { page ->
                         async(Dispatchers.IO) {
                             if (!page.imageUrl.isNullOrBlank()) {
@@ -175,7 +175,7 @@ object SourceInvoker {
                                 null
                             } else {
                                 sem.withPermit {
-                                    httpSource.getImageUrl(page)
+                                    runCatching { httpSource.getImageUrl(page) }.getOrNull()
                                 }
                             }
                         }
@@ -188,7 +188,9 @@ object SourceInvoker {
             val mappedPages = pages.mapIndexedNotNull { idx, page ->
                 val img = (resolvedImageUrls.getOrNull(idx) ?: page.imageUrl)?.trim().orEmpty()
                 val pageUrl = page.url.trim()
-                if (img.isEmpty() && pageUrl.isEmpty()) return@mapIndexedNotNull null
+                if (img.isEmpty() && (pageUrl.isEmpty() || pageUrl.contains("api.mangadex.org/at-home/", ignoreCase = true))) {
+                    return@mapIndexedNotNull null
+                }
                 val finalImg = toFullUrl(baseUrl, img.ifEmpty { pageUrl })
                 mapOf(
                     "index" to idx,

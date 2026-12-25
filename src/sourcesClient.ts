@@ -3648,6 +3648,26 @@ export async function fetchSourceChaptersDirect(params: {
   }
 }
 
+function hasInvalidMangaDexPageUrls(
+  sourceId: string,
+  sourceName: string,
+  urls: string[],
+): boolean {
+  const isMd =
+    sourceId.toLowerCase().includes('mangadex') ||
+    sourceName.toLowerCase().includes('mangadex');
+  if (!isMd) return false;
+  return urls.some((u) => {
+    const lower = u.toLowerCase();
+    return (
+      (!lower.startsWith('http://') && !lower.startsWith('https://')) ||
+      lower.includes('api.mangadex.org/') ||
+      lower.includes('mangadex.org/chapter/') ||
+      lower.includes('mangadex.org/title/')
+    );
+  });
+}
+
 export async function fetchReaderPagesDirect(params: {
   sourceId: string;
   pkg?: string;
@@ -3732,7 +3752,7 @@ export async function fetchReaderPagesDirect(params: {
           .filter(Boolean)
           .map((u) => (u.startsWith('http') ? u : toAbsoluteUrl(u, nativeBase)));
 
-        if (pageUrls.length > 0) {
+        if (pageUrls.length > 0 && !hasInvalidMangaDexPageUrls(ctx.sourceId, ctx.name, pageUrls)) {
           console.log(
             `[Extension] Response time: ${Date.now() - pagesStart} ms (NATIVE pages) -> ${ctx.name} (${pageUrls.length} pages)`,
           );
@@ -3776,7 +3796,7 @@ export async function fetchReaderPagesDirect(params: {
           .filter(Boolean)
           .map((u) => (u.startsWith('http') ? u : toAbsoluteUrl(u, nativeBase)));
 
-        if (pageUrls.length > 0) {
+        if (pageUrls.length > 0 && !hasInvalidMangaDexPageUrls(ctx.sourceId, ctx.name, pageUrls)) {
           console.log(
             `[Extension] Response time: ${Date.now() - pagesStart} ms (BakalistBridge pages) -> ${ctx.name} (${pageUrls.length} pages)`,
           );

@@ -3548,7 +3548,9 @@ export async function proxyRemoteImage(params: {
       (isMangaDexImg ? MANGADEX_API_UA : cfSession?.userAgent || DEFAULT_UA),
     Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
     'Accept-Language': 'es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7',
-    Referer: sanitizeHeaderValue(custom?.referer) || cleanRefererParam || targetOrigin || '',
+    Referer:
+      sanitizeHeaderValue(custom?.referer) ||
+      (isMangaDexImg ? '' : cleanRefererParam || targetOrigin || ''),
   };
   if (!headers.Referer) delete headers.Referer;
   const cleanCookie = sanitizeHeaderValue(custom?.cookie) || cfSession?.cookie;

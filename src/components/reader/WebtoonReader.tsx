@@ -467,7 +467,7 @@ export function WebtoonReader({
                         referer={getPageReferer(block, rawSrc)}
                         sourceName={block.sourceName}
                         alt={`Página ${idx + 1}`}
-                        loading={bi === 0 && idx < 3 ? 'eager' : 'lazy'}
+                        loading="eager"
                         draggable={false}
                         retryCount={pageRetries[pk] ?? 0}
                         onLoad={() => handlePageLoad(pk, bi, idx)}

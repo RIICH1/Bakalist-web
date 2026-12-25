@@ -533,7 +533,7 @@ object TachiyomiRuntimeBridge {
 
         val httpSource = entry.source as? HttpSource
         val resolvedUrls: List<String?> = if (httpSource != null && pages.any { it.imageUrl.isNullOrBlank() && it.url.isNotBlank() }) {
-            val sem = Semaphore(4)
+            val sem = Semaphore(2)
             runBlocking(Dispatchers.IO) {
                 pages.map { page ->
                     async {
@@ -556,7 +556,7 @@ object TachiyomiRuntimeBridge {
         val pagesArr = JSONArray()
         for ((idx, page) in pages.withIndex()) {
             val resolvedImg = resolvedUrls.getOrNull(idx) ?: page.imageUrl
-            if (resolvedImg.isNullOrBlank() && page.url.isBlank()) continue
+            if (resolvedImg.isNullOrBlank() && (page.url.isBlank() || page.url.contains("api.mangadex.org/at-home/", ignoreCase = true))) continue
             val obj = JSONObject().apply {
                 put("index", idx)
                 put("pageUrl", page.url)
