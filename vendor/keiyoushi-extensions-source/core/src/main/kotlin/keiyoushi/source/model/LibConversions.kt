@@ -167,11 +167,14 @@ internal fun String.toCoreNumber(): Double = trimEnd { it.isLetter() }.toDoubleO
 
 internal fun String.toCoreVolume(): Int? = toCoreNumber().takeIf { it.isFinite() }?.toInt()
 
-// The (index, url, imageUrl, uri) constructor and index are the ones every app has
+// Use named musicKey argument to avoid overload ambiguity with LibPage's legacy (index, url, imageUrl, uri) constructor
 @Suppress("DEPRECATION")
-internal fun Page.toLib(): LibPage = LibPage(index, url, imageUrl, null).also {
-    if (AppSupport.pageMusic) it.musicKey = musicKey
-}
+internal fun Page.toLib(): LibPage = LibPage(
+    index = index,
+    url = url,
+    imageUrl = imageUrl,
+    musicKey = if (AppSupport.pageMusic) musicKey else null,
+)
 
 @Suppress("DEPRECATION")
 internal fun LibPage.toCore(): Page = Page(index, url, imageUrl, musicKey = if (AppSupport.pageMusic) musicKey else null)
