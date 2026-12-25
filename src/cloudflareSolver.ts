@@ -7,6 +7,7 @@ export interface CloudflareSolveResult {
   cookie: string;
   userAgent: string;
   hasClearance?: boolean;
+  interactiveRequired?: boolean;
   cancelled?: boolean;
   error?: string;
 }
@@ -262,7 +263,9 @@ export async function solveCloudflareOnDevice(
   const totalSec = Math.max(1, Math.round(timeoutMs / 1000));
   const inflightKey = interactive
     ? `${origin}|interactive`
-    : `${url}|silent|${options.waitForSelector || ''}`;
+    : options.waitForSelector
+      ? `${url}|silent|${options.waitForSelector}`
+      : `${origin}|silent`;
 
   let timer: ReturnType<typeof setInterval> | undefined;
   if (options.onProgress) {
@@ -285,8 +288,33 @@ export async function solveCloudflareOnDevice(
 
   const promise = (async (): Promise<CloudflareSolveResult> => {
     try {
-      const invoke = () =>
-        CloudflareSolver.solveChallenge({
+      const invoke = async (): Promise<CloudflareSolveResult> => {
+        if (!interactive && !options.waitForSelector) {
+          const cached = getCachedCfSession(url);
+          if (cached?.cookie?.includes('cf_clearance=')) {
+            return {
+              solved: true,
+              url,
+              html: '',
+              cookie: cached.cookie,
+              userAgent: cached.userAgent,
+              hasClearance: true,
+            };
+          }
+          if (!shouldAttemptSilentCfSolve(origin)) {
+            return {
+              solved: false,
+              url,
+              html: '',
+              cookie: '',
+              userAgent: '',
+              hasClearance: false,
+              interactiveRequired: true,
+              error: 'Cloudflare requiere verificación manual. Pulsa "Resolver Cloudflare".',
+            };
+          }
+        }
+        return CloudflareSolver.solveChallenge({
           url,
           interactive,
           timeoutMs,
@@ -294,6 +322,7 @@ export async function solveCloudflareOnDevice(
           waitForSelector: options.waitForSelector,
           waitForTimeoutMs: options.waitForTimeoutMs,
         });
+      };
       const res = interactive ? await invoke() : await withSilentWebViewLock(invoke, options.signal);
       if (res?.solved) {
         silentFailedOrigins.delete(origin);
@@ -312,6 +341,9 @@ export async function solveCloudflareOnDevice(
           hasClearance,
         };
       }
+      if (!interactive && !options.waitForSelector) {
+        markSilentCfFailed(origin);
+      }
       const cookieStr = res?.cookie || '';
       return {
         solved: false,
@@ -320,6 +352,7 @@ export async function solveCloudflareOnDevice(
         cookie: cookieStr,
         userAgent: res?.userAgent || '',
         hasClearance: Boolean(res?.hasClearance || cookieStr.includes('cf_clearance=')),
+        interactiveRequired: Boolean(res?.interactiveRequired),
         cancelled: res?.cancelled,
         error: res?.error || 'No se pudo completar el desafío de Cloudflare.',
       };

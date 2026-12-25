@@ -165,15 +165,33 @@ export async function searchMangaWithFallback(
     `[SearchFallback] Iniciando búsqueda "${cleanQuery}" en ${total} fuentes (pool de ${workerCount} workers, timeout ${timeoutMs}ms)`,
   );
 
-  let nextIndex = 0;
+  const getSourceOrigin = (src: CatalogSourceItem): string => {
+    try {
+      return new URL(src.baseUrl).origin.toLowerCase();
+    } catch {
+      return src.id.toLowerCase();
+    }
+  };
+
+  const pendingSources = [...orderedSources];
+  const activeOrigins = new Map<string, number>();
   const runWorker = async (): Promise<void> => {
     while (!params.signal?.aborted) {
-      const idx = nextIndex;
-      if (idx >= orderedSources.length) break;
-      nextIndex += 1;
-      const src = orderedSources[idx];
+      if (pendingSources.length === 0) break;
+      let pickIdx = pendingSources.findIndex((s) => (activeOrigins.get(getSourceOrigin(s)) ?? 0) === 0);
+      if (pickIdx < 0) {
+        // Wait briefly for a same-origin source to finish so it can share CF cookies/cooldown
+        if (activeOrigins.size > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          continue;
+        }
+        pickIdx = 0;
+      }
+      const [src] = pendingSources.splice(pickIdx, 1);
       if (!src || params.signal?.aborted) break;
 
+      const srcOrigin = getSourceOrigin(src);
+      activeOrigins.set(srcOrigin, (activeOrigins.get(srcOrigin) ?? 0) + 1);
       params.onSourceStart?.(src);
       const sourceStarted = Date.now();
       const perSourceController = new AbortController();
@@ -284,6 +302,9 @@ export async function searchMangaWithFallback(
         };
       } finally {
         unlink();
+        const count = (activeOrigins.get(srcOrigin) ?? 1) - 1;
+        if (count <= 0) activeOrigins.delete(srcOrigin);
+        else activeOrigins.set(srcOrigin, count);
       }
 
       if (params.signal?.aborted) return;

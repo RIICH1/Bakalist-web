@@ -263,13 +263,14 @@ async function fetchWithRealisticRetryDirect(
   }
 
   const isChallenge = looksLikeChallenge(res.status, res.text);
+  const canTrySilentCf = !isChallenge || shouldAttemptSilentCfSolve(safeUrl);
   if (
     !effectiveSpaOptions?.skipSilentWebView &&
     res.status !== 429 &&
     isNativeCfSolverAvailable() &&
     method === 'GET' &&
     !isXhr &&
-    (isChallenge || needsSpaRender)
+    ((isChallenge && canTrySilentCf) || needsSpaRender)
   ) {
     const activeSpaOpts: DirectSpaOptions | undefined = needsSpaRender
       ? {
@@ -2078,6 +2079,7 @@ export async function searchSourceDirect(params: {
 
   let fellBackFromNativeCloudflare = false;
   let activeRuntime: 'native' | 'js' = 'js';
+  let waitingForCloudflare = false;
 
   const searchStartedAt = Date.now();
   const effectiveTimeoutMs = Math.max(1000, params.timeoutMs ?? JS_SEARCH_TIMEOUT_MS);
@@ -2238,7 +2240,7 @@ export async function searchSourceDirect(params: {
             if (testedNative.length > 0 && remainingNativeMs < 2500) {
               break;
             }
-            const perNativeCallMs = Math.min(12_000, Math.max(4_000, remainingNativeMs));
+            const perNativeCallMs = Math.min(10_000, Math.max(4_000, remainingNativeMs));
             params.onTitleAttempt?.(candidateQ);
             testedNative.push(candidateQ);
 
@@ -2330,7 +2332,7 @@ export async function searchSourceDirect(params: {
           if (
             isNativeCfSolverAvailable() &&
             shouldAttemptSilentCfSolve(nativeBase) &&
-            remainingBeforeSolve >= 8500
+            remainingBeforeSolve >= 6500
           ) {
             let solveTarget = nativeBase;
             try {
@@ -2338,15 +2340,21 @@ export async function searchSourceDirect(params: {
             } catch {
               solveTarget = nativeBase;
             }
-            const solveBudgetMs = Math.min(12_000, Math.max(6_000, remainingBeforeSolve - 4000));
+            const solveBudgetMs = Math.min(10_000, Math.max(5_000, remainingBeforeSolve - 3500));
             console.log(
               `[BakalistBridge] Intentando resolver Cloudflare en silencio para ${ctx.name} (${solveTarget}, ${solveBudgetMs}ms)`,
             );
-            const solved = await solveCloudflareOnDevice(solveTarget, {
-              interactive: false,
-              timeoutMs: solveBudgetMs,
-              signal: effectiveSignal,
-            });
+            waitingForCloudflare = true;
+            let solved;
+            try {
+              solved = await solveCloudflareOnDevice(solveTarget, {
+                interactive: false,
+                timeoutMs: solveBudgetMs,
+                signal: effectiveSignal,
+              });
+            } finally {
+              waitingForCloudflare = false;
+            }
             if (effectiveSignal.aborted) {
               throw new DOMException('Aborted', 'AbortError');
             }
@@ -2371,28 +2379,60 @@ export async function searchSourceDirect(params: {
               }
               if (retryOutcome === nativeCloudflareSentinel) {
                 markSilentCfFailed(nativeBase);
+                return {
+                  sourceId: ctx.sourceId,
+                  sourceName: ctx.name,
+                  lang: bridgeSource.lang || ctx.lang,
+                  baseUrl: nativeBase,
+                  status: 'cloudflare',
+                  results: [],
+                  testedQueries: testedNative,
+                  requiresHeaders: true,
+                  error: `Cloudflare requiere verificación manual en ${ctx.name}. Pulsa "Resolver Cloudflare".`,
+                  runtime: 'native',
+                };
               }
-            } else {
-              markSilentCfFailed(nativeBase);
               return {
                 sourceId: ctx.sourceId,
                 sourceName: ctx.name,
                 lang: bridgeSource.lang || ctx.lang,
                 baseUrl: nativeBase,
-                status: 'cloudflare',
+                status: 'error',
                 results: [],
                 testedQueries: testedNative,
-                requiresHeaders: true,
-                error:
-                  solved.error ||
-                  `Cloudflare requiere verificación manual en ${ctx.name}. Pulsa "Verificar Cloudflare".`,
+                error: `Tiempo de espera agotado al reintentar ${ctx.name} tras resolver Cloudflare.`,
                 runtime: 'native',
-                viaCloudflareFallback: true,
               };
             }
+            markSilentCfFailed(nativeBase);
+            return {
+              sourceId: ctx.sourceId,
+              sourceName: ctx.name,
+              lang: bridgeSource.lang || ctx.lang,
+              baseUrl: nativeBase,
+              status: 'cloudflare',
+              results: [],
+              testedQueries: testedNative,
+              requiresHeaders: true,
+              error:
+                solved.error ||
+                `Cloudflare requiere verificación manual en ${ctx.name}. Pulsa "Resolver Cloudflare".`,
+              runtime: 'native',
+            };
           }
-          fellBackFromNativeCloudflare = true;
-          activeRuntime = 'js';
+          // Mirror Mihon: do NOT fall back to a secondary JS scraper when a native extension hits Cloudflare
+          return {
+            sourceId: ctx.sourceId,
+            sourceName: ctx.name,
+            lang: bridgeSource.lang || ctx.lang,
+            baseUrl: nativeBase,
+            status: 'cloudflare',
+            results: [],
+            testedQueries: testedNative,
+            requiresHeaders: true,
+            error: `Cloudflare requiere verificación manual en ${ctx.name}. Pulsa "Resolver Cloudflare".`,
+            runtime: 'native',
+          };
         } else if (nativeOutcome !== nativeTimeoutSentinel) {
           return nativeOutcome;
         } else {
@@ -2429,7 +2469,18 @@ export async function searchSourceDirect(params: {
     } catch (bridgeErr) {
       if (isAbortError(bridgeErr)) throw bridgeErr;
       if (isBridgeCloudflareError(bridgeErr)) {
-        fellBackFromNativeCloudflare = true;
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+          status: 'cloudflare',
+          results: [],
+          testedQueries: orderedBatch.slice(0, 1),
+          requiresHeaders: true,
+          error: `Cloudflare requiere verificación manual en ${ctx.name}. Pulsa "Resolver Cloudflare".`,
+          runtime: 'native',
+        };
       } else if (isTimeoutErrorLike(bridgeErr)) {
         const timeoutMsg = `Tiempo de espera agotado al consultar ${ctx.name} en nativo. Puedes reintentar.`;
         console.warn(`[BakalistBridge] Native search timed out for ${ctx.name}:`, bridgeErr);
@@ -2553,6 +2604,21 @@ export async function searchSourceDirect(params: {
   try {
     return await withHardTimeout<SearchOut>(executeSearch(), effectiveTimeoutMs, () => {
       timeoutController.abort();
+      if (waitingForCloudflare) {
+        const cfMsg = `Cloudflare tardó demasiado en responder en ${ctx.name}. Pulsa "Resolver Cloudflare".`;
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+          status: 'cloudflare',
+          results: [],
+          testedQueries: orderedBatch.slice(0, 1),
+          requiresHeaders: true,
+          error: cfMsg,
+          runtime: activeRuntime,
+        };
+      }
       const errMsg = `Tiempo de espera agotado (${Math.round(effectiveTimeoutMs / 1000)}s) al consultar ${ctx.name}. Puedes reintentar.`;
       console.warn(
         `[Extension] Response time: ${Date.now() - searchStartedAt} ms (TIMEOUT ${effectiveTimeoutMs}ms) -> ${ctx.name}`,
@@ -2581,6 +2647,20 @@ export async function searchSourceDirect(params: {
       throw err;
     }
     if (isAbortError(err)) {
+      if (waitingForCloudflare) {
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+          status: 'cloudflare',
+          results: [],
+          testedQueries: orderedBatch.slice(0, 1),
+          requiresHeaders: true,
+          error: `Cloudflare tardó demasiado en responder en ${ctx.name}. Pulsa "Resolver Cloudflare".`,
+          runtime: activeRuntime,
+        };
+      }
       const errMsg = `Tiempo de espera agotado (${Math.round(effectiveTimeoutMs / 1000)}s) al consultar ${ctx.name}. Puedes reintentar.`;
       return {
         sourceId: ctx.sourceId,
@@ -3663,7 +3743,9 @@ function hasInvalidMangaDexPageUrls(
       (!lower.startsWith('http://') && !lower.startsWith('https://')) ||
       lower.includes('api.mangadex.org/') ||
       lower.includes('mangadex.org/chapter/') ||
-      lower.includes('mangadex.org/title/')
+      lower.includes('mangadex.org/title/') ||
+      lower.includes('mangadex.org/data/') ||
+      lower.includes('mangadex.org/data-saver/')
     );
   });
 }

@@ -16,9 +16,11 @@ import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceFactory
 import eu.kanade.tachiyomi.source.model.MangasPage
+import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
+import okhttp3.Request
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -553,18 +555,6 @@ object TachiyomiRuntimeBridge {
             pages.map { it.imageUrl }
         }
 
-        val pagesArr = JSONArray()
-        for ((idx, page) in pages.withIndex()) {
-            val resolvedImg = resolvedUrls.getOrNull(idx) ?: page.imageUrl
-            if (resolvedImg.isNullOrBlank() && (page.url.isBlank() || page.url.contains("api.mangadex.org/at-home/", ignoreCase = true))) continue
-            val obj = JSONObject().apply {
-                put("index", idx)
-                put("pageUrl", page.url)
-                put("imageUrl", resolvedImg ?: page.url)
-            }
-            pagesArr.put(obj)
-        }
-
         val headersObj = JSONObject()
         if (httpSource != null) {
             try {
@@ -579,6 +569,78 @@ object TachiyomiRuntimeBridge {
             }
         }
 
+        val prevCl = Thread.currentThread().contextClassLoader
+        val resolvedRequests: List<Request?> = if (httpSource != null) {
+            try {
+                Thread.currentThread().contextClassLoader = entry.source::class.java.classLoader
+                runBlocking(Dispatchers.IO) {
+                    pages.mapIndexed { idx, page ->
+                        val rawImg = (resolvedUrls.getOrNull(idx) ?: page.imageUrl)?.trim().orEmpty()
+                        if (rawImg.isEmpty()) {
+                            null
+                        } else {
+                            val resolvedPage = if (page.imageUrl == rawImg) {
+                                page
+                            } else {
+                                Page(index = idx, url = page.url, imageUrl = rawImg, musicKey = page.musicKey)
+                            }
+                            resolveImageRequest(httpSource, resolvedPage)
+                        }
+                    }
+                }
+            } finally {
+                Thread.currentThread().contextClassLoader = prevCl
+            }
+        } else {
+            emptyList()
+        }
+
+        val pagesArr = JSONArray()
+        var capturedRequestHeaders = false
+        for ((idx, page) in pages.withIndex()) {
+            val rawImg = (resolvedUrls.getOrNull(idx) ?: page.imageUrl)?.trim().orEmpty()
+            val pageUrl = page.url.trim()
+            val imageRequest: Request? = resolvedRequests.getOrNull(idx)
+            if (imageRequest != null) {
+                if (!capturedRequestHeaders) {
+                    capturedRequestHeaders = true
+                    for (name in imageRequest.headers.names()) {
+                        val value = imageRequest.headers[name]?.trim().orEmpty()
+                        if (value.isNotEmpty()) {
+                            headersObj.put(name, value)
+                        }
+                    }
+                }
+                val reqUrl = imageRequest.url.toString().trim()
+                if (reqUrl.isNotEmpty()) {
+                    val obj = JSONObject().apply {
+                        put("index", idx)
+                        put("pageUrl", pageUrl)
+                        put("imageUrl", reqUrl)
+                    }
+                    pagesArr.put(obj)
+                    continue
+                }
+            }
+            if (rawImg.isEmpty() && (pageUrl.isEmpty() || pageUrl.contains("api.mangadex.org/at-home/", ignoreCase = true))) continue
+            val fallbackImg = if (rawImg.startsWith("/data/") || rawImg.startsWith("/data-saver/")) {
+                val commaHost = pageUrl.substringBefore(',').trim().trimEnd('/')
+                if (commaHost.startsWith("http://") || commaHost.startsWith("https://")) {
+                    "$commaHost$rawImg"
+                } else {
+                    continue
+                }
+            } else {
+                rawImg.ifEmpty { pageUrl }
+            }
+            val obj = JSONObject().apply {
+                put("index", idx)
+                put("pageUrl", pageUrl)
+                put("imageUrl", fallbackImg)
+            }
+            pagesArr.put(obj)
+        }
+
         val elapsed = System.currentTimeMillis() - startedAt
         Log.d(TAG, "✅ Found ${pagesArr.length()} pages in ${entry.source.name} (${elapsed}ms)")
         return JSONObject().apply {
@@ -590,6 +652,27 @@ object TachiyomiRuntimeBridge {
             put("durationMs", elapsed)
             put("runtime", "native")
         }
+    }
+
+    private fun resolveImageRequest(httpSource: HttpSource, page: Page): Request? {
+        return runCatching {
+            var cls: Class<*>? = httpSource.javaClass
+            while (cls != null && cls != Any::class.java) {
+                val method = cls.declaredMethods.firstOrNull {
+                    it.name == "imageRequest" &&
+                        it.parameterTypes.size == 1 &&
+                        it.parameterTypes[0] == Page::class.java
+                }
+                if (method != null) {
+                    method.isAccessible = true
+                    return@runCatching method.invoke(httpSource, page) as? Request
+                }
+                cls = cls.superclass
+            }
+            null
+        }.onFailure { err ->
+            Log.w(TAG, "imageRequest failed for ${httpSource.name}: ${err.message}")
+        }.getOrNull()
     }
 
     private fun <T> executeBlocking(source: Source, block: suspend () -> T): T {

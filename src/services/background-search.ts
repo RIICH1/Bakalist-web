@@ -551,7 +551,9 @@ export class BackgroundSearchService {
 
           const runtimeTag =
             group.runtime === 'native'
-              ? 'nativo OK'
+              ? isSearchGroupFailureStatus(group.status)
+                ? 'nativo'
+                : 'nativo OK'
               : group.viaCloudflareFallback
                 ? 'JS fallback'
                 : (group.runtime ?? 'js');
@@ -721,7 +723,9 @@ export class BackgroundSearchService {
       const resolvedRuntime = res.runtime ?? 'js';
       const runtimeTag =
         resolvedRuntime === 'native'
-          ? 'nativo OK'
+          ? isSearchGroupFailureStatus(status)
+            ? 'nativo'
+            : 'nativo OK'
           : res.viaCloudflareFallback
             ? 'JS fallback'
             : resolvedRuntime;

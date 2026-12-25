@@ -17,6 +17,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
+import okhttp3.Request
 import java.net.URI
 
 data class NativePagePayload(
@@ -185,13 +186,58 @@ object SourceInvoker {
                 }
 
             val baseUrl = httpSource?.baseUrl?.trim().orEmpty().ifEmpty { source.baseUrl }
+            val mergedHeaders = LinkedHashMap<String, String>(extractHttpHeaders(httpSource))
+            var capturedRequestHeaders = false
             val mappedPages = pages.mapIndexedNotNull { idx, page ->
-                val img = (resolvedImageUrls.getOrNull(idx) ?: page.imageUrl)?.trim().orEmpty()
+                val rawImg = (resolvedImageUrls.getOrNull(idx) ?: page.imageUrl)?.trim().orEmpty()
                 val pageUrl = page.url.trim()
-                if (img.isEmpty() && (pageUrl.isEmpty() || pageUrl.contains("api.mangadex.org/at-home/", ignoreCase = true))) {
+                val imageRequest: Request? = if (httpSource != null && rawImg.isNotEmpty()) {
+                    val resolvedPage = if (page.imageUrl == rawImg) {
+                        page
+                    } else {
+                        Page(index = idx, url = page.url, imageUrl = rawImg, musicKey = page.musicKey)
+                    }
+                    resolveImageRequest(httpSource, resolvedPage)
+                } else {
+                    null
+                }
+                if (imageRequest != null) {
+                    if (!capturedRequestHeaders) {
+                        capturedRequestHeaders = true
+                        for (name in imageRequest.headers.names()) {
+                            val value = imageRequest.headers[name]?.trim().orEmpty()
+                            if (value.isNotEmpty()) {
+                                mergedHeaders[name] = value
+                            }
+                        }
+                    }
+                    val reqUrl = imageRequest.url.toString().trim()
+                    if (reqUrl.isNotEmpty()) {
+                        return@mapIndexedNotNull mapOf(
+                            "index" to idx,
+                            "pageUrl" to pageUrl,
+                            "url" to pageUrl,
+                            "imageUrl" to reqUrl,
+                        )
+                    }
+                }
+                if (rawImg.isEmpty() && (pageUrl.isEmpty() || pageUrl.contains("api.mangadex.org/at-home/", ignoreCase = true))) {
                     return@mapIndexedNotNull null
                 }
-                val finalImg = toFullUrl(baseUrl, img.ifEmpty { pageUrl })
+                // Never prepend source baseUrl to a relative MangaDex@Home path if imageRequest wasn't available
+                if (rawImg.startsWith("/data/") || rawImg.startsWith("/data-saver/")) {
+                    val commaHost = pageUrl.substringBefore(',').trim().trimEnd('/')
+                    if (commaHost.startsWith("http://") || commaHost.startsWith("https://")) {
+                        return@mapIndexedNotNull mapOf(
+                            "index" to idx,
+                            "pageUrl" to pageUrl,
+                            "url" to pageUrl,
+                            "imageUrl" to "$commaHost$rawImg",
+                        )
+                    }
+                    return@mapIndexedNotNull null
+                }
+                val finalImg = toFullUrl(baseUrl, rawImg.ifEmpty { pageUrl })
                 mapOf(
                     "index" to idx,
                     "pageUrl" to pageUrl,
@@ -202,10 +248,31 @@ object SourceInvoker {
 
             NativePagePayload(
                 baseUrl = baseUrl,
-                headers = extractHttpHeaders(httpSource),
+                headers = mergedHeaders,
                 pages = mappedPages,
             )
         }
+    }
+
+    private fun resolveImageRequest(httpSource: HttpSource, page: Page): Request? {
+        return runCatching {
+            var cls: Class<*>? = httpSource.javaClass
+            while (cls != null && cls != Any::class.java) {
+                val method = cls.declaredMethods.firstOrNull {
+                    it.name == "imageRequest" &&
+                        it.parameterTypes.size == 1 &&
+                        it.parameterTypes[0] == Page::class.java
+                }
+                if (method != null) {
+                    method.isAccessible = true
+                    return@runCatching method.invoke(httpSource, page) as? Request
+                }
+                cls = cls.superclass
+            }
+            null
+        }.onFailure { err ->
+            Log.w(TAG, "imageRequest failed for ${httpSource.name}: ${err.message}")
+        }.getOrNull()
     }
 
     private fun <T> executeWithClassLoader(

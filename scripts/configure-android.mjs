@@ -631,8 +631,10 @@ import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -754,7 +756,16 @@ public class CloudflareSolverPlugin extends Plugin {
         final long[] cfClearedAtRef = new long[] { 0L };
         final boolean[] pageFinishedRef = new boolean[] { false };
         final String[] mainErrorRef = new String[] { null };
+        final boolean[] cfChallengeHeaderSeenRef = new boolean[] { false };
+        final int[] mainHttpErrorCodeRef = new int[] { 0 };
         final Runnable[] pollTaskRef = new Runnable[1];
+        final String bridgeName = "bakalistCfBridge";
+        final String listenerScript =
+            "(function(){if(window.__bakalistCfHooked)return;window.__bakalistCfHooked=true;" +
+            "addEventListener('message',function(e){try{var d=e&&e.data;" +
+            "if(d&&d.source==='cloudflare-challenge'&&window." + bridgeName + "&&window." + bridgeName + ".postMessage){" +
+            "window." + bridgeName + ".postMessage(String(d.event||''));" +
+            "}}catch(_){}});})();";
 
         Runnable cleanup = () -> {
             if (pollTaskRef[0] != null) {
@@ -779,6 +790,9 @@ public class CloudflareSolverPlugin extends Plugin {
             WebView wv = webViewRef[0];
             if (wv != null) {
                 try {
+                    if (!interactive && !scrapeMode) {
+                        wv.removeJavascriptInterface(bridgeName);
+                    }
                     wv.stopLoading();
                     wv.removeAllViews();
                     wv.destroy();
@@ -945,6 +959,45 @@ public class CloudflareSolverPlugin extends Plugin {
                 hiddenHostRef[0] = hiddenHost;
             }
 
+            if (!interactive && !scrapeMode) {
+                webView.addJavascriptInterface(new Object() {
+                    @JavascriptInterface
+                    public void postMessage(String event) {
+                        if ("interactiveBegin".equals(event) || "fail".equals(event)) {
+                            mainHandler.post(() -> {
+                                if (finished.compareAndSet(false, true)) {
+                                    String curUrl = targetUrl;
+                                    try {
+                                        if (webViewRef[0] != null && webViewRef[0].getUrl() != null) {
+                                            curUrl = webViewRef[0].getUrl();
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                    String ck = cookieManager.getCookie(curUrl);
+                                    boolean hasClr = ck != null && ck.contains("cf_clearance=");
+                                    cleanup.run();
+                                    JSObject out = new JSObject();
+                                    out.put("solved", false);
+                                    out.put("hasClearance", hasClr);
+                                    out.put("interactiveRequired", "interactiveBegin".equals(event));
+                                    out.put("url", curUrl);
+                                    out.put("html", "");
+                                    out.put("cookie", ck != null ? ck : "");
+                                    out.put("userAgent", resolvedUa != null ? resolvedUa : "");
+                                    out.put(
+                                        "error",
+                                        "interactiveBegin".equals(event)
+                                            ? "Cloudflare requiere verificación manual. Pulsa \\"Resolver Cloudflare\\"."
+                                            : "Fallo al resolver el desafío de Cloudflare automáticamente."
+                                    );
+                                    call.resolve(out);
+                                }
+                            });
+                        }
+                    }
+                }, bridgeName);
+            }
+
             webView.setWebChromeClient(new WebChromeClient());
             webView.setWebViewClient(new WebViewClient() {
                 @Override
@@ -959,6 +1012,38 @@ public class CloudflareSolverPlugin extends Plugin {
                 public void onPageFinished(WebView view, String url) {
                     super.onPageFinished(view, url);
                     pageFinishedRef[0] = true;
+                    if (!interactive && !scrapeMode && view != null) {
+                        try {
+                            view.evaluateJavascript(listenerScript, null);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+
+                @Override
+                public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                    super.onReceivedHttpError(view, request, errorResponse);
+                    if (request != null && request.isForMainFrame() && errorResponse != null) {
+                        int statusCode = errorResponse.getStatusCode();
+                        boolean isCfMitigated = false;
+                        try {
+                            if (errorResponse.getResponseHeaders() != null) {
+                                for (java.util.Map.Entry<String, String> entry : errorResponse.getResponseHeaders().entrySet()) {
+                                    if (entry.getKey() != null && "cf-mitigated".equalsIgnoreCase(entry.getKey())
+                                        && entry.getValue() != null && entry.getValue().toLowerCase(Locale.ROOT).contains("challenge")) {
+                                        isCfMitigated = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        if (isCfMitigated) {
+                            cfChallengeHeaderSeenRef[0] = true;
+                        } else if (statusCode >= 400) {
+                            mainHttpErrorCodeRef[0] = statusCode;
+                        }
+                    }
                 }
 
                 @Override
@@ -1097,6 +1182,29 @@ public class CloudflareSolverPlugin extends Plugin {
                                         out.put("html", html);
                                         out.put("cookie", cookie != null ? cookie : "");
                                         out.put("userAgent", resolvedUa != null ? resolvedUa : "");
+                                        call.resolve(out);
+                                        return;
+                                    }
+                                }
+                                if (!interactive && !scrapeMode && stillChallenge) {
+                                    try {
+                                        webView.evaluateJavascript(listenerScript, null);
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+
+                                if (!interactive && !scrapeMode && !cfChallengeHeaderSeenRef[0] && !stillChallenge
+                                    && mainHttpErrorCodeRef[0] >= 400 && !hasClearance && elapsed >= 3500L) {
+                                    if (finished.compareAndSet(false, true)) {
+                                        cleanup.run();
+                                        JSObject out = new JSObject();
+                                        out.put("solved", false);
+                                        out.put("hasClearance", false);
+                                        out.put("url", currentUrl);
+                                        out.put("html", "");
+                                        out.put("cookie", cookie != null ? cookie : "");
+                                        out.put("userAgent", resolvedUa != null ? resolvedUa : "");
+                                        out.put("error", "HTTP " + mainHttpErrorCodeRef[0] + " sin desafío Cloudflare resoluble.");
                                         call.resolve(out);
                                         return;
                                     }
@@ -1810,6 +1918,17 @@ if (fs.existsSync(proguardPath)) {
 `;
     fs.writeFileSync(proguardPath, pg, 'utf8');
     console.log('Added BakalistBridge keep rules to proguard-rules.pro.');
+  }
+  const cfBridgeMarker = '# BakaList CloudflareSolver JavascriptInterface';
+  if (!pg.includes(cfBridgeMarker)) {
+    pg += `\n${cfBridgeMarker}
+-keep class ${expectedAppId}.CloudflareSolverPlugin { *; }
+-keepclassmembers class ${expectedAppId}.CloudflareSolverPlugin** {
+    @android.webkit.JavascriptInterface <methods>;
+}
+`;
+    fs.writeFileSync(proguardPath, pg, 'utf8');
+    console.log('Added CloudflareSolverPlugin keep rules to proguard-rules.pro.');
   }
 }
 
