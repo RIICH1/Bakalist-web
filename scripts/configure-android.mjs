@@ -798,8 +798,13 @@ public class CloudflareSolverPlugin extends Plugin {
             settings.setDatabaseEnabled(true);
             settings.setUseWideViewPort(true);
             settings.setLoadWithOverviewMode(true);
-            if (customUa != null && !customUa.trim().isEmpty()) {
-                settings.setUserAgentString(customUa.replaceAll("[\\\\r\\\\n\\\\0]+", " ").trim());
+            final String targetUa = resolveTargetUserAgent(activity, customUa, settings);
+            if (!targetUa.isEmpty()) {
+                try {
+                    eu.kanade.tachiyomi.util.system.WebViewUtilKt.setUserAgent(webView, targetUa);
+                } catch (Throwable ignored) {
+                    settings.setUserAgentString(targetUa);
+                }
             }
             final String resolvedUa = settings.getUserAgentString();
 
@@ -861,10 +866,12 @@ public class CloudflareSolverPlugin extends Plugin {
                     if (finished.compareAndSet(false, true)) {
                         String curUrl = webView.getUrl() != null ? webView.getUrl() : targetUrl;
                         String ck = cookieManager.getCookie(curUrl);
+                        boolean hasClr = ck != null && ck.contains("cf_clearance=");
                         cookieManager.flush();
                         cleanup.run();
                         JSObject res = new JSObject();
-                        res.put("solved", ck != null && ck.contains("cf_clearance="));
+                        res.put("solved", hasClr);
+                        res.put("hasClearance", hasClr);
                         res.put("cancelled", true);
                         res.put("url", curUrl);
                         res.put("html", "");
@@ -893,6 +900,7 @@ public class CloudflareSolverPlugin extends Plugin {
                         cleanup.run();
                         JSObject res = new JSObject();
                         res.put("solved", false);
+                        res.put("hasClearance", false);
                         res.put("cancelled", true);
                         res.put("url", targetUrl);
                         res.put("html", "");
@@ -905,18 +913,35 @@ public class CloudflareSolverPlugin extends Plugin {
                 dialogRef[0] = dialog;
                 dialog.show();
             } else {
+                // Full mobile viewport behind the opaque app view so Turnstile/JS challenges
+                // see realistic innerWidth/innerHeight and active rendering without blocking touches.
                 ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
-                FrameLayout hiddenHost = new FrameLayout(activity);
+                FrameLayout hiddenHost = new FrameLayout(activity) {
+                    @Override
+                    public boolean onInterceptTouchEvent(android.view.MotionEvent ev) {
+                        return false;
+                    }
+
+                    @Override
+                    public boolean onTouchEvent(android.view.MotionEvent event) {
+                        return false;
+                    }
+                };
                 hiddenHost.setAlpha(0f);
-                hiddenHost.setVisibility(android.view.View.INVISIBLE);
+                hiddenHost.setVisibility(android.view.View.VISIBLE);
                 hiddenHost.setClickable(false);
                 hiddenHost.setFocusable(false);
-                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(2, 2);
+                hiddenHost.setFocusableInTouchMode(false);
+                hiddenHost.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                );
                 hiddenHost.addView(webView, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 ));
-                decor.addView(hiddenHost, lp);
+                decor.addView(hiddenHost, 0, lp);
                 hiddenHostRef[0] = hiddenHost;
             }
 
@@ -966,10 +991,12 @@ public class CloudflareSolverPlugin extends Plugin {
                         if (finished.compareAndSet(false, true)) {
                             String curUrl = webView.getUrl() != null ? webView.getUrl() : targetUrl;
                             String ck = cookieManager.getCookie(curUrl);
+                            boolean hasClr = ck != null && ck.contains("cf_clearance=");
                             cookieManager.flush();
                             cleanup.run();
                             JSObject out = new JSObject();
                             out.put("solved", false);
+                            out.put("hasClearance", hasClr);
                             out.put("url", curUrl);
                             out.put("html", "");
                             out.put("cookie", ck != null ? ck : "");
@@ -1003,16 +1030,31 @@ public class CloudflareSolverPlugin extends Plugin {
                                 String html = json.optString("h", "");
                                 String readyState = json.optString("rs", "");
                                 boolean selectorReady = json.optBoolean("sr", true);
-                                String htmlHeadLower = html.substring(0, Math.min(html.length(), 10000)).toLowerCase(Locale.ROOT);
+                                String htmlHeadLower = html.substring(0, Math.min(html.length(), 12000)).toLowerCase(Locale.ROOT);
                                 String htmlFullLower = html.toLowerCase(Locale.ROOT);
+
+                                boolean hasTurnstileWidget =
+                                    htmlHeadLower.contains("cf-turnstile") ||
+                                    htmlHeadLower.contains("cf-chl-widget") ||
+                                    htmlHeadLower.contains("challenges.cloudflare.com/turnstile");
 
                                 boolean stillChallenge =
                                     pageTitle.contains("just a moment") ||
                                     pageTitle.contains("attention required") ||
                                     pageTitle.contains("un momento") ||
+                                    pageTitle.contains("espera un momento") ||
+                                    pageTitle.contains("checking your browser") ||
+                                    pageTitle.contains("ddos-guard") ||
                                     htmlHeadLower.contains("cf-browser-verification") ||
                                     htmlHeadLower.contains("_cf_chl_opt") ||
-                                    (htmlHeadLower.contains("challenge-platform") && htmlHeadLower.contains("challenge-form"));
+                                    htmlHeadLower.contains("attention required! | cloudflare") ||
+                                    htmlHeadLower.contains("enable javascript and cookies") ||
+                                    (htmlHeadLower.contains("challenge-platform") && (
+                                        htmlHeadLower.contains("challenge-form") ||
+                                        htmlHeadLower.contains("_cf_chl_ctx") ||
+                                        htmlHeadLower.contains("/orchestrate/")
+                                    )) ||
+                                    (hasTurnstileWidget && (html.length() < 20000 || pageTitle.isEmpty()));
 
                                 String cookie = cookieManager.getCookie(currentUrl);
                                 if (cookie == null || cookie.isEmpty()) {
@@ -1028,18 +1070,29 @@ public class CloudflareSolverPlugin extends Plugin {
                                     long now = System.currentTimeMillis();
                                     if (cfClearedAtRef[0] == 0L) {
                                         cfClearedAtRef[0] = now;
+                                        if (hasClearance) {
+                                            cookieManager.flush();
+                                        }
                                     }
                                     long postClearElapsed = now - cfClearedAtRef[0];
                                     long maxSpaWait = waitForTimeoutMs > 0 ? waitForTimeoutMs : 4500L;
-                                    boolean waitDone = (!trimmedSelector.isEmpty())
-                                        ? ((selectorReady && postClearElapsed >= 250L) || postClearElapsed >= maxSpaWait)
-                                        : (waitForTimeoutMs <= 0 || postClearElapsed >= waitForTimeoutMs);
+                                    boolean waitDone;
+                                    if (!trimmedSelector.isEmpty()) {
+                                        waitDone = (selectorReady && postClearElapsed >= 250L) || postClearElapsed >= maxSpaWait;
+                                    } else if (waitForTimeoutMs > 0) {
+                                        waitDone = postClearElapsed >= waitForTimeoutMs;
+                                    } else if (hasClearance && !docDone) {
+                                        waitDone = postClearElapsed >= 1200L;
+                                    } else {
+                                        waitDone = true;
+                                    }
 
                                     if (waitDone && finished.compareAndSet(false, true)) {
                                         cookieManager.flush();
                                         cleanup.run();
                                         JSObject out = new JSObject();
                                         out.put("solved", true);
+                                        out.put("hasClearance", hasClearance);
                                         out.put("url", currentUrl);
                                         out.put("html", html);
                                         out.put("cookie", cookie != null ? cookie : "");
@@ -1053,6 +1106,7 @@ public class CloudflareSolverPlugin extends Plugin {
                                     cleanup.run();
                                     JSObject out = new JSObject();
                                     out.put("solved", false);
+                                    out.put("hasClearance", false);
                                     out.put("url", targetUrl);
                                     out.put("html", "");
                                     out.put("cookie", "");
@@ -1079,6 +1133,27 @@ public class CloudflareSolverPlugin extends Plugin {
                 call.reject("Error al iniciar WebView Cloudflare: " + err.getMessage());
             }
         }
+    }
+
+    private static String resolveTargetUserAgent(Activity activity, String customUa, WebSettings settings) {
+        if (customUa != null && !customUa.trim().isEmpty()) {
+            return customUa.replaceAll("[\\\\r\\\\n\\\\0]+", " ").trim();
+        }
+        try {
+            String bridgeUa = TachiyomiRuntimeBridge.getDefaultUserAgent(activity);
+            if (bridgeUa != null && !bridgeUa.trim().isEmpty()) {
+                return bridgeUa.replaceAll("[\\\\r\\\\n\\\\0]+", " ").trim();
+            }
+        } catch (Throwable ignored) {
+        }
+        String fallbackUa = settings.getUserAgentString();
+        if (fallbackUa != null && !fallbackUa.trim().isEmpty()) {
+            return fallbackUa
+                .replaceAll("; Android .*?\\\\)", "; Android 10; K)")
+                .replaceAll("Version/.* Chrome/", "Chrome/")
+                .trim();
+        }
+        return "";
     }
 
     private static boolean isValidHttpUrl(String raw) {

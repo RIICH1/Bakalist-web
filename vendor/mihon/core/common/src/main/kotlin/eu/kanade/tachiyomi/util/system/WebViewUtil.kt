@@ -32,7 +32,11 @@ object WebViewUtil {
             logcat(LogPriority.ERROR, e)
             null
         }
-        val chromeVersion = maxOf(webViewVersion ?: 0, MINIMUM_USER_AGENT_CHROME_VERSION)
+        val chromeVersion = if (webViewVersion != null && webViewVersion >= MINIMUM_WEBVIEW_VERSION) {
+            webViewVersion
+        } else {
+            maxOf(webViewVersion ?: 0, MINIMUM_USER_AGENT_CHROME_VERSION)
+        }
         return "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) " +
             "Chrome/$chromeVersion.0.0.0 Mobile Safari/537.36"
     }

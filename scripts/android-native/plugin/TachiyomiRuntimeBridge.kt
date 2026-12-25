@@ -108,6 +108,11 @@ object TachiyomiRuntimeBridge {
         return Injekt.get()
     }
 
+    @JvmStatic
+    fun getDefaultUserAgent(context: Context): String {
+        return getNetworkHelper(context).defaultUserAgentProvider()
+    }
+
     fun verifyRuntime(context: Context): JSONObject {
         val startedAt = System.currentTimeMillis()
         ensureBootstrapped(context)

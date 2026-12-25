@@ -6,6 +6,7 @@ export interface CloudflareSolveResult {
   html: string;
   cookie: string;
   userAgent: string;
+  hasClearance?: boolean;
   cancelled?: boolean;
   error?: string;
 }
@@ -34,6 +35,7 @@ const CloudflareSolver = registerPlugin<CloudflareSolverPluginInterface>('Cloudf
 
 const CF_SESSIONS_STORAGE_KEY = 'bakalist_cf_sessions_v1';
 const CF_SESSION_TTL_MS = 30 * 60 * 1000;
+const SILENT_CF_COOLDOWN_MS = 2 * 60 * 1000;
 
 export interface CachedCfSession {
   cookie: string;
@@ -42,8 +44,33 @@ export interface CachedCfSession {
 }
 
 const memorySessions = new Map<string, CachedCfSession>();
+const silentFailedOrigins = new Map<string, number>();
 const inflightSolves = new Map<string, Promise<CloudflareSolveResult>>();
 let silentWebViewQueue: Promise<void> = Promise.resolve();
+
+export function shouldAttemptSilentCfSolve(rawUrl: string): boolean {
+  const origin = getOriginKey(rawUrl);
+  if (!origin) return false;
+  const failedAt = silentFailedOrigins.get(origin);
+  if (!failedAt) return true;
+  if (Date.now() - failedAt >= SILENT_CF_COOLDOWN_MS) {
+    silentFailedOrigins.delete(origin);
+    return true;
+  }
+  return false;
+}
+
+export function markSilentCfFailed(rawUrl: string): void {
+  const origin = getOriginKey(rawUrl);
+  if (!origin) return;
+  silentFailedOrigins.set(origin, Date.now());
+}
+
+export function clearSilentCfCooldown(rawUrl: string): void {
+  const origin = getOriginKey(rawUrl);
+  if (!origin) return;
+  silentFailedOrigins.delete(origin);
+}
 
 async function withSilentWebViewLock<T>(
   task: () => Promise<T>,
@@ -269,24 +296,30 @@ export async function solveCloudflareOnDevice(
         });
       const res = interactive ? await invoke() : await withSilentWebViewLock(invoke, options.signal);
       if (res?.solved) {
-        if (res.cookie) {
-          saveCfSession(res.url || url, res.cookie, res.userAgent || '');
-          saveCfSession(url, res.cookie, res.userAgent || '');
+        silentFailedOrigins.delete(origin);
+        const cookieStr = res.cookie || '';
+        const hasClearance = Boolean(res.hasClearance || cookieStr.includes('cf_clearance='));
+        if (cookieStr) {
+          saveCfSession(res.url || url, cookieStr, res.userAgent || '');
+          saveCfSession(url, cookieStr, res.userAgent || '');
         }
         return {
           solved: true,
           url: res.url || url,
           html: res.html || '',
-          cookie: res.cookie || '',
+          cookie: cookieStr,
           userAgent: res.userAgent || '',
+          hasClearance,
         };
       }
+      const cookieStr = res?.cookie || '';
       return {
         solved: false,
         url: res?.url || url,
         html: res?.html || '',
-        cookie: res?.cookie || '',
+        cookie: cookieStr,
         userAgent: res?.userAgent || '',
+        hasClearance: Boolean(res?.hasClearance || cookieStr.includes('cf_clearance=')),
         cancelled: res?.cancelled,
         error: res?.error || 'No se pudo completar el desafío de Cloudflare.',
       };

@@ -1,6 +1,8 @@
 import {
   getCachedCfSession,
   isNativeCfSolverAvailable,
+  markSilentCfFailed,
+  shouldAttemptSilentCfSolve,
   solveCloudflareOnDevice,
 } from './cloudflareSolver';
 import {
@@ -222,7 +224,11 @@ async function fetchWithRealisticRetryDirect(
             ...extraHeaders,
           };
           const out = await requestText(safeUrl, { method, headers, body, timeoutMs, signal });
-          if ((out.status === 403 || out.status === 503) && attempt === 0) {
+          if (
+            !effectiveSpaOptions?.skipSilentWebView &&
+            (out.status === 403 || out.status === 503) &&
+            attempt === 0
+          ) {
             await sleepMs(300, signal);
             const altHeaders = {
               ...buildRequestHeaders(baseUrl, effectiveCustom, extraHeaders?.Accept, true, isXhr),
@@ -1817,9 +1823,10 @@ async function runSingleTitleSearch(
       `${ctx.baseUrl}/search?q=${encodeURIComponent(primaryQ)}`,
       `${ctx.baseUrl}/search?query=${encodeURIComponent(primaryQ)}`,
       `${ctx.baseUrl}/manga/?title=${encodeURIComponent(primaryQ)}`,
-    ].slice(0, maxVariants >= 2 ? 6 : 4);
+    ].slice(0, skipSilentWebView ? 2 : maxVariants >= 2 ? 6 : 4);
 
     let blockedStatus: number | null = null;
+    let challengeHits = 0;
     let firstNetworkErr: unknown = null;
     let lastParseErr: string | undefined;
 
@@ -1849,7 +1856,24 @@ async function runSingleTitleSearch(
       const body = res.text;
       if (looksLikeChallenge(res.status, body)) {
         blockedStatus = res.status;
-        if (res.status === 429) break;
+        challengeHits += 1;
+        const lowerBody = body.slice(0, 4000).toLowerCase();
+        const isExplicitChallenge =
+          lowerBody.includes('just a moment') ||
+          lowerBody.includes('cf-chl') ||
+          lowerBody.includes('challenge-platform') ||
+          lowerBody.includes('cf-browser-verification') ||
+          lowerBody.includes('attention required! | cloudflare') ||
+          lowerBody.includes('turnstile');
+        if (
+          res.status === 429 ||
+          res.status === 503 ||
+          skipSilentWebView ||
+          isExplicitChallenge ||
+          challengeHits >= 2
+        ) {
+          break;
+        }
         continue;
       }
       if (!res.ok) continue;
@@ -2201,14 +2225,16 @@ export async function searchSourceDirect(params: {
         const nativeBase = bridgeSource.baseUrl || ctx.baseUrl;
         const testedNative: string[] = [];
 
-        const runNativeAttempt = async (): Promise<
+        const runNativeAttempt = async (
+          attemptDeadlineAt: number,
+        ): Promise<
           SearchOut | typeof nativeTimeoutSentinel | typeof nativeCloudflareSentinel
         > => {
           for (const candidateQ of orderedBatch.slice(0, 6)) {
             if (effectiveSignal.aborted) {
               throw new DOMException('Aborted', 'AbortError');
             }
-            const remainingNativeMs = nativeDeadlineAt - Date.now();
+            const remainingNativeMs = attemptDeadlineAt - Date.now();
             if (testedNative.length > 0 && remainingNativeMs < 2500) {
               break;
             }
@@ -2297,9 +2323,74 @@ export async function searchSourceDirect(params: {
 
         const nativeOutcome = await withHardTimeout<
           SearchOut | typeof nativeTimeoutSentinel | typeof nativeCloudflareSentinel
-        >(runNativeAttempt(), nativeBudgetMs, () => nativeTimeoutSentinel);
+        >(runNativeAttempt(nativeDeadlineAt), nativeBudgetMs, () => nativeTimeoutSentinel);
 
         if (nativeOutcome === nativeCloudflareSentinel) {
+          const remainingBeforeSolve = deadlineAt - Date.now();
+          if (
+            isNativeCfSolverAvailable() &&
+            shouldAttemptSilentCfSolve(nativeBase) &&
+            remainingBeforeSolve >= 8500
+          ) {
+            let solveTarget = nativeBase;
+            try {
+              solveTarget = `${new URL(nativeBase).origin}/`;
+            } catch {
+              solveTarget = nativeBase;
+            }
+            const solveBudgetMs = Math.min(12_000, Math.max(6_000, remainingBeforeSolve - 4000));
+            console.log(
+              `[BakalistBridge] Intentando resolver Cloudflare en silencio para ${ctx.name} (${solveTarget}, ${solveBudgetMs}ms)`,
+            );
+            const solved = await solveCloudflareOnDevice(solveTarget, {
+              interactive: false,
+              timeoutMs: solveBudgetMs,
+              signal: effectiveSignal,
+            });
+            if (effectiveSignal.aborted) {
+              throw new DOMException('Aborted', 'AbortError');
+            }
+            if (solved.solved && (solved.hasClearance || solved.cookie.includes('cf_clearance='))) {
+              console.log(
+                `[BakalistBridge] Cloudflare resuelto en silencio para ${ctx.name} -> reintentando nativo`,
+              );
+              testedNative.length = 0;
+              const retryBudgetMs = Math.min(12_000, Math.max(4_000, deadlineAt - Date.now()));
+              const retryOutcome = await withHardTimeout<
+                SearchOut | typeof nativeTimeoutSentinel | typeof nativeCloudflareSentinel
+              >(
+                runNativeAttempt(Date.now() + retryBudgetMs),
+                retryBudgetMs,
+                () => nativeTimeoutSentinel,
+              );
+              if (
+                retryOutcome !== nativeTimeoutSentinel &&
+                retryOutcome !== nativeCloudflareSentinel
+              ) {
+                return retryOutcome;
+              }
+              if (retryOutcome === nativeCloudflareSentinel) {
+                markSilentCfFailed(nativeBase);
+              }
+            } else {
+              markSilentCfFailed(nativeBase);
+              return {
+                sourceId: ctx.sourceId,
+                sourceName: ctx.name,
+                lang: bridgeSource.lang || ctx.lang,
+                baseUrl: nativeBase,
+                status: 'cloudflare',
+                results: [],
+                testedQueries: testedNative,
+                requiresHeaders: true,
+                error:
+                  solved.error ||
+                  `Cloudflare requiere verificación manual en ${ctx.name}. Pulsa "Verificar Cloudflare".`,
+                runtime: 'native',
+                viaCloudflareFallback: true,
+              };
+            }
+          }
           fellBackFromNativeCloudflare = true;
           activeRuntime = 'js';
         } else if (nativeOutcome !== nativeTimeoutSentinel) {
@@ -2339,6 +2430,27 @@ export async function searchSourceDirect(params: {
       if (isAbortError(bridgeErr)) throw bridgeErr;
       if (isBridgeCloudflareError(bridgeErr)) {
         fellBackFromNativeCloudflare = true;
+      } else if (isTimeoutErrorLike(bridgeErr)) {
+        const timeoutMsg = `Tiempo de espera agotado al consultar ${ctx.name} en nativo. Puedes reintentar.`;
+        console.warn(`[BakalistBridge] Native search timed out for ${ctx.name}:`, bridgeErr);
+        logSourceError({
+          sourceId: ctx.sourceId,
+          host: ctx.baseUrl,
+          kind: 'timeout',
+          error: timeoutMsg,
+          mangaId: params.mangaId,
+        });
+        return {
+          sourceId: ctx.sourceId,
+          sourceName: ctx.name,
+          lang: ctx.lang,
+          baseUrl: ctx.baseUrl,
+          status: 'error',
+          results: [],
+          testedQueries: orderedBatch.slice(0, 1),
+          error: timeoutMsg,
+          runtime: 'native',
+        };
       }
       const bridgeMsg =
         bridgeErr instanceof Error
