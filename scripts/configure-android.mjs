@@ -96,7 +96,7 @@ if (fs.existsSync(rootGradlePath)) {
   if (/com\.android\.tools\.build:gradle:[^\n]+/.test(rootGradle)) {
     rootGradle = rootGradle.replace(
       /(['"])com\.android\.tools\.build:gradle:[^'"]+\1/,
-      "'com.android.tools.build:gradle:8.9.1'",
+      "'com.android.tools.build:gradle:8.13.0'",
     );
   }
 
@@ -143,7 +143,7 @@ if (fs.existsSync(rootGradlePath)) {
   }
 
   fs.writeFileSync(rootGradlePath, rootGradle, 'utf8');
-  console.log('Configured root android/build.gradle with AGP 8.9.1, Kotlin 2.4.10, serialization plugin, and JitPack.');
+  console.log('Configured root android/build.gradle with AGP 8.13.0, Kotlin 2.4.10, serialization plugin, and JitPack.');
 }
 
 // 1b. Update android/variables.gradle (compileSdkVersion = 36 for okhttp-android 5.4.0, minSdkVersion >= 26, androidxWebkitVersion = 1.18.0)
@@ -1532,14 +1532,8 @@ for (const gradleName of ['build.gradle', 'build.gradle.kts']) {
     }`,
       );
     }
-    if (!gradle.includes('kotlinOptions') && !gradle.includes('jvmToolchain')) {
-      gradle = gradle.replace(
-        /(android\s*\{)/,
-        `$1
-    kotlinOptions {
-        jvmTarget = '21'
-    }`,
-      );
+    if (!gradle.includes('kotlinOptions') && !gradle.includes('jvmToolchain') && !gradle.includes('compilerOptions')) {
+      gradle = `${gradle.trimEnd()}\n\nkotlin {\n    compilerOptions {\n        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)\n    }\n}\n`;
     }
     if (!gradle.includes('signingConfigs')) {
       const signingBlock = `    signingConfigs {
