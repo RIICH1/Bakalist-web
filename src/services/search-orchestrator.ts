@@ -213,7 +213,7 @@ export async function searchMangaWithFallback(
             status: 'error' as GlobalSourceSearchStatus,
             results: [],
             error: `Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s) al consultar ${src.name}. Puedes reintentar.`,
-            runtime: 'js' as const,
+            runtime: (params.nativeMatchedIds?.has(src.id) ? 'native' : 'js') as 'native' | 'js',
           }),
         );
 

@@ -45,17 +45,54 @@ const memorySessions = new Map<string, CachedCfSession>();
 const inflightSolves = new Map<string, Promise<CloudflareSolveResult>>();
 let silentWebViewQueue: Promise<void> = Promise.resolve();
 
-async function withSilentWebViewLock<T>(task: () => Promise<T>): Promise<T> {
+async function withSilentWebViewLock<T>(
+  task: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
   const previous = silentWebViewQueue;
   let release!: () => void;
   silentWebViewQueue = new Promise<void>((resolve) => {
     release = resolve;
   });
-  await previous;
+  let released = false;
+  const safeRelease = () => {
+    if (released) return;
+    released = true;
+    release();
+  };
+
+  if (signal) {
+    let onAbort: (() => void) | undefined;
+    try {
+      await Promise.race([
+        previous,
+        new Promise<never>((_, reject) => {
+          onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+          signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]);
+    } catch (err) {
+      // Wait for previous holder to settle before passing baton so lock remains serialized
+      void previous.then(safeRelease, safeRelease);
+      throw err;
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
+  } else {
+    await previous;
+  }
+
+  if (signal?.aborted) {
+    safeRelease();
+    throw new DOMException('Aborted', 'AbortError');
+  }
   try {
     return await task();
   } finally {
-    release();
+    safeRelease();
   }
 }
 
@@ -166,6 +203,7 @@ export async function solveCloudflareOnDevice(
     userAgent?: string;
     waitForSelector?: string;
     waitForTimeoutMs?: number;
+    signal?: AbortSignal;
     onProgress?: (elapsedSec: number, totalSec: number) => void;
   } = {},
 ): Promise<CloudflareSolveResult> {
@@ -229,7 +267,7 @@ export async function solveCloudflareOnDevice(
           waitForSelector: options.waitForSelector,
           waitForTimeoutMs: options.waitForTimeoutMs,
         });
-      const res = interactive ? await invoke() : await withSilentWebViewLock(invoke);
+      const res = interactive ? await invoke() : await withSilentWebViewLock(invoke, options.signal);
       if (res?.solved) {
         if (res.cookie) {
           saveCfSession(res.url || url, res.cookie, res.userAgent || '');
@@ -281,6 +319,7 @@ export async function scrapePageOnDevice(
     userAgent?: string;
     waitForSelector?: string;
     waitForTimeoutMs?: number;
+    signal?: AbortSignal;
   } = {},
 ): Promise<CloudflareSolveResult> {
   if (!isNativeCfSolverAvailable()) {
@@ -312,14 +351,16 @@ export async function scrapePageOnDevice(
 
   const task = (async (): Promise<CloudflareSolveResult> => {
     try {
-      const res = await withSilentWebViewLock(() =>
-        CloudflareSolver.scrapePage({
-          url,
-          timeoutMs: options.timeoutMs ?? 20000,
-          userAgent: options.userAgent,
-          waitForSelector: options.waitForSelector,
-          waitForTimeoutMs: options.waitForTimeoutMs ?? 4500,
-        }),
+      const res = await withSilentWebViewLock(
+        () =>
+          CloudflareSolver.scrapePage({
+            url,
+            timeoutMs: options.timeoutMs ?? 20000,
+            userAgent: options.userAgent,
+            waitForSelector: options.waitForSelector,
+            waitForTimeoutMs: options.waitForTimeoutMs ?? 4500,
+          }),
+        options.signal,
       );
       if (res?.solved) {
         if (res.cookie) {

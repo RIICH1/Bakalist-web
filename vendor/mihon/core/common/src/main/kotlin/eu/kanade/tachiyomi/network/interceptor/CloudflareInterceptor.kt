@@ -42,7 +42,8 @@ class CloudflareInterceptor(
         }
 
         val serverHeader = response.header("Server")?.lowercase().orEmpty()
-        if (serverHeader in SERVER_CHECK || serverHeader.contains("cloudflare") || response.header("cf-ray") != null) {
+        val isCloudflareServer = serverHeader in SERVER_CHECK || serverHeader.contains("cloudflare") || response.header("cf-ray") != null
+        if (response.code == 503 && isCloudflareServer) {
             return true
         }
 
@@ -57,7 +58,8 @@ class CloudflareInterceptor(
             snippet.contains("challenge-platform") ||
             snippet.contains("_cf_chl_opt") ||
             snippet.contains("attention required! | cloudflare") ||
-            snippet.contains("challenge")
+            snippet.contains("enable javascript and cookies") ||
+            snippet.contains("turnstile")
     }
 
     override fun intercept(chain: Interceptor.Chain): Response {

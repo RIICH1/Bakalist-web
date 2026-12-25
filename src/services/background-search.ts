@@ -556,20 +556,21 @@ export class BackgroundSearchService {
                 ? 'JS fallback'
                 : (group.runtime ?? 'js');
 
+          const sourceLabel = group.lang ? `${group.sourceName} (${group.lang})` : group.sourceName;
           if (group.results.length > 0) {
             addSearchDiagnosticLog(
               'info',
-              `${group.sourceName} [${runtimeTag}]: ${group.results.length} resultados con "${group.matchedQuery ?? job.query}" (${group.durationMs}ms)`,
+              `${sourceLabel} [${runtimeTag}]: ${group.results.length} resultados con "${group.matchedQuery ?? job.query}" (${group.durationMs}ms)`,
             );
           } else if (group.viaCloudflareFallback) {
             addSearchDiagnosticLog(
               'warn',
-              `${group.sourceName} [JS fallback]: ${group.status} — ${group.error || 'requiere Cloudflare (sin resultados)'} (${group.durationMs}ms)`,
+              `${sourceLabel} [JS fallback]: ${group.status} — ${group.error || 'requiere Cloudflare (sin resultados)'} (${group.durationMs}ms)`,
             );
           } else if (isSearchGroupFailureStatus(group.status)) {
             addSearchDiagnosticLog(
               group.status === 'error' ? 'error' : 'warn',
-              `${group.sourceName} [${runtimeTag}]: ${group.status} — ${group.error || 'sin detalle'} (${group.durationMs}ms)`,
+              `${sourceLabel} [${runtimeTag}]: ${group.status} — ${group.error || 'sin detalle'} (${group.durationMs}ms)`,
             );
           }
           if (completed > 0 && completed % 15 === 0 && completed < total) {

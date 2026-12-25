@@ -192,7 +192,7 @@ async function fetchWithRealisticRetryDirect(
     }
     const localRes = await scrapeLocally({
       url: safeUrl,
-      timeoutMs: Math.max(20000, Math.min(45000, timeoutMs)),
+      timeoutMs: Math.max(4000, Math.min(45000, timeoutMs)),
       userAgent: effectiveCustom.userAgent,
       waitForSelector: effectiveSpaOptions?.waitForSelector || DEFAULT_SPA_WAIT_SELECTOR,
       waitForTimeoutMs: effectiveSpaOptions?.waitForTimeoutMs ?? 4500,
@@ -274,11 +274,12 @@ async function fetchWithRealisticRetryDirect(
     let solved = await solveCloudflareOnDevice(safeUrl, {
       interactive: false,
       timeoutMs: activeSpaOpts?.waitForSelector
-        ? Math.min(30000, Math.max(8000, timeoutMs))
-        : Math.min(25000, Math.max(8000, timeoutMs)),
+        ? Math.min(30000, Math.max(4000, timeoutMs))
+        : Math.min(20000, Math.max(4000, timeoutMs)),
       userAgent: effectiveCustom.userAgent,
       waitForSelector: activeSpaOpts?.waitForSelector,
       waitForTimeoutMs: activeSpaOpts?.waitForTimeoutMs,
+      signal,
     });
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
@@ -296,10 +297,11 @@ async function fetchWithRealisticRetryDirect(
       clientSpaDomainCache.set(safeUrl, true);
       const spaSolved = await solveCloudflareOnDevice(safeUrl, {
         interactive: false,
-        timeoutMs: 30000,
+        timeoutMs: Math.min(25000, Math.max(4000, timeoutMs)),
         userAgent: solved.userAgent || effectiveCustom.userAgent,
         waitForSelector: DEFAULT_SPA_WAIT_SELECTOR,
         waitForTimeoutMs: 5000,
+        signal,
       });
       if (signal?.aborted) {
         throw new DOMException('Aborted', 'AbortError');
@@ -2051,6 +2053,7 @@ export async function searchSourceDirect(params: {
   };
 
   let fellBackFromNativeCloudflare = false;
+  let activeRuntime: 'native' | 'js' = 'js';
 
   const searchStartedAt = Date.now();
   const effectiveTimeoutMs = Math.max(1000, params.timeoutMs ?? JS_SEARCH_TIMEOUT_MS);
@@ -2076,6 +2079,7 @@ export async function searchSourceDirect(params: {
       });
 
       if (loaded) {
+        activeRuntime = 'native';
         console.log('[Extension] Search method: NATIVE (DexClassLoader)', {
           sourceId: ctx.sourceId,
           sourceName: ctx.name,
@@ -2182,6 +2186,7 @@ export async function searchSourceDirect(params: {
       });
 
       if (bridgeSource) {
+        activeRuntime = 'native';
         const nativeBudgetMs = Math.min(NATIVE_SEARCH_TIMEOUT_MS, Math.max(8000, effectiveTimeoutMs));
         const nativeDeadlineAt = Date.now() + nativeBudgetMs;
         const nativeTimeoutSentinel = Symbol('native_timeout');
@@ -2296,12 +2301,32 @@ export async function searchSourceDirect(params: {
 
         if (nativeOutcome === nativeCloudflareSentinel) {
           fellBackFromNativeCloudflare = true;
+          activeRuntime = 'js';
         } else if (nativeOutcome !== nativeTimeoutSentinel) {
           return nativeOutcome;
         } else {
+          const timeoutMsg = `Tiempo de espera agotado (${Math.round(nativeBudgetMs / 1000)}s) al consultar ${ctx.name} en nativo. Puedes reintentar.`;
           console.warn(
-            `[BakalistBridge] Native search exceeded ${nativeBudgetMs}ms for ${ctx.name}, falling back to JS scraper`,
+            `[BakalistBridge] Native search exceeded ${nativeBudgetMs}ms for ${ctx.name}`,
           );
+          logSourceError({
+            sourceId: ctx.sourceId,
+            host: nativeBase,
+            kind: 'timeout',
+            error: timeoutMsg,
+            mangaId: params.mangaId,
+          });
+          return {
+            sourceId: ctx.sourceId,
+            sourceName: ctx.name,
+            lang: bridgeSource.lang || ctx.lang,
+            baseUrl: nativeBase,
+            status: 'error',
+            results: [],
+            testedQueries: testedNative,
+            error: timeoutMsg,
+            runtime: 'native',
+          };
         }
       } else {
         console.log('[Extension] Search method: JS SCRAPER (No native APK for source)', {
@@ -2332,6 +2357,7 @@ export async function searchSourceDirect(params: {
     });
   }
 
+  activeRuntime = 'js';
   const runSearchLoop = async (viaCfFallback: boolean): Promise<SearchOut> => {
     const testedQueries: string[] = [];
     let bestFailure: SingleSearchOutcome | null = null;
@@ -2435,7 +2461,7 @@ export async function searchSourceDirect(params: {
         results: [],
         testedQueries: orderedBatch,
         error: errMsg,
-        runtime: 'js',
+        runtime: activeRuntime,
       };
     });
   } catch (err) {
@@ -2453,7 +2479,7 @@ export async function searchSourceDirect(params: {
         results: [],
         testedQueries: orderedBatch,
         error: errMsg,
-        runtime: 'js',
+        runtime: activeRuntime,
       };
     }
     throw err;
