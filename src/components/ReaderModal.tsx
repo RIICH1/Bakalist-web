@@ -124,6 +124,9 @@ export function ReaderModal({
   const [readerSettings, setReaderSettings] = useState<ReaderSettingsData>(() =>
     getReaderSettings(seriesSettingsKey),
   );
+  useEffect(() => {
+    setReaderSettings(getReaderSettings(seriesSettingsKey));
+  }, [seriesSettingsKey]);
 
   // Auto-detect reading mode by series country/type only when user hasn't chosen a manual mode
   const effectiveCountryCode = useMemo(

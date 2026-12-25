@@ -812,6 +812,7 @@ public class CloudflareSolverPlugin extends Plugin {
             settings.setDatabaseEnabled(true);
             settings.setUseWideViewPort(true);
             settings.setLoadWithOverviewMode(true);
+            settings.setCacheMode(WebSettings.LOAD_DEFAULT);
             final String targetUa = resolveTargetUserAgent(activity, customUa, settings);
             if (!targetUa.isEmpty()) {
                 try {
@@ -825,6 +826,19 @@ public class CloudflareSolverPlugin extends Plugin {
             CookieManager cookieManager = CookieManager.getInstance();
             cookieManager.setAcceptCookie(true);
             cookieManager.setAcceptThirdPartyCookies(webView, true);
+
+            final String[] initialClearanceRef = new String[] { "" };
+            final boolean[] challengeSeenRef = new boolean[] { false };
+            if (interactive) {
+                // Mirror Mihon CloudflareInterceptor: remove stale cf_clearance so Cloudflare issues a fresh challenge
+                try {
+                    cookieManager.setCookie(targetUrl, "cf_clearance=; Max-Age=0");
+                    cookieManager.flush();
+                } catch (Throwable ignored) {
+                }
+            } else {
+                initialClearanceRef[0] = extractClearanceValue(cookieManager.getCookie(targetUrl));
+            }
 
             if (interactive) {
                 Dialog dialog = new Dialog(activity, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen);
@@ -1132,8 +1146,13 @@ public class CloudflareSolverPlugin extends Plugin {
                                     pageTitle.contains("ddos-guard") ||
                                     htmlHeadLower.contains("cf-browser-verification") ||
                                     htmlHeadLower.contains("_cf_chl_opt") ||
+                                    htmlHeadLower.contains("cf-chl-bypass") ||
                                     htmlHeadLower.contains("attention required! | cloudflare") ||
                                     htmlHeadLower.contains("enable javascript and cookies") ||
+                                    htmlHeadLower.contains("verify you are human") ||
+                                    htmlHeadLower.contains("verificando que eres humano") ||
+                                    htmlHeadLower.contains("performing security verification") ||
+                                    htmlHeadLower.contains("completing the verification") ||
                                     (htmlHeadLower.contains("challenge-platform") && (
                                         htmlHeadLower.contains("challenge-form") ||
                                         htmlHeadLower.contains("_cf_chl_ctx") ||
@@ -1141,17 +1160,39 @@ public class CloudflareSolverPlugin extends Plugin {
                                     )) ||
                                     (hasTurnstileWidget && (html.length() < 20000 || pageTitle.isEmpty()));
 
+                                if (cfChallengeHeaderSeenRef[0] || stillChallenge || hasTurnstileWidget) {
+                                    challengeSeenRef[0] = true;
+                                }
+
                                 String cookie = cookieManager.getCookie(currentUrl);
                                 if (cookie == null || cookie.isEmpty()) {
                                     cookie = cookieManager.getCookie(targetUrl);
                                 }
-                                boolean hasClearance = cookie != null && cookie.contains("cf_clearance=");
+                                String curClearance = extractClearanceValue(cookie);
+                                boolean hasClearance = !curClearance.isEmpty();
+                                boolean hasFreshClearance = hasClearance && (interactive || !curClearance.equals(initialClearanceRef[0]));
                                 boolean docDone = pageFinishedRef[0] || "complete".equals(readyState);
                                 boolean hasRealContent =
                                     (!trimmedSelector.isEmpty() && selectorReady && html.length() > 300) ||
                                     (html.length() > 800 && (htmlFullLower.contains("<a ") || htmlFullLower.contains("<img ") || htmlFullLower.contains("{")));
 
-                                if (!stillChallenge && (hasClearance || (docDone && hasRealContent) || (!trimmedSelector.isEmpty() && selectorReady && html.length() > 300) || (scrapeMode && docDone && html.length() > 500))) {
+                                boolean canComplete;
+                                if (!trimmedSelector.isEmpty()) {
+                                    canComplete = !stillChallenge && selectorReady && html.length() > 300;
+                                } else if (scrapeMode) {
+                                    canComplete = !stillChallenge && (hasClearance || (docDone && html.length() > 500));
+                                } else if (challengeSeenRef[0] || interactive) {
+                                    // If a challenge was observed (or user opened manual solver), require real cf_clearance
+                                    // unless interactive mode confirmed a non-challenged real page after settling
+                                    canComplete = !stillChallenge && (
+                                        hasFreshClearance ||
+                                        (interactive && !challengeSeenRef[0] && docDone && hasRealContent && elapsed >= 2500L)
+                                    );
+                                } else {
+                                    canComplete = !stillChallenge && (hasFreshClearance || (docDone && hasRealContent));
+                                }
+
+                                if (canComplete) {
                                     long now = System.currentTimeMillis();
                                     if (cfClearedAtRef[0] == 0L) {
                                         cfClearedAtRef[0] = now;
@@ -1273,6 +1314,18 @@ public class CloudflareSolverPlugin extends Plugin {
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    private static String extractClearanceValue(String cookieHeader) {
+        if (cookieHeader == null || cookieHeader.isEmpty()) return "";
+        String[] parts = cookieHeader.split(";");
+        for (String part : parts) {
+            String trimmed = part.trim();
+            if (trimmed.startsWith("cf_clearance=")) {
+                return trimmed.substring("cf_clearance=".length()).trim();
+            }
+        }
+        return "";
     }
 
     private static String unquoteJsString(String raw) {

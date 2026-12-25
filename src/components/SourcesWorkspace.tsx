@@ -703,8 +703,12 @@ export function SourcesWorkspace({
         } else {
           await loadChapters(src.id, linkedManga ?? undefined, true);
         }
-      } else if (solved.error && !solved.cancelled && mode === 'chapters') {
-        setChaptersError(solved.error);
+      } else if (!solved.cancelled) {
+        const msg =
+          solved.error ||
+          'No se obtuvo la cookie cf_clearance. Completa la verificación e inténtalo de nuevo.';
+        if (mode === 'chapters') setChaptersError(msg);
+        notifyMessage(msg);
       }
     } finally {
       setSolvingCfId(null);

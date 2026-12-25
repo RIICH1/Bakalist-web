@@ -20,6 +20,7 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
+import eu.kanade.tachiyomi.util.system.WebViewUtil
 import okhttp3.Request
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,6 +71,17 @@ object TachiyomiRuntimeBridge {
         val application = appCtx as? Application
         val preferenceStore: PreferenceStore = AndroidPreferenceStore(appCtx)
         val networkPreferences = NetworkPreferences(preferenceStore, isDebugBuild = false)
+        val realDefaultUa = runCatching { WebViewUtil.getDefaultUserAgent() }.getOrDefault("")
+        if (realDefaultUa.isNotBlank()) {
+            val storedUa = networkPreferences.defaultUserAgent.get().trim()
+            val realMajor = Regex("Chrome/(\\d+)\\.").find(realDefaultUa)?.groupValues?.getOrNull(1)
+            val storedMajor = Regex("Chrome/(\\d+)\\.").find(storedUa)?.groupValues?.getOrNull(1)
+            // Repair stale hardcoded Chrome/149 (or blank) UA saved by older builds so OkHttp and WebView match
+            if (storedUa.isBlank() || (storedMajor == "149" && realMajor != null && realMajor != "149")) {
+                Log.w(TAG, "Updating stale persisted User-Agent ($storedMajor -> $realMajor) to match WebView")
+                networkPreferences.defaultUserAgent.set(realDefaultUa)
+            }
+        }
         val networkHelper = NetworkHelper(appCoroutineScope, appCtx, networkPreferences)
         val jsonInstance = Json {
             ignoreUnknownKeys = true

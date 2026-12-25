@@ -40,7 +40,7 @@ export interface ReaderSettings {
 }
 
 export const DEFAULT_READER_SETTINGS: ReaderSettings = {
-  readingMode: 'webtoon', // continuous vertical Mihon-style scroll by default for all series
+  readingMode: 'original', // auto by origin: JP -> RTL paged, KR/CN -> continuous webtoon
   rotation: 'original',
   touchZones: 'original',
   invertTouchZones: 'none',
